@@ -8,15 +8,26 @@ const TRIVIAL_GREETING_PATTERN = /^(?:h+e+y+|h+i+|h+e+l+o+|y+o+|o+k+a*y*|l+o+l+|
 
 const PLACE_BOUNDARY = String.raw`(?=\s+(?:now|right\s+now|today|tonight|already|earlier|tomorrow|to\s+\w|for\s+\w|with\s+\w|because|since|while|before|after|until|and\s|but\s|so\s|waiting|studying|working|having|grabbing|eating|drinking)\b|[.,!?\n;:]|$)`;
 const PROPOSAL_PLACE_PATTERN = new RegExp(
-  String.raw`\b(?:let'?s\s+(?:go|head|drive|walk|move)\s+(?:to|over\s+to)|wanna\s+(?:go|head)\s+(?:to|over\s+to)|we\s+should\s+(?:go|head)\s+(?:to|over\s+to)|going\s+to|heading\s+(?:to|over\s+to)|on\s+(?:my|our)\s+way\s+to)\s+(?:the\s+|my\s+|his\s+|her\s+|our\s+|your\s+)?([a-z][a-z\s'-]{1,28}?)${PLACE_BOUNDARY}`,
+  String.raw`\b(?:let(?:'?s|\s+us)\s+(?:go|head|drive|walk|move)\s+(?:back\s+)?(?:to|over\s+to)|wanna\s+(?:go|head)\s+(?:back\s+)?(?:to|over\s+to)|we\s+should\s+(?:go|head)\s+(?:back\s+)?(?:to|over\s+to)|going\s+(?:back\s+)?to|heading\s+(?:back\s+)?(?:to|over\s+to)|on\s+(?:my|our)\s+way\s+(?:back\s+)?to)\s+(?:the\s+|my\s+|his\s+|her\s+|our\s+|your\s+)?([a-zA-Z0-9][a-zA-Z0-9\s'&-]{1,32}?)${PLACE_BOUNDARY}`,
   'i'
 );
 const CONFIRMED_PLACE_PATTERN = new RegExp(
-  String.raw`\b(?:at|inside|arrived\s+at|reached|just\s+got\s+to|got\s+to|here\s+at|walked\s+into|came\s+to|sitting\s+in|sitting\s+at|went\s+to)\s+(?:the\s+|my\s+|his\s+|her\s+|our\s+|your\s+)?([a-z][a-z\s'-]{1,28}?)${PLACE_BOUNDARY}`,
+  String.raw`\b(?:at|inside|arrived\s+at|reached|just\s+got\s+to|got\s+to|here\s+at|back\s+at|back\s+in|walked\s+into|came\s+to|sitting\s+in|sitting\s+at|went\s+to)\s+(?:the\s+|my\s+|his\s+|her\s+|our\s+|your\s+)?([a-zA-Z0-9][a-zA-Z0-9\s'&-]{1,32}?)${PLACE_BOUNDARY}`,
   'i'
 );
 const REJECT_MOVE_PATTERN = /\b(stay\s+here|not\s+yet|can'?t\s+go|don'?t\s+want\s+to\s+go|let'?s\s+stay|maybe\s+later|nah\s+let'?s\s+not|staying\s+here|not\s+going)\b/i;
 const CONFIRM_MOVE_PATTERN = /\b(arrived|reached|we'?re\s+here|here\s+now|made\s+it|got\s+here|stepped\s+inside|walked\s+in|unlocked\s+the\s+door)\b/i;
+
+const IMPLICIT_PLACE_HINTS: Array<{ pattern: RegExp; place: string; weight: number }> = [
+  { pattern: /\b(professor|lecturer|whiteboard|lecture\s+hall|campus|canteen|semester|classmates?)\b/i, place: 'College / Campus', weight: 2 },
+  { pattern: /\b(barista|latte|espresso|cappuccino|menu|waiter|window\s+table|coffee\s+shop|cafe)\b/i, place: 'Cafe', weight: 2 },
+  { pattern: /\b(librarian|bookshelves|quiet\s+section|reading\s+room|study\s+room|library)\b/i, place: 'Library', weight: 2 },
+  { pattern: /\b(treadmill|dumbbells?|weights|locker\s+room|workout|gym)\b/i, place: 'Gym', weight: 2 },
+  { pattern: /\b(uber|cab|taxi|traffic\s+jam|red\s+light|bus\s+stop|metro|subway|train\s+station)\b/i, place: 'In transit', weight: 1.8 },
+  { pattern: /\b(kitchen|fridge|stove|couch|sofa|blanket|pillow|pajamas|stay\s+in|staying\s+in|don'?t\s+go\s+out|indoors)\b/i, place: 'Home / Indoors', weight: 1.8 },
+  { pattern: /\b(office|cubicle|boss|colleagues?|desk|conference\s+room)\b/i, place: 'Office', weight: 1.8 },
+  { pattern: /\b(mall|food\s+court|escalator|cinema|popcorn|movie\s+theater)\b/i, place: 'Mall / Cinema', weight: 1.8 },
+];
 
 export function createEmptySessionMemory(todayDate: string): SessionMemoryState {
   return {
@@ -170,11 +181,20 @@ function normalizePlaceCandidate(rawPlace: string, rawFullText: string, companio
     return undefined;
   }
   const lowerFull = rawFullText.toLowerCase();
-  if (/\bmy\s+(?:place|apartment|flat|room|house|home)\b/i.test(lowerFull)) {
+  if (/\bmy\s+(apartment|flat)\b/i.test(lowerFull)) {
+    return sender === 'me' ? `${companionName}'s apartment` : 'My apartment';
+  }
+  if (/\bmy\s+(?:place|room|house|home|dorm|hostel)\b/i.test(lowerFull)) {
     return sender === 'me' ? `${companionName}'s place` : 'My place';
   }
-  if (/\byour\s+(?:place|apartment|flat|room|house|home)\b/i.test(lowerFull)) {
+  if (/\byour\s+(apartment|flat)\b/i.test(lowerFull)) {
+    return sender === 'me' ? 'My apartment' : `${companionName}'s apartment`;
+  }
+  if (/\byour\s+(?:place|room|house|home|dorm|hostel)\b/i.test(lowerFull)) {
     return sender === 'me' ? 'My place' : `${companionName}'s place`;
+  }
+  if (/\b(?:his|her)\s+(apartment|flat)\b/i.test(lowerFull)) {
+    return sender === 'me' ? 'My apartment' : `${companionName}'s apartment`;
   }
   return compactTimelineText(candidate, 40);
 }
@@ -204,7 +224,11 @@ function extractPlaceFromMessage(
     if (place) return { confirmedPlace: place };
   } else if (/\b(at home|back home)\b/i.test(lower)) {
     return { confirmedPlace: 'Home' };
-  } else if (/\bmy (?:apartment|place)\b/i.test(lower) && !/\bgo|head\b/i.test(lower)) {
+  } else if (/\b(stay\s+in|staying\s+in|stay\s+home|staying\s+home|don'?t\s+go\s+out|indoors|inside\s+the\s+house)\b/i.test(lower)) {
+    return { confirmedPlace: 'Home / Indoors' };
+  } else if (/\bmy\s+(apartment|flat)\b/i.test(lower) && !/\b(?:go|going|head|heading|walk|walking|drive|driving|move|moving)\b/i.test(lower)) {
+    return { confirmedPlace: sender === 'me' ? `${companionName}'s apartment` : 'My apartment' };
+  } else if (/\bmy\s+(?:place|room|house|home|dorm|hostel)\b/i.test(lower) && !/\b(?:go|going|head|heading|walk|walking|drive|driving|move|moving)\b/i.test(lower)) {
     return { confirmedPlace: sender === 'me' ? `${companionName}'s place` : 'My place' };
   }
 
@@ -218,13 +242,38 @@ function extractPlaceFromMessage(
 function extractCompanyFromMessage(msg: Message, companionName: string): string | undefined {
   const raw = (msg.text || '').trim().toLowerCase();
   if (!raw) return undefined;
-  if (/\b(sitting next to|beside you|beside me|here with you|with me now|came over|hanging out together|in person)\b/i.test(raw)) {
+  if (/\b(sitting next to|beside you|beside me|here with you|with me now|came over|hanging out together|in person|cuddling|holding you|next to you|next to me|with you at|both of us|walked in together|picked you up|dropped you off|sitting across|right here with you|pass me|look at me)\b/i.test(raw)) {
     return `With ${companionName} (together)`;
   }
   if (/\b(alone|by myself|on my own|left alone)\b/i.test(raw)) {
     return 'Alone';
   }
+  if (/\b(checking\s+in|checkin\s+in|on\s+the\s+phone|texting|miss\s+you|get\s+home\s+safe|reach\s+safely|talk\s+later|good\s*night|going\s+to\s+sleep|text\s+me\s+when)\b/i.test(raw)) {
+    return 'Alone (texting)';
+  }
   return undefined;
+}
+
+function formatLocalActivityChip(msg: Message, companionName: string): string | undefined {
+  const raw = (msg.text || '').replace(/\s+/g, ' ').trim();
+  if (!raw || raw.length < 8) return undefined;
+  const lower = raw.toLowerCase();
+  const place = extractPlaceFromMessage(msg, companionName);
+  if (place.confirmedPlace) return `At ${place.confirmedPlace}`;
+  if (place.proposedPlace) return `Headed to ${place.proposedPlace}`;
+  if (/\b(good\s*morning|woke\s+up|just\s+woke|morning\s+text)\b/i.test(lower)) return 'Morning check-in';
+  if (/\b(checking\s+in|checkin\s+in)\b/i.test(lower)) return 'Checked in via text';
+  if (/\b(stay\s+in|staying\s+in|don'?t\s+go\s+out)\b/i.test(lower)) return 'Staying in indoors';
+  if (/\b(breakfast|lunch|dinner|coffee|eating|cooking|pizza|tea)\b/i.test(lower)) {
+    const meal = lower.match(/\b(breakfast|lunch|dinner|coffee|tea|pizza)\b/i)?.[1];
+    return meal ? `Talked about ${meal.toLowerCase()}` : 'Food / meal update';
+  }
+  if (/\b(sleep|sleeping|good\s*night|in\s+bed)\b/i.test(lower)) return 'Winding down for sleep';
+  if (/\b(study|studying|class|lecture|exam|finals|homework)\b/i.test(lower)) return 'Studying / classes';
+  if (/\b(office|work|working|meeting|project)\b/i.test(lower)) return 'Work / project talk';
+  if (/\b(movie|netflix|watch|watching|chill|chilling|gaming)\b/i.test(lower)) return 'Relaxing / watching something';
+  if (/\b(miss\s+you|love\s+you|sorry|worried|hug)\b/i.test(lower)) return 'Personal check-in';
+  return compactTimelineText(raw, 48);
 }
 
 /**
@@ -267,9 +316,11 @@ function extractLocalSceneCues(
     }
     const raw = (msg.text || '').trim();
     if (raw && SCENE_SHIFT_CUE_PATTERN.test(raw.toLowerCase()) && raw.length >= 8) {
-      const speakerPrefix = msg.sender === 'me' ? `${companionName}: ` : '';
-      nextTimeline = appendTimelineStep(nextTimeline, `${speakerPrefix}${compactTimelineText(raw, 52)}`);
-      capturedTimelineThisBatch = true;
+      const chip = formatLocalActivityChip(msg, companionName);
+      if (chip) {
+        nextTimeline = appendTimelineStep(nextTimeline, chip);
+        capturedTimelineThisBatch = true;
+      }
     }
   }
 
@@ -279,8 +330,8 @@ function extractLocalSceneCues(
       .reverse()
       .find(m => !m.call && !m.isEvent && (m.text || '').trim().length >= 10 && !TRIVIAL_GREETING_PATTERN.test((m.text || '').trim()));
     if (substantive) {
-      const prefix = substantive.sender === 'me' ? `${companionName}: ` : '';
-      nextTimeline = appendTimelineStep(nextTimeline, `${prefix}${compactTimelineText((substantive.text || '').trim(), 52)}`);
+      const chip = formatLocalActivityChip(substantive, companionName);
+      if (chip) nextTimeline = appendTimelineStep(nextTimeline, chip);
     }
   }
 
@@ -327,7 +378,6 @@ function extractLocalSceneCues(
             turnsObserved: 1,
           };
         }
-        decidedLocation = true;
       }
 
       const comp = extractCompanyFromMessage(msg, companionName);
@@ -386,6 +436,44 @@ function extractLocalSceneCues(
     }
   }
 
+  // Multi-hit consensus fallback: if explicit location or company is still empty, score contextual hints across the whole window
+  if (!nextLocation) {
+    const placeScores = new Map<string, number>();
+    for (let i = 0; i < active.length; i++) {
+      const m = active[i];
+      const text = (m.text || '').trim();
+      if (!text) continue;
+      const recencyFactor = 0.6 + (i / Math.max(1, active.length)) * 0.8;
+      const speakerWeight = m.isEvent ? 2.5 : (m.sender === 'me' ? 1.5 : 1.0);
+      for (const hint of IMPLICIT_PLACE_HINTS) {
+        if (hint.pattern.test(text)) {
+          placeScores.set(hint.place, (placeScores.get(hint.place) || 0) + hint.weight * speakerWeight * recencyFactor);
+        }
+      }
+    }
+    const topPlace = [...placeScores.entries()].sort((a, b) => b[1] - a[1])[0];
+    if (topPlace && topPlace[1] >= 1.8) {
+      nextLocation = topPlace[0];
+    }
+  }
+
+  if (!nextCompany) {
+    let togetherScore = 0;
+    let apartScore = 0;
+    for (const m of active) {
+      const comp = extractCompanyFromMessage(m, companionName);
+      if (!comp) continue;
+      const w = m.sender === 'me' ? 2 : 1;
+      if (comp.startsWith('With ')) togetherScore += w;
+      else apartScore += w;
+    }
+    if (togetherScore > apartScore && togetherScore > 0) {
+      nextCompany = `With ${companionName} (together)`;
+    } else if (apartScore > 0) {
+      nextCompany = 'Alone (texting)';
+    }
+  }
+
   return {
     ...memory,
     currentLocation: nextLocation,
@@ -415,18 +503,18 @@ export function getUnprocessedSessionMessages(
   const processedIdx = targetAnchorId ? active.findIndex(m => m.id === targetAnchorId) : -1;
 
   if (anchorKind === 'ai' && !memory.lastAiSyncedMessageId && editIdx === -1) {
-    // First AI sync starts from up to last 10 messages (or everything since user edit if edited)
-    return active.slice(-10);
+    // First AI sync starts from up to last 30 messages (or everything since user edit if edited)
+    return active.slice(-30);
   }
 
   const maxIdx = Math.max(editIdx, processedIdx);
-  if (maxIdx === -1) return active.slice(-10);
+  if (maxIdx === -1) return active.slice(-120);
   return active.slice(maxIdx + 1);
 }
 
 /**
  * Applies zero-cost rollover, immediate user-first local event tracking (in BOTH auto & local modes),
- * and cost-gating to decide whether a tiny background AI extraction should refine the state.
+ * automatic 2-day Yesterday backfill when initializing on multi-day chats, and cost-gating for Smart Auto AI.
  */
 export function applyLocalSessionUpdate(
   existing: SessionMemoryState | undefined,
@@ -451,7 +539,44 @@ export function applyLocalSessionUpdate(
 
   const nowIso = new Date().toISOString();
   if (localUnprocessed.length > 0) {
-    memory = extractLocalSceneCues(localUnprocessed, memory, companionName);
+    // If bootstrapping without a yesterday summary on a multi-day chat containing both Yesterday and Today messages,
+    // backfill Yesterday Recap automatically before processing Today's messages.
+    const normalizedToday = normalizeDateKey(todayDate, getLocalDateKey());
+    const datedYesterdayMsgs: Message[] = [];
+    const todayOrUndatedMsgs: Message[] = [];
+    let yesterdayDateKey: string | undefined;
+
+    for (const m of localUnprocessed) {
+      if (m.date) {
+        const normMsgDate = normalizeDateKey(m.date, normalizedToday);
+        const diff = getDaysBetween(normMsgDate, normalizedToday);
+        if (diff === 1) {
+          yesterdayDateKey = normMsgDate;
+          datedYesterdayMsgs.push(m);
+          continue;
+        }
+        if (diff > 1) continue; // Older than 2-day window
+      }
+      todayOrUndatedMsgs.push(m);
+    }
+
+    if (!memory.yesterdaySummary && datedYesterdayMsgs.length > 0 && todayOrUndatedMsgs.length > 0 && yesterdayDateKey) {
+      const yExtracted = extractLocalSceneCues(datedYesterdayMsgs, createEmptySessionMemory(yesterdayDateKey), companionName);
+      const ySummary = buildLocalYesterdaySummary(yExtracted.todayTimeline, yExtracted.currentLocation, yExtracted.currentCompany);
+      if (ySummary) {
+        memory = {
+          ...memory,
+          yesterdayDate: yesterdayDateKey,
+          yesterdaySummary: ySummary,
+          currentLocation: memory.currentLocation || yExtracted.currentLocation,
+          currentCompany: memory.currentCompany || yExtracted.currentCompany,
+        };
+      }
+      memory = extractLocalSceneCues(todayOrUndatedMsgs, memory, companionName);
+    } else {
+      memory = extractLocalSceneCues(localUnprocessed, memory, companionName);
+    }
+
     const lastLocalId = localUnprocessed[localUnprocessed.length - 1]?.id || memory.lastProcessedMessageId;
     memory = {
       ...memory,
@@ -526,7 +651,7 @@ Yesterday (${rolledOverFrom.date}) just ended. Yesterday's timeline was: ${JSON.
 Write a concise 1-2 sentence "yesterdaySummary" capturing what happened yesterday and where/with whom the day ended.`
     : '';
 
-  const formattedDelta = deltaMessages.slice(-10).map(m => {
+  const formattedDelta = deltaMessages.slice(-20).map(m => {
     const who = m.isEvent ? `[EVENT${m.eventTitle ? `: ${m.eventTitle}` : ''}]` : (m.sender === 'me' ? `${companionName} (USER)` : `${m.senderName || personaName} (PERSONA)`);
     const time = m.timestamp ? ` (${m.timestamp})` : '';
     return `${who}${time}: ${(m.text || '').slice(0, 240)}`;
@@ -555,7 +680,8 @@ EVIDENCE PRIORITY & LOCATION VERDICT RULES:
    - If someone only PROPOSES or mentions heading to a place (e.g. "let's go to my place", "wanna go to X?") and has NOT arrived yet, keep "currentLocation" as the CURRENT place and set "pendingTransition": {"destination":"...","proposedBy":"me","turnsObserved":1}.
    - If "pendingTransition" was already set: clear it (null) if rejected/postponed; promote it to "currentLocation" (and set pendingTransition: null) ONLY if arrival is confirmed ("we're here", "walked in", [EVENT]) OR 2-3 turns have passed smoothly with no objection (otherwise increment turnsObserved).
    - If arrival/presence at a new place is explicitly stated right now ("we're at X", "just got to X"), update "currentLocation" immediately and set "pendingTransition": null.
-3. Keep "todayTimeline" as short chronological event chips (3-8 words each, max 10 items). Merge small talk; never copy full paragraphs.
+   - Infer "currentLocation" (e.g. "Home / Indoors", "Cafe", "College") and "currentCompany" (e.g. "With Alex (together)", "Alone (texting)") from natural conversational cues whenever present rather than leaving them blank.
+3. Keep "todayTimeline" as short chronological event title chips (3-7 words each, e.g. "Checked in via text", "Staying in indoors", "Went to cafe", max 10 items). Never copy raw chat prefixes or truncated quotes.
 4. Keep "yesterdaySummary" unchanged unless DAY ROLLOVER EVENT is shown above.
 5. Return STRICT valid JSON only, no markdown fences:
 {"currentLocation":"...","currentCompany":"...","pendingTransition":null,"todayTimeline":["..."],"yesterdaySummary":"..."}`;

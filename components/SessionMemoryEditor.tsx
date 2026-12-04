@@ -82,6 +82,10 @@ export const SessionMemoryEditor: React.FC<SessionMemoryEditorProps> = ({
   const [testReport, setTestReport] = useState<SessionMemoryTestReport | null>(null);
 
   useEffect(() => {
+    setTestReport(null);
+  }, [chat.id]);
+
+  useEffect(() => {
     const fresh = rolloverSessionMemory(chat.sessionMemory, todayDate).memory;
     setLocation(fresh.currentLocation || '');
     setCompany(fresh.currentCompany || '');
@@ -89,7 +93,6 @@ export const SessionMemoryEditor: React.FC<SessionMemoryEditorProps> = ({
     setYesterdaySummary(fresh.yesterdaySummary || '');
     setPendingTransition(fresh.pendingTransition);
     setSavedNotice(false);
-    setTestReport(null);
   }, [chat.id, chat.sessionMemory, todayDate]);
 
   const handleSave = (overrides?: {
@@ -145,7 +148,7 @@ export const SessionMemoryEditor: React.FC<SessionMemoryEditorProps> = ({
   };
 
   const buildTestMessages = (): Message[] => {
-    const recent = (chat.messages || []).filter(m => !m.isDeleted).slice(-8);
+    const recent = (chat.messages || []).filter(m => !m.isDeleted).slice(-120);
     const trimmedSample = samplePrompt.trim();
     if (trimmedSample) {
       return [
@@ -179,6 +182,15 @@ export const SessionMemoryEditor: React.FC<SessionMemoryEditorProps> = ({
     ];
   };
 
+  const applyAutoFill = (nextMemory: SessionMemoryState) => {
+    setLocation(nextMemory.currentLocation || '');
+    setCompany(nextMemory.currentCompany || '');
+    setTimelineText((nextMemory.todayTimeline || []).join('\n'));
+    setPendingTransition(nextMemory.pendingTransition);
+    if (nextMemory.yesterdaySummary) setYesterdaySummary(nextMemory.yesterdaySummary);
+    onSaveSessionMemory(chat.id, nextMemory);
+  };
+
   const handleRunTest = async (modeToTest: 'local' | 'auto') => {
     setIsTestingMode(modeToTest);
     setTestReport(null);
@@ -195,10 +207,11 @@ export const SessionMemoryEditor: React.FC<SessionMemoryEditorProps> = ({
 
       if (modeToTest === 'local') {
         const latencyMs = Math.max(1, Math.round(performance.now() - t0));
+        applyAutoFill(localRes.memory);
         setTestReport({
           modeTested: 'local',
           ok: true,
-          providerLabel: 'In-House Local Rules Engine (0 AI tokens)',
+          providerLabel: 'In-House Local Rules Engine (0 AI tokens) — fields filled & saved',
           latencyMs,
           messageCountEvaluated: messagesToEvaluate.length,
           previewMemory: localRes.memory,
@@ -219,7 +232,7 @@ export const SessionMemoryEditor: React.FC<SessionMemoryEditorProps> = ({
           about: chat.about,
         },
         memory: localRes.memory,
-        deltaMessages: messagesToEvaluate.slice(-10).map(m => ({
+        deltaMessages: messagesToEvaluate.slice(-35).map(m => ({
           sender: m.sender,
           senderName: m.senderName,
           text: m.text,
@@ -252,10 +265,11 @@ export const SessionMemoryEditor: React.FC<SessionMemoryEditorProps> = ({
         messagesToEvaluate[messagesToEvaluate.length - 1]?.id
       );
 
+      applyAutoFill(merged);
       setTestReport({
         modeTested: 'auto',
         ok: true,
-        providerLabel: `${aiRes.provider === 'studio' ? 'Gemini AI Studio' : 'Built-in Vertex AI'} (gemini-3.8-flash)`,
+        providerLabel: `${aiRes.provider === 'studio' ? 'Gemini AI Studio' : 'Built-in Vertex AI'} (gemini-3.8-flash) — fields filled & saved`,
         latencyMs: aiRes.latencyMs,
         messageCountEvaluated: messagesToEvaluate.length,
         autoGateReason: gateSummary,
