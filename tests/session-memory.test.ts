@@ -12,7 +12,7 @@ import {
 } from '../utils/sessionMemory';
 import { parsePersonaBackup } from '../utils/personaBackup';
 import { handleVertexDiary } from '../server/vertexHandler';
-import { syncSessionMemoryWithAI } from '../services/geminiService';
+import { syncSessionMemoryDetailed, syncSessionMemoryWithAI } from '../services/geminiService';
 
 const makeMsg = (id: string, sender: 'me' | 'other', text: string, extra: Partial<Message> = {}): Message => ({
   id,
@@ -170,7 +170,7 @@ test('Studio and local Vertex session-memory endpoints use gemini-3.8-flash with
     });
     assert.ok(studioText);
     assert.equal(captured[0].model, 'gemini-3.8-flash');
-    assert.equal(captured[0].config.maxOutputTokens, 240);
+    assert.equal(captured[0].config.maxOutputTokens, 512);
     assert.equal(captured[0].config.thinkingConfig.thinkingLevel, 'minimal');
 
     const prevCred = process.env.GCP_CLIENT_EMAIL;
@@ -189,7 +189,7 @@ test('Studio and local Vertex session-memory endpoints use gemini-3.8-flash with
       });
       assert.equal(vertexRes.ok, true);
       assert.equal(captured[1].model, 'gemini-3.8-flash');
-      assert.equal(captured[1].config.maxOutputTokens, 240);
+      assert.equal(captured[1].config.maxOutputTokens, 512);
       assert.equal(captured[1].config.thinkingConfig.thinkingLevel, 'minimal');
     } finally {
       if (prevCred === undefined) delete process.env.GCP_CLIENT_EMAIL;
@@ -333,4 +333,55 @@ test('extracts scene updates with User > Persona > History priority and 2-stage 
   );
   assert.equal(turn3.memory.currentLocation, "Alex's place");
   assert.equal(turn3.memory.pendingTransition, undefined);
+});
+
+test('Smart Auto immediately updates local scene/timeline on early turns and reports clear diagnostics when unconfigured', async () => {
+  // Even on a single 2-message turn before AI threshold hits, Smart Auto extracts local timeline & scene cues right away
+  const autoTurn1 = applyLocalSessionUpdate(
+    undefined,
+    [
+      makeMsg('m1', 'me', 'Just walked into the library now to study for finals'),
+      makeMsg('m2', 'other', 'Nice, sitting beside you with iced coffee!'),
+    ],
+    '2026-12-04',
+    { mode: 'auto', companionName: 'Alex', personaName: 'Maya' }
+  );
+  assert.equal(autoTurn1.memory.currentLocation, 'library');
+  assert.ok(autoTurn1.memory.todayTimeline.length >= 1);
+  assert.equal(autoTurn1.memory.lastProcessedMessageId, 'm2');
+  assert.equal(autoTurn1.memory.lastSyncSource, 'local');
+  assert.equal(autoTurn1.shouldAiSync, true);
+
+  // Syncing with AI advances lastAiSyncedMessageId independently while preserving data
+  const mergedAi = mergeAiSessionMemoryResult(
+    autoTurn1.memory,
+    JSON.stringify({
+      currentLocation: 'University Library',
+      currentCompany: 'With Alex (studying)',
+      pendingTransition: null,
+      todayTimeline: ['Arrived at university library with iced coffee'],
+    }),
+    'm2'
+  );
+  assert.equal(mergedAi.lastAiSyncedMessageId, 'm2');
+  assert.equal(mergedAi.lastSyncSource, 'auto-ai');
+
+  // Detailed diagnostic helper surfaces actionable reason when Vertex is locked or Studio key missing
+  const lockedVertexDiag = await syncSessionMemoryDetailed({
+    persona: { name: 'Maya' },
+    memory: autoTurn1.memory,
+    deltaMessages: [{ sender: 'me', text: 'at the library' }],
+    settings: { aiProvider: 'vertex', isVertexUnlocked: false, theme: 'light', shareUserInfo: true },
+  });
+  assert.equal(lockedVertexDiag.ok, false);
+  assert.match(lockedVertexDiag.error || '', /locked/i);
+
+  const missingStudioDiag = await syncSessionMemoryDetailed({
+    persona: { name: 'Maya' },
+    memory: autoTurn1.memory,
+    deltaMessages: [{ sender: 'me', text: 'at the library' }],
+    settings: { aiProvider: 'studio', apiKey: '', theme: 'light', shareUserInfo: true },
+  });
+  assert.equal(missingStudioDiag.ok, false);
+  assert.match(missingStudioDiag.error || '', /API key/i);
 });

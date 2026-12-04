@@ -5,7 +5,7 @@ import {
   Plus, Clock, RefreshCw, UserX, Brain, Edit3, CalendarDays, Smile, Download, Upload,
   Mic, Volume2, Loader2, Play, Sparkles, Wand2, Square, HelpCircle, AlertCircle, Copy
 } from 'lucide-react';
-import { Chat, MemoryBubble, PersonaSchedule, PersonaScheduleBlock, PersonaTemplate, AppSettings, PersonaVoiceSettings, VoiceNoteFrequency, CustomVoiceItem, PersonaBackupData } from '../types';
+import { Chat, MemoryBubble, PersonaSchedule, PersonaScheduleBlock, PersonaTemplate, AppSettings, PersonaVoiceSettings, VoiceNoteFrequency, CustomVoiceItem, PersonaBackupData, UserProfile } from '../types';
 import { ConfirmationModal } from './ConfirmationModal';
 import { formatDateRangeLabel, getDaysBetween, getLocalDateKey, normalizeDateKey, getAppNow, getAppDateKey } from '../utils/dates';
 import { DEFAULT_TEMPLATES, GEMINI_TTS_VOICES, DEFAULT_VOICE_SETTINGS, GEMINI_TTS_VOICE_DETAILS, AVAILABLE_IMAGE_MODELS, DEFAULT_IMAGE_MODEL, AVAILABLE_VOICE_MODELS, DEFAULT_VOICE_MODEL, VOICE_STYLE_PRESETS, DEFAULT_VARY_MESSAGE_LENGTH_PROMPT, VARY_MESSAGE_LENGTH_PRESETS } from '../constants';
@@ -26,6 +26,7 @@ interface ProfilePanelProps {
   onRefreshPersona: (chatId: string) => void;
   onTestAutomation?: (chatId: string, testType: 'inactivity' | 'time', contextOverride?: string) => void;
   settings?: AppSettings;
+  userProfile?: UserProfile;
 }
 
 const createDefaultSchedule = (): PersonaSchedule => ({
@@ -44,7 +45,7 @@ const createDefaultSchedule = (): PersonaSchedule => ({
 });
 
 export const ProfilePanel: React.FC<ProfilePanelProps> = ({ 
-  chat, allChats, onClose, onUpdate, onDeleteChat, onClearChat, onRefreshPersona, onTestAutomation, settings, closing
+  chat, allChats, onClose, onUpdate, onDeleteChat, onClearChat, onRefreshPersona, onTestAutomation, settings, userProfile, closing
 }) => {
   const [formData, setFormData] = useState({
     name: chat.name,
@@ -1338,6 +1339,8 @@ export const ProfilePanel: React.FC<ProfilePanelProps> = ({
                 chat={chat}
                 todayDate={getAppDateKey(settings)}
                 globalEnabled={settings?.sessionMemoryEnabled !== false}
+                settings={settings}
+                userProfile={userProfile}
                 onSaveSessionMemory={(_id, memory) => onUpdate({ sessionMemory: memory })}
                 onResetSessionMemory={() => onUpdate({ sessionMemory: undefined })}
               />
