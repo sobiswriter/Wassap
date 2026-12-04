@@ -229,6 +229,7 @@ function formatFirebaseError(err: any): string {
   if (code === 'auth/cancelled-popup-request') return 'Another Google sign-in window is already open.';
   if (code === 'auth/popup-blocked') return 'Popup was blocked by your browser. Please allow popups for this site and try again.';
   if (code === 'auth/unauthorized-domain') return `Domain "${window.location.hostname}" is not authorized in Firebase Authentication.`;
+  if (code === 'auth/internal-error') return 'Google sign-in helper failed to initialize (blocked script/iframe or network interruption). Refresh and try again.';
   if (code === 'auth/network-request-failed') return 'Network error contacting Google Authentication. Check your connection.';
   if (code === 'permission-denied') return 'Firestore denied access. Ensure this Google account was created with the account passkey.';
   return err?.message || 'Unexpected Firebase cloud account error.';
