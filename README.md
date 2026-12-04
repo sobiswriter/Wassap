@@ -1,6 +1,6 @@
 # Wassap Persona Simulation (v1.9.9.9)
 
-Release **1.9.9.9** adds rolling 2-day Session Working Memory (`Today` + `Yesterday` + scene/location/company tracking), recent-turn Retry/Edit & Hint from the message selection bar, instant read when online + Dynamic Online presence fixes, permanent failed-message deletion, voice-note microphone selection + desktop system-audio mixing, and refreshes browser/PWA assets (`wassap-shell-v28`). After deploying, run `npm run release:smoke -- https://wassapyo.vercel.app` before testing both providers on the target device.
+Release **1.9.9.9** adds rolling 2-day Session Working Memory (`Today` + `Yesterday` + User-first scene priority + 2-stage location transition verdict, toggled globally in Settings and edited per persona in Contact Info → Session Memory), passkey-gated Google Account Sign-In & persistent Firestore cloud sync/slots inside **Profile & Google Sync** (replacing ephemeral `/tmp` backups), recent-turn Retry/Edit & Hint from the message selection bar, instant read when online + Dynamic Online presence fixes, permanent failed-message deletion, voice-note microphone selection + desktop system-audio mixing, and refreshes browser/PWA assets (`wassap-shell-v28`). After deploying, run `npm run release:smoke -- https://wassapyo.vercel.app` before testing both providers on the target device.
 
 ## Failed messages and manual retry (22 October 2026)
 

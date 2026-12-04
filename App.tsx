@@ -4111,14 +4111,6 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
               onUpdate={setSettings}
               onClose={() => setShowSettingsPopover(false)}
               onImportPersona={handleImportPersona}
-              chats={chats}
-              todayDate={getDateKey()}
-              onUpdateChatSessionMemory={(targetChatId, memory) => {
-                commitChatUpdate(prev => prev.map(c => c.id === targetChatId ? { ...c, sessionMemory: memory } : c));
-              }}
-              onResetChatSessionMemory={(targetChatId) => {
-                commitChatUpdate(prev => prev.map(c => c.id === targetChatId ? { ...c, sessionMemory: undefined } : c));
-              }}
               onTestNotification={async () => {
                 playIncomingMessageSound();
                 const testChat = chats[0];
@@ -4259,12 +4251,22 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
               onUpdate={setUser}
               onRestoreState={(restoredChats, restoredSettings, restoredUser) => {
                 if (Array.isArray(restoredChats)) {
-                  setChats(restoredChats);
-                  if (activeChatId && !restoredChats.some(c => c.id === activeChatId)) {
-                    setActiveChatId(restoredChats[0]?.id || null);
+                  const normalizedChats = restoredChats.map(chat => ({
+                    ...chat,
+                    status: (chat.status && chat.status !== 'offline' ? 'offline' : chat.status) as Chat['status'],
+                  }));
+                  commitChatUpdate(() => normalizedChats);
+                  if (activeChatId && !normalizedChats.some(c => c.id === activeChatId)) {
+                    setActiveChatId(normalizedChats[0]?.id || null);
                   }
                 }
-                if (restoredSettings) setSettings(restoredSettings);
+                if (restoredSettings) {
+                  setSettings(prev => ({
+                    ...restoredSettings,
+                    apiKey: restoredSettings.apiKey || prev.apiKey,
+                    isVertexUnlocked: restoredSettings.isVertexUnlocked ?? prev.isVertexUnlocked,
+                  }));
+                }
                 if (restoredUser) setUser(restoredUser);
                 setShowUserProfilePanel(false);
               }}

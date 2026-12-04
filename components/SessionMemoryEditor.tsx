@@ -1,12 +1,13 @@
 import React, { useEffect, useState } from 'react';
-import { Brain, MapPin, Users, Calendar, RotateCcw, Check, ShieldCheck } from 'lucide-react';
-import type { Chat, SessionMemoryState } from '../types';
+import { Brain, MapPin, Users, Calendar, RotateCcw, Check, ShieldCheck, ArrowRight, X } from 'lucide-react';
+import type { Chat, PendingLocationTransition, SessionMemoryState } from '../types';
 import { getAppDateKey } from '../utils/dates';
-import { createEmptySessionMemory, getChatSessionMemoryAnchorId, rolloverSessionMemory } from '../utils/sessionMemory';
+import { appendTimelineStep, createEmptySessionMemory, getChatSessionMemoryAnchorId, rolloverSessionMemory } from '../utils/sessionMemory';
 
 interface SessionMemoryEditorProps {
   chat: Chat;
   todayDate?: string;
+  globalEnabled?: boolean;
   onSaveSessionMemory: (chatId: string, memory: SessionMemoryState) => void;
   onResetSessionMemory: (chatId: string) => void;
 }
@@ -14,6 +15,7 @@ interface SessionMemoryEditorProps {
 export const SessionMemoryEditor: React.FC<SessionMemoryEditorProps> = ({
   chat,
   todayDate = getAppDateKey(),
+  globalEnabled = true,
   onSaveSessionMemory,
   onResetSessionMemory,
 }) => {
@@ -23,6 +25,7 @@ export const SessionMemoryEditor: React.FC<SessionMemoryEditorProps> = ({
   const [company, setCompany] = useState(rolled.currentCompany || '');
   const [timelineText, setTimelineText] = useState((rolled.todayTimeline || []).join('\n'));
   const [yesterdaySummary, setYesterdaySummary] = useState(rolled.yesterdaySummary || '');
+  const [pendingTransition, setPendingTransition] = useState<PendingLocationTransition | undefined>(rolled.pendingTransition);
   const [savedNotice, setSavedNotice] = useState(false);
 
   useEffect(() => {
@@ -31,16 +34,20 @@ export const SessionMemoryEditor: React.FC<SessionMemoryEditorProps> = ({
     setCompany(fresh.currentCompany || '');
     setTimelineText((fresh.todayTimeline || []).join('\n'));
     setYesterdaySummary(fresh.yesterdaySummary || '');
+    setPendingTransition(fresh.pendingTransition);
     setSavedNotice(false);
   }, [chat.id, chat.sessionMemory, todayDate]);
 
-  const handleSave = () => {
+  const handleSave = (overrides?: {
+    location?: string;
+    timelineLines?: string[];
+    pending?: PendingLocationTransition | undefined;
+  }) => {
     const base = chat.sessionMemory
       ? rolloverSessionMemory(chat.sessionMemory, todayDate).memory
       : createEmptySessionMemory(todayDate);
 
-    const parsedTimeline = timelineText
-      .split('\n')
+    const parsedTimeline = (overrides?.timelineLines ?? timelineText.split('\n'))
       .map(line => line.trim())
       .filter(Boolean)
       .slice(-12);
@@ -59,9 +66,10 @@ export const SessionMemoryEditor: React.FC<SessionMemoryEditorProps> = ({
     const updated: SessionMemoryState = {
       ...base,
       todayDate,
-      currentLocation: location.trim(),
+      currentLocation: (overrides?.location ?? location).trim(),
       currentCompany: company.trim(),
       todayTimeline: parsedTimeline,
+      pendingTransition: overrides && 'pending' in overrides ? overrides.pending : pendingTransition,
       yesterdayDate: yesterdaySummary.trim() ? derivedYesterdayDate : undefined,
       yesterdaySummary: yesterdaySummary.trim() || undefined,
       lastProcessedMessageId: anchorId || base.lastProcessedMessageId,
@@ -81,7 +89,7 @@ export const SessionMemoryEditor: React.FC<SessionMemoryEditorProps> = ({
     <div className="p-3.5 rounded-xl border app-border bg-[#f0f2f5]/70 dark:bg-[#202c33]/70 space-y-3 text-sm">
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
-          <Brain size={16} className="text-[#00a884] shrink-0" />
+          <Brain size={16} className={globalEnabled ? 'text-[#00a884] shrink-0' : 'text-secondary shrink-0'} />
           <span className="font-semibold text-primary truncate">
             {chat.name}&apos;s 2-Day Scene &amp; Memory
           </span>
@@ -96,6 +104,53 @@ export const SessionMemoryEditor: React.FC<SessionMemoryEditorProps> = ({
           </span>
         )}
       </div>
+
+      {!globalEnabled && (
+        <p className="text-xs text-amber-600 dark:text-amber-400 bg-amber-500/10 border border-amber-500/30 rounded-lg px-2.5 py-1.5">
+          Session Working Memory is currently turned off in Global Settings. Turn it on in Settings to inject this context into replies.
+        </p>
+      )}
+
+      {pendingTransition && (
+        <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/30 text-xs">
+          <div className="flex items-center gap-1.5 text-primary min-w-0">
+            <ArrowRight size={13} className="text-amber-500 shrink-0" />
+            <span className="truncate">
+              Pending move: <strong>{pendingTransition.destination}</strong> (turn {pendingTransition.turnsObserved}/3)
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                const nextLoc = pendingTransition.destination;
+                const nextSteps = appendTimelineStep(
+                  timelineText.split('\n').map(s => s.trim()).filter(Boolean),
+                  `Moved to ${nextLoc}`
+                );
+                setLocation(nextLoc);
+                setTimelineText(nextSteps.join('\n'));
+                setPendingTransition(undefined);
+                handleSave({ location: nextLoc, timelineLines: nextSteps, pending: undefined });
+              }}
+              className="px-2 py-0.5 rounded bg-[#00a884] text-white font-semibold hover:bg-[#008f6f]"
+            >
+              Confirm arrival
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setPendingTransition(undefined);
+                handleSave({ pending: undefined });
+              }}
+              className="p-1 text-secondary hover:text-primary"
+              title="Cancel pending move"
+            >
+              <X size={13} />
+            </button>
+          </div>
+        </div>
+      )}
 
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
         <div>
@@ -153,7 +208,7 @@ export const SessionMemoryEditor: React.FC<SessionMemoryEditorProps> = ({
       </div>
 
       <p className="text-[11px] text-secondary leading-snug">
-        If you edit this manually, the persona treats your update as ground truth and aligns future tracking with your correction.
+        Updates prioritize your messages first, then the persona&apos;s reply, then history. Manual corrections act as ground truth for future updates.
       </p>
 
       <div className="flex items-center justify-between gap-2 pt-1">
@@ -167,7 +222,7 @@ export const SessionMemoryEditor: React.FC<SessionMemoryEditorProps> = ({
 
         <button
           type="button"
-          onClick={handleSave}
+          onClick={() => handleSave()}
           className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-[#00a884] hover:bg-[#008f6f] text-white transition-colors"
         >
           <Check size={14} /> {savedNotice ? 'Saved!' : 'Save Correction'}

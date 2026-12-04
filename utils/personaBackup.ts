@@ -64,6 +64,11 @@ export function parsePersonaBackup(raw: unknown): PersonaBackupData['persona'] {
     }
     fields(sm, ['yesterdayDate', 'yesterdaySummary', 'lastProcessedMessageId', 'userEditedAt', 'userEditedAfterMessageId', 'userCorrectionNote', 'updatedAt'], 'string');
     if (sm.messagesSinceAiSync !== undefined && !Number.isFinite(sm.messagesSinceAiSync)) return fail();
+    if (sm.pendingTransition !== undefined) {
+      if (!object(sm.pendingTransition) || typeof sm.pendingTransition.destination !== 'string' || !['me', 'other'].includes(sm.pendingTransition.proposedBy) || !Number.isFinite(sm.pendingTransition.turnsObserved)) {
+        return fail();
+      }
+    }
   }
   return data as PersonaBackupData['persona'];
 }

@@ -1,8 +1,14 @@
-import type { Chat, Message, SessionMemoryState } from '../types';
+import type { Chat, Message, PendingLocationTransition, SessionMemoryState } from '../types';
 import { getDaysBetween, getLocalDateKey, normalizeDateKey } from './dates';
 
 const MAX_TIMELINE_STEPS = 12;
+const TRANSITION_VERDICT_TURNS = 3;
 const SCENE_SHIFT_CUE_PATTERN = /\b(went|going|go to|headed|heading|arrived|reached|came|coming|left|leaving|staying|stay|meet|met|meeting|sitting|walked|walking|drove|driving|cafe|coffee|college|university|school|class|apartment|flat|house|home|room|hostel|dorm|office|mall|park|restaurant|dinner|lunch|breakfast|bed|sleep|sleeping|wake|woke|alone|with you|with me|beside|next to|together|outside|indoors|train|bus|car|uber|cab)\b/i;
+
+const PROPOSAL_PLACE_PATTERN = /\b(?:let'?s\s+(?:go|head|drive|walk|move)\s+(?:to|over\s+to)|wanna\s+(?:go|head)\s+(?:to|over\s+to)|we\s+should\s+(?:go|head)\s+(?:to|over\s+to)|going\s+to|heading\s+(?:to|over\s+to)|on\s+(?:my|our)\s+way\s+to)\s+(?:the\s+|my\s+|his\s+|her\s+|our\s+|your\s+)?([a-z][a-z\s'-]{2,28})(?:[.,!?\n]|$)/i;
+const CONFIRMED_PLACE_PATTERN = /\b(?:at|inside|arrived\s+at|reached|just\s+got\s+to|here\s+at|walked\s+into|sitting\s+in|sitting\s+at|went\s+to)\s+(?:the\s+|my\s+|his\s+|her\s+|our\s+|your\s+)?([a-z][a-z\s'-]{2,28})(?:[.,!?\n]|$)/i;
+const REJECT_MOVE_PATTERN = /\b(stay\s+here|not\s+yet|can'?t\s+go|don'?t\s+want\s+to\s+go|let'?s\s+stay|maybe\s+later|nah\s+let'?s\s+not|staying\s+here|not\s+going)\b/i;
+const CONFIRM_MOVE_PATTERN = /\b(arrived|reached|we'?re\s+here|here\s+now|made\s+it|got\s+here|stepped\s+inside|walked\s+in|unlocked\s+the\s+door)\b/i;
 
 export function createEmptySessionMemory(todayDate: string): SessionMemoryState {
   return {
@@ -101,6 +107,7 @@ export function rolloverSessionMemory(
         currentLocation: prevLocation,
         currentCompany: prevCompany,
         todayTimeline: [],
+        pendingTransition: undefined,
         yesterdayDate: normalizedPrev,
         yesterdaySummary: localYesterday || existing.yesterdaySummary,
         lastProcessedMessageId: existing.lastProcessedMessageId,
@@ -120,13 +127,13 @@ export function rolloverSessionMemory(
     };
   }
 
-  // Gap > 1 day (or clock moved backwards): keep only Today fresh, discard older than Yesterday
   return {
     memory: {
       todayDate: normalizedToday,
       currentLocation: diffDays < 0 ? prevLocation : '',
       currentCompany: diffDays < 0 ? prevCompany : '',
       todayTimeline: [],
+      pendingTransition: undefined,
       yesterdayDate: undefined,
       yesterdaySummary: undefined,
       lastProcessedMessageId: existing.lastProcessedMessageId,
@@ -140,6 +147,78 @@ export function rolloverSessionMemory(
   };
 }
 
+function normalizePlaceCandidate(rawPlace: string, rawFullText: string, companionName: string, sender: 'me' | 'other'): string | undefined {
+  const candidate = rawPlace
+    .trim()
+    .replace(/\s+(?:right\s+now|now|today|already|for\s+a\s+(?:bit|while)|with\s+(?:you|me|him|her|them))$/i, '')
+    .trim();
+  if (!candidate || /^(moment|time|morning|night|evening|afternoon|all|least|first|last|bed|sleep|class)$/i.test(candidate)) {
+    return undefined;
+  }
+  const lowerFull = rawFullText.toLowerCase();
+  if (/\bmy\s+(?:place|apartment|flat|room|house|home)\b/i.test(lowerFull)) {
+    return sender === 'me' ? `${companionName}'s place` : 'My place';
+  }
+  if (/\byour\s+(?:place|apartment|flat|room|house|home)\b/i.test(lowerFull)) {
+    return sender === 'me' ? 'My place' : `${companionName}'s place`;
+  }
+  return compactTimelineText(candidate, 40);
+}
+
+function extractPlaceFromMessage(
+  msg: Message,
+  companionName: string
+): { confirmedPlace?: string; proposedPlace?: string; rejectedMove?: boolean; confirmedPending?: boolean } {
+  const raw = (msg.text || '').trim();
+  if (!raw) return {};
+  const lower = raw.toLowerCase();
+  const sender = msg.sender === 'me' ? 'me' : 'other';
+
+  if (REJECT_MOVE_PATTERN.test(lower)) {
+    return { rejectedMove: true };
+  }
+
+  const proposalMatch = raw.match(PROPOSAL_PLACE_PATTERN);
+  if (proposalMatch) {
+    const dest = normalizePlaceCandidate(proposalMatch[1], raw, companionName, sender);
+    if (dest) return { proposedPlace: dest };
+  }
+
+  const confirmedMatch = raw.match(CONFIRMED_PLACE_PATTERN);
+  if (confirmedMatch) {
+    const place = normalizePlaceCandidate(confirmedMatch[1], raw, companionName, sender);
+    if (place) return { confirmedPlace: place };
+  } else if (/\b(at home|back home)\b/i.test(lower)) {
+    return { confirmedPlace: 'Home' };
+  } else if (/\bmy (?:apartment|place)\b/i.test(lower) && !/\bgo|head\b/i.test(lower)) {
+    return { confirmedPlace: sender === 'me' ? `${companionName}'s place` : 'My place' };
+  }
+
+  if (CONFIRM_MOVE_PATTERN.test(lower)) {
+    return { confirmedPending: true };
+  }
+
+  return {};
+}
+
+function extractCompanyFromMessage(msg: Message, companionName: string): string | undefined {
+  const raw = (msg.text || '').trim().toLowerCase();
+  if (!raw) return undefined;
+  if (/\b(sitting next to|beside you|beside me|here with you|with me now|came over|hanging out together|in person)\b/i.test(raw)) {
+    return `With ${companionName} (together)`;
+  }
+  if (/\b(alone|by myself|on my own|left alone)\b/i.test(raw)) {
+    return 'Alone';
+  }
+  return undefined;
+}
+
+/**
+ * Applies zero-cost scene cues respecting priority:
+ * 1st User messages / [EVENT]s, 2nd Persona messages (if undetermined), 3rd Prior state/history.
+ * Location changes proposed in conversation ("let's go to my place") wait 2-3 unopposed turns
+ * or until confirmed arrival before finalizing the location verdict.
+ */
 function extractLocalSceneCues(
   messages: Message[],
   memory: SessionMemoryState,
@@ -148,51 +227,131 @@ function extractLocalSceneCues(
   let nextLocation = memory.currentLocation;
   let nextCompany = memory.currentCompany;
   let nextTimeline = [...memory.todayTimeline];
+  let nextPending: PendingLocationTransition | undefined = memory.pendingTransition
+    ? { ...memory.pendingTransition }
+    : undefined;
 
-  for (const msg of messages) {
-    if (msg.isDeleted) continue;
+  const active = messages.filter(m => !m.isDeleted);
+  if (!active.length) return memory;
 
+  // Timeline & explicit events/calls preserve chronological order
+  for (const msg of active) {
     if (msg.call) {
       const outcomeLabel = msg.call.outcome === 'ended' ? `Voice call (${Math.max(1, Math.round((msg.call.duration || 0) / 60))}m)` : '';
       if (outcomeLabel) nextTimeline = appendTimelineStep(nextTimeline, outcomeLabel);
       continue;
     }
-
     if (msg.isEvent) {
       const eventStep = msg.eventTitle ? `Event: ${msg.eventTitle}` : compactTimelineText(msg.text || 'Shared event');
       nextTimeline = appendTimelineStep(nextTimeline, eventStep);
       continue;
     }
-
     const raw = (msg.text || '').trim();
-    if (!raw) continue;
-    const lower = raw.toLowerCase();
-
-    // Explicit place cues
-    const placeMatch = raw.match(/\b(?:at|in|inside|arrived at|reached|went to|going to|heading to)\s+(?:the\s+|my\s+|his\s+|her\s+|our\s+)?([a-z][a-z\s'-]{2,26})(?:[.,!?\n]|$)/i);
-    if (placeMatch) {
-      const candidate = placeMatch[1].trim();
-      if (!/^(moment|time|morning|night|evening|afternoon|all|least|first|last|all)$/i.test(candidate)) {
-        nextLocation = compactTimelineText(candidate, 40);
-      }
-    } else if (/\b(at home|back home)\b/i.test(lower)) {
-      nextLocation = 'Home';
-    } else if (/\bmy apartment\b/i.test(lower)) {
-      nextLocation = 'My apartment';
-    } else if (/\b(his|her|your) apartment\b/i.test(lower)) {
-      nextLocation = `${companionName}'s apartment`;
-    }
-
-    // Explicit company cues
-    if (/\b(sitting next to|beside you|beside me|here with you|with me now|came over|hanging out together|in person)\b/i.test(lower)) {
-      nextCompany = `With ${companionName} (together)`;
-    } else if (/\b(alone|by myself|on my own|left alone)\b/i.test(lower)) {
-      nextCompany = 'Alone';
-    }
-
-    if (SCENE_SHIFT_CUE_PATTERN.test(lower) && raw.length >= 8) {
+    if (raw && SCENE_SHIFT_CUE_PATTERN.test(raw.toLowerCase()) && raw.length >= 8) {
       const speakerPrefix = msg.sender === 'me' ? `${companionName}: ` : '';
       nextTimeline = appendTimelineStep(nextTimeline, `${speakerPrefix}${compactTimelineText(raw, 52)}`);
+    }
+  }
+
+  // Scene state priority: 1) User messages (including [EVENT]), 2) Persona messages if undetermined
+  const userMsgs = active.filter(m => m.sender === 'me' && !m.call);
+  const personaMsgs = active.filter(m => m.sender === 'other' && !m.call);
+
+  const applySceneFromBatch = (batch: Message[], allowOverwriteConfirmed: boolean): { decidedLocation: boolean; decidedCompany: boolean } => {
+    let decidedLocation = false;
+    let decidedCompany = false;
+    for (const msg of batch) {
+      const placeSignal = extractPlaceFromMessage(msg, companionName);
+      if (msg.isEvent && placeSignal.proposedPlace) {
+        // Explicit user-inserted [EVENT] transitions immediately
+        nextLocation = placeSignal.proposedPlace;
+        nextPending = undefined;
+        decidedLocation = true;
+      } else if (placeSignal.rejectedMove) {
+        nextPending = undefined;
+        decidedLocation = true;
+      } else if (placeSignal.confirmedPlace) {
+        if (allowOverwriteConfirmed || !decidedLocation) {
+          nextLocation = placeSignal.confirmedPlace;
+          nextPending = undefined;
+          decidedLocation = true;
+        }
+      } else if (placeSignal.confirmedPending && nextPending) {
+        nextLocation = nextPending.destination;
+        nextTimeline = appendTimelineStep(nextTimeline, `Moved to ${nextPending.destination}`);
+        nextPending = undefined;
+        decidedLocation = true;
+      } else if (placeSignal.proposedPlace) {
+        if (!nextLocation) {
+          // If no location was set yet, keep proposal as pending unless confirmed, or stage it
+          nextPending = {
+            destination: placeSignal.proposedPlace,
+            proposedBy: msg.sender === 'me' ? 'me' : 'other',
+            turnsObserved: 1,
+          };
+        } else if (nextLocation.toLowerCase() !== placeSignal.proposedPlace.toLowerCase()) {
+          nextPending = {
+            destination: placeSignal.proposedPlace,
+            proposedBy: msg.sender === 'me' ? 'me' : 'other',
+            turnsObserved: 1,
+          };
+        }
+        decidedLocation = true;
+      }
+
+      const comp = extractCompanyFromMessage(msg, companionName);
+      if (comp && (allowOverwriteConfirmed || !decidedCompany)) {
+        nextCompany = comp;
+        decidedCompany = true;
+      }
+    }
+    return { decidedLocation, decidedCompany };
+  };
+
+  // Tier 1: User messages first
+  const userOutcome = applySceneFromBatch(userMsgs, true);
+
+  // Tier 2: Persona messages only fill undetermined fields OR confirm/reject an active pending move
+  if (personaMsgs.length > 0) {
+    for (const msg of personaMsgs) {
+      const placeSignal = extractPlaceFromMessage(msg, companionName);
+      if (placeSignal.rejectedMove) {
+        nextPending = undefined;
+        continue;
+      }
+      if (placeSignal.confirmedPending && nextPending) {
+        nextLocation = nextPending.destination;
+        nextTimeline = appendTimelineStep(nextTimeline, `Moved to ${nextPending.destination}`);
+        nextPending = undefined;
+        continue;
+      }
+      if (!userOutcome.decidedLocation) {
+        if (placeSignal.confirmedPlace) {
+          nextLocation = placeSignal.confirmedPlace;
+          nextPending = undefined;
+        } else if (placeSignal.proposedPlace && nextLocation.toLowerCase() !== placeSignal.proposedPlace.toLowerCase()) {
+          nextPending = {
+            destination: placeSignal.proposedPlace,
+            proposedBy: 'other',
+            turnsObserved: 1,
+          };
+        }
+      }
+      if (!userOutcome.decidedCompany) {
+        const comp = extractCompanyFromMessage(msg, companionName);
+        if (comp) nextCompany = comp;
+      }
+    }
+  }
+
+  // Advance pending location transition verdict if an already-pending move received new unopposed turns
+  if (nextPending && !userMsgs.some(m => extractPlaceFromMessage(m, companionName).proposedPlace)) {
+    const newTurns = active.filter(m => !m.call).length > 0 ? 1 : 0;
+    nextPending.turnsObserved += newTurns;
+    if (nextPending.turnsObserved >= TRANSITION_VERDICT_TURNS) {
+      nextLocation = nextPending.destination;
+      nextTimeline = appendTimelineStep(nextTimeline, `Moved to ${nextPending.destination}`);
+      nextPending = undefined;
     }
   }
 
@@ -201,6 +360,7 @@ function extractLocalSceneCues(
     currentLocation: nextLocation,
     currentCompany: nextCompany,
     todayTimeline: nextTimeline,
+    pendingTransition: nextPending,
   };
 }
 
@@ -221,7 +381,7 @@ export function getUnprocessedSessionMessages(messages: Message[], memory: Sessi
 }
 
 /**
- * Applies zero-cost rollover, local event tracking, and cost-gating to decide whether
+ * Applies zero-cost rollover, user-first local event tracking, and cost-gating to decide whether
  * a tiny background AI extraction should run.
  */
 export function applyLocalSessionUpdate(
@@ -265,7 +425,7 @@ export function applyLocalSessionUpdate(
   }
 
   // In Smart Auto mode, immediately capture deterministic [EVENT] & call steps at 0 tokens,
-  // and only trigger micro-AI when batch/cue/rollover justifies the tiny call.
+  // and only trigger micro-AI when batch/cue/pending-verdict/rollover justifies the tiny call.
   const eventAndCallMessages = unprocessed.filter(m => m.isEvent || m.call);
   if (eventAndCallMessages.length > 0) {
     memory = extractLocalSceneCues(eventAndCallMessages, memory, companionName);
@@ -274,6 +434,7 @@ export function applyLocalSessionUpdate(
   const shouldAiSync =
     rolloverNeedsSummary ||
     nonEventCount >= 8 ||
+    (Boolean(memory.pendingTransition) && nonEventCount >= 2) ||
     (hasCue && nonEventCount >= 2);
 
   return {
@@ -305,6 +466,7 @@ Confirmed state from user:
 - currentLocation: ${JSON.stringify(memory.currentLocation)}
 - currentCompany: ${JSON.stringify(memory.currentCompany)}
 - todayTimeline: ${JSON.stringify(memory.todayTimeline)}
+- pendingTransition: ${JSON.stringify(memory.pendingTransition || null)}
 - yesterdaySummary: ${JSON.stringify(memory.yesterdaySummary || '')}
 CRITICAL GUARDRAIL: Accept the user's edited state as ground truth. Only incorporate NEW events/movements that occur inside DELTA MESSAGES below, strictly consistent with the user's correction. NEVER revert or contradict the user's edited fields.`
     : '';
@@ -317,7 +479,7 @@ Write a concise 1-2 sentence "yesterdaySummary" capturing what happened yesterda
     : '';
 
   const formattedDelta = deltaMessages.slice(-10).map(m => {
-    const who = m.isEvent ? `[EVENT${m.eventTitle ? `: ${m.eventTitle}` : ''}]` : (m.sender === 'me' ? companionName : (m.senderName || personaName));
+    const who = m.isEvent ? `[EVENT${m.eventTitle ? `: ${m.eventTitle}` : ''}]` : (m.sender === 'me' ? `${companionName} (USER)` : `${m.senderName || personaName} (PERSONA)`);
     const time = m.timestamp ? ` (${m.timestamp})` : '';
     return `${who}${time}: ${(m.text || '').slice(0, 240)}`;
   }).join('\n');
@@ -331,6 +493,7 @@ CURRENT TRACKED STATE:
 ${JSON.stringify({
   currentLocation: memory.currentLocation,
   currentCompany: memory.currentCompany,
+  pendingTransition: memory.pendingTransition || null,
   todayTimeline: memory.todayTimeline,
   yesterdaySummary: memory.yesterdaySummary || '',
 })}
@@ -338,12 +501,16 @@ ${JSON.stringify({
 NEW DELTA MESSAGES (chronological):
 ${formattedDelta || '(No new text)'}
 
-RULES:
-1. Keep "todayTimeline" as short chronological event chips (3-8 words each, max 10 items), e.g. ["Texted about breakfast", "Went to college", "Got late for class", "At cafe sitting together"]. Merge redundant small talk; never copy full messages.
-2. Update "currentLocation" (short phrase like "Cafe", "My apartment", "At college") and "currentCompany" (e.g. "With ${companionName} (in person)", "Alone (texting)") ONLY if clearly implied or changed in the new messages.
-3. Keep "yesterdaySummary" unchanged unless DAY ROLLOVER EVENT is shown above (or empty on day rollover).
-4. Return STRICT valid JSON only, no markdown fences or extra prose:
-{"currentLocation":"...","currentCompany":"...","todayTimeline":["..."],"yesterdaySummary":"..."}`;
+EVIDENCE PRIORITY & LOCATION VERDICT RULES:
+1. STRICT EVIDENCE PRIORITY: Determine scene updates first from (1) ${companionName} (USER) messages and [EVENT] entries; if still undetermined, check (2) ${personaName} (PERSONA) messages; otherwise rely on (3) existing tracked state/history.
+2. TWO-STAGE LOCATION VERDICT (DO NOT TELEPORT ON MERE PROPOSALS):
+   - If someone only PROPOSES or mentions heading to a place (e.g. "let's go to my place", "wanna go to X?") and has NOT arrived yet, keep "currentLocation" as the CURRENT place and set "pendingTransition": {"destination":"...","proposedBy":"me","turnsObserved":1}.
+   - If "pendingTransition" was already set: clear it (null) if rejected/postponed; promote it to "currentLocation" (and set pendingTransition: null) ONLY if arrival is confirmed ("we're here", "walked in", [EVENT]) OR 2-3 turns have passed smoothly with no objection (otherwise increment turnsObserved).
+   - If arrival/presence at a new place is explicitly stated right now ("we're at X", "just got to X"), update "currentLocation" immediately and set "pendingTransition": null.
+3. Keep "todayTimeline" as short chronological event chips (3-8 words each, max 10 items). Merge small talk; never copy full paragraphs.
+4. Keep "yesterdaySummary" unchanged unless DAY ROLLOVER EVENT is shown above.
+5. Return STRICT valid JSON only, no markdown fences:
+{"currentLocation":"...","currentCompany":"...","pendingTransition":null,"todayTimeline":["..."],"yesterdaySummary":"..."}`;
 }
 
 export function mergeAiSessionMemoryResult(
@@ -395,10 +562,20 @@ export function mergeAiSessionMemoryResult(
     ? compactTimelineText(parsed.yesterdaySummary, 280)
     : current.yesterdaySummary;
 
+  let nextPending: PendingLocationTransition | undefined = undefined;
+  if (parsed.pendingTransition && typeof parsed.pendingTransition === 'object' && typeof parsed.pendingTransition.destination === 'string' && parsed.pendingTransition.destination.trim()) {
+    nextPending = {
+      destination: compactTimelineText(parsed.pendingTransition.destination, 60),
+      proposedBy: parsed.pendingTransition.proposedBy === 'other' ? 'other' : 'me',
+      turnsObserved: Number.isFinite(parsed.pendingTransition.turnsObserved) ? Math.max(1, Math.min(3, Math.round(parsed.pendingTransition.turnsObserved))) : 1,
+    };
+  }
+
   return {
     ...current,
     currentLocation: nextLocation,
     currentCompany: nextCompany,
+    pendingTransition: nextPending,
     todayTimeline: nextTimeline,
     yesterdaySummary: current.yesterdayDate ? nextYesterdaySummary : undefined,
     lastProcessedMessageId: lastProcessedMessageId || current.lastProcessedMessageId,
@@ -420,14 +597,18 @@ export function buildSessionMemoryContextBlock(
   const rolled = rolloverSessionMemory(memory, todayDate).memory;
   const hasLocation = Boolean(rolled.currentLocation?.trim());
   const hasCompany = Boolean(rolled.currentCompany?.trim());
+  const hasPending = Boolean(rolled.pendingTransition?.destination?.trim());
   const hasToday = rolled.todayTimeline.length > 0;
   const hasYesterday = Boolean(rolled.yesterdayDate && rolled.yesterdaySummary?.trim());
 
-  if (!hasLocation && !hasCompany && !hasToday && !hasYesterday) return undefined;
+  if (!hasLocation && !hasCompany && !hasPending && !hasToday && !hasYesterday) return undefined;
 
   const lines: string[] = [`[SESSION WORKING MEMORY — LAST 2 DAYS]`];
-  if (hasLocation || hasCompany) {
-    lines.push(`Current Scene: Location=${JSON.stringify(rolled.currentLocation || 'Not specified')} | Company=${JSON.stringify(rolled.currentCompany || 'Not specified')}`);
+  if (hasLocation || hasCompany || hasPending) {
+    const pendingNote = hasPending
+      ? ` (Pending move discussed -> "${rolled.pendingTransition!.destination}", not arrived yet)`
+      : '';
+    lines.push(`Current Scene: Location=${JSON.stringify(rolled.currentLocation || 'Not specified')}${pendingNote} | Company=${JSON.stringify(rolled.currentCompany || 'Not specified')}`);
   }
   if (hasToday) {
     lines.push(`Today (${rolled.todayDate}): ${rolled.todayTimeline.join(' -> ')}`);
@@ -438,7 +619,7 @@ export function buildSessionMemoryContextBlock(
   if (rolled.userEditedAt) {
     lines.push(`(User verified/edited scene state at ${rolled.userEditedAt} — treat these facts as authoritative.)`);
   }
-  lines.push(`RULE: Stay strictly consistent with your current location, company, and recent events above so you never forget where you are or what happened today/yesterday. Let it ground your replies naturally without mechanically reciting it.`);
+  lines.push(`RULE: Stay strictly consistent with your current location, pending move state, company, and recent events above so you never forget where you are or what happened today/yesterday. Let it ground your replies naturally without mechanically reciting it.`);
   return lines.join('\n');
 }
 

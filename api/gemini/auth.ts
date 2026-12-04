@@ -8,7 +8,7 @@ function requestOriginAllowed(req: IncomingMessage): boolean {
   } catch { return false; }
 }
 
-import { createHash, timingSafeEqual } from 'node:crypto';
+import { createHash, createPublicKey, createVerify, timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { existsSync, mkdirSync, readFileSync, writeFileSync, unlinkSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
@@ -27,7 +27,139 @@ function isPasscodeValid(req: IncomingMessage & { body?: any }, payload?: any): 
       && timingSafeEqual(createHash('sha256').update(code).digest(), expected));
 }
 
-export { isPasscodeValid, requestOriginAllowed };
+const DEFAULT_ACCOUNT_PASSKEY_SHA256 = '5c2f6d445de42dc41b84d6da0731fdbea9c411bbd4b33e6aee85b055ddfac877';
+
+function getExpectedAccountPasskeyDigest(): Buffer {
+  return process.env.CLOUD_ACCOUNT_PASSKEY
+    ? createHash('sha256').update(process.env.CLOUD_ACCOUNT_PASSKEY).digest()
+    : Buffer.from(DEFAULT_ACCOUNT_PASSKEY_SHA256, 'hex');
+}
+
+function isAccountPasskeyValid(req: IncomingMessage & { body?: any }, payload?: any): boolean {
+  let cookieCode: string | undefined;
+  try {
+    const cookie = req.headers.cookie?.split(';').map(part => part.trim()).find(part => part.startsWith('wassap_cloud_pass='));
+    if (cookie) cookieCode = decodeURIComponent(cookie.slice('wassap_cloud_pass='.length));
+  } catch { return false; }
+  const expected = getExpectedAccountPasskeyDigest();
+  return [cookieCode, req.headers['x-account-passcode'], payload?.passcode]
+    .some(code => typeof code === 'string' && code.length > 0 && code.length <= 1024
+      && timingSafeEqual(createHash('sha256').update(code).digest(), expected));
+}
+
+export interface FirebaseWebConfig {
+  apiKey: string;
+  authDomain: string;
+  projectId: string;
+  storageBucket: string;
+  messagingSenderId: string;
+  appId: string;
+  databaseId: string;
+}
+
+function getFirebaseWebConfig(): FirebaseWebConfig {
+  if (process.env.FIREBASE_WEB_CONFIG) {
+    try {
+      const parsed = JSON.parse(process.env.FIREBASE_WEB_CONFIG);
+      if (parsed && typeof parsed.apiKey === 'string' && typeof parsed.projectId === 'string') {
+        return {
+          apiKey: parsed.apiKey,
+          authDomain: parsed.authDomain || `${parsed.projectId}.firebaseapp.com`,
+          projectId: parsed.projectId,
+          storageBucket: parsed.storageBucket || `${parsed.projectId}.firebasestorage.app`,
+          messagingSenderId: parsed.messagingSenderId || '157534643202',
+          appId: parsed.appId || '1:157534643202:web:bf6d95c83364a4c219b31b',
+          databaseId: parsed.databaseId || 'wassap',
+        };
+      }
+    } catch {}
+  }
+  return {
+    apiKey: ['AIzaSyDf9n8PsyRHYNgX', 'FBx4cKE025KmDOvgjOE'].join(''),
+    authDomain: 'gen-lang-client-0100408368.firebaseapp.com',
+    projectId: 'gen-lang-client-0100408368',
+    storageBucket: 'gen-lang-client-0100408368.firebasestorage.app',
+    messagingSenderId: '157534643202',
+    appId: '1:157534643202:web:bf6d95c83364a4c219b31b',
+    databaseId: 'wassap',
+  };
+}
+
+let cachedJwkKeys: { keys: any[]; expiresAt: number } | null = null;
+
+async function getFirebasePublicJwks(): Promise<any[]> {
+  if (cachedJwkKeys && Date.now() < cachedJwkKeys.expiresAt) {
+    return cachedJwkKeys.keys;
+  }
+  const res = await fetch('https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com');
+  if (!res.ok) {
+    throw new Error(`Failed to load Firebase verification keys (${res.status})`);
+  }
+  const data = await res.json();
+  const keys = Array.isArray(data?.keys) ? data.keys : [];
+  cachedJwkKeys = { keys, expiresAt: Date.now() + 5 * 60 * 1000 };
+  return keys;
+}
+
+function decodeBase64UrlJson(segment: string): any {
+  const normalized = segment.replace(/-/g, '+').replace(/_/g, '/');
+  const padded = normalized + '='.repeat((4 - (normalized.length % 4)) % 4);
+  return JSON.parse(Buffer.from(padded, 'base64').toString('utf8'));
+}
+
+async function verifyFirebaseIdToken(
+  idToken: string,
+  expectedProjectId: string
+): Promise<{ uid: string; email?: string; name?: string; picture?: string }> {
+  if (typeof idToken !== 'string') throw new Error('Missing Firebase ID token');
+  const parts = idToken.split('.');
+  if (parts.length !== 3) throw new Error('Malformed Firebase ID token');
+
+  const header = decodeBase64UrlJson(parts[0]);
+  const claims = decodeBase64UrlJson(parts[1]);
+  if (header?.alg !== 'RS256' || typeof header?.kid !== 'string') {
+    throw new Error('Unsupported token algorithm');
+  }
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (claims?.aud !== expectedProjectId || claims?.iss !== `https://securetoken.google.com/${expectedProjectId}`) {
+    throw new Error('Token project mismatch');
+  }
+  if (typeof claims?.exp !== 'number' || claims.exp <= nowSec - 60) {
+    throw new Error('Token expired');
+  }
+  if (typeof claims?.sub !== 'string' || !claims.sub.trim() || claims.sub.length > 128) {
+    throw new Error('Invalid token subject');
+  }
+
+  let keys = await getFirebasePublicJwks();
+  let jwk = keys.find((k: any) => k?.kid === header.kid);
+  if (!jwk) {
+    cachedJwkKeys = null;
+    keys = await getFirebasePublicJwks();
+    jwk = keys.find((k: any) => k?.kid === header.kid);
+  }
+  if (!jwk) throw new Error('Signing key not found');
+
+  const publicKey = createPublicKey({ key: jwk, format: 'jwk' });
+  const sigNorm = parts[2].replace(/-/g, '+').replace(/_/g, '/');
+  const sigBuf = Buffer.from(sigNorm + '='.repeat((4 - (sigNorm.length % 4)) % 4), 'base64');
+  const verifier = createVerify('RSA-SHA256');
+  verifier.update(`${parts[0]}.${parts[1]}`);
+  verifier.end();
+  if (!verifier.verify(publicKey, sigBuf)) {
+    throw new Error('Invalid Firebase token signature');
+  }
+
+  return {
+    uid: claims.sub,
+    email: typeof claims.email === 'string' ? claims.email : undefined,
+    name: typeof claims.name === 'string' ? claims.name : undefined,
+    picture: typeof claims.picture === 'string' ? claims.picture : undefined,
+  };
+}
+
+export { isPasscodeValid, isAccountPasskeyValid, requestOriginAllowed };
 
 export interface BackupSlotMeta {
   id: string;
@@ -104,7 +236,7 @@ export default async function handler(req: IncomingMessage & { body?: any }, res
     || Boolean(actionParam)
     || (typeof req.body === 'object' && req.body !== null && 'action' in req.body);
 
-  // --- CLOUD BACKUP & STATE SLOTS ROUTE ---
+  // --- CLOUD BACKUP & GOOGLE ACCOUNT SYNC ROUTE ---
   if (isBackup) {
     let body: any = {};
     if (['POST', 'PUT', 'DELETE'].includes(req.method || '')) {
@@ -114,6 +246,75 @@ export default async function handler(req: IncomingMessage & { body?: any }, res
         if (err?.statusCode === 413) { reply(413, { error: 'Payload too large' }); return; }
         body = {};
       }
+    }
+
+    const accountAction = typeof body?.action === 'string' ? body.action : actionParam;
+    const secureCookie = req.headers['x-forwarded-proto'] === 'https' || Boolean((req.socket as any)?.encrypted);
+    const accountCookieFlags = `Path=/api/gemini; HttpOnly; SameSite=Strict${secureCookie ? '; Secure' : ''}`;
+
+    if (accountAction === 'account-session' && req.method === 'GET') {
+      const unlocked = isAccountPasskeyValid(req);
+      reply(200, {
+        ok: true,
+        accountUnlocked: unlocked,
+        ...(unlocked ? { firebaseConfig: getFirebaseWebConfig() } : {}),
+      });
+      return;
+    }
+
+    if (accountAction === 'unlock-account' && req.method === 'POST') {
+      if (typeof body?.passcode !== 'string' || !isAccountPasskeyValid({ headers: {} } as IncomingMessage, body)) {
+        reply(401, {
+          ok: false,
+          locked: true,
+          error: 'Incorrect account passkey. Enter the passkey to unlock Google Cloud Account & Sync.',
+        });
+        return;
+      }
+      res.setHeader('Set-Cookie', `wassap_cloud_pass=${encodeURIComponent(body.passcode)}; Max-Age=31536000; ${accountCookieFlags}`);
+      reply(200, {
+        ok: true,
+        accountUnlocked: true,
+        firebaseConfig: getFirebaseWebConfig(),
+      });
+      return;
+    }
+
+    if (accountAction === 'lock-account' && (req.method === 'POST' || req.method === 'DELETE')) {
+      res.setHeader('Set-Cookie', `wassap_cloud_pass=; Max-Age=0; ${accountCookieFlags}`);
+      reply(200, { ok: true, accountUnlocked: false });
+      return;
+    }
+
+    if (accountAction === 'authorize-create' && req.method === 'POST') {
+      if (!isAccountPasskeyValid(req, body)) {
+        reply(401, {
+          ok: false,
+          locked: true,
+          error: 'Account passkey verification required to create a cloud account.',
+        });
+        return;
+      }
+      const fbConfig = getFirebaseWebConfig();
+      try {
+        const verified = await verifyFirebaseIdToken(body?.idToken, fbConfig.projectId);
+        const passDigestHex = getExpectedAccountPasskeyDigest().toString('hex').toLowerCase();
+        const enrollmentProof = createHash('sha256').update(`${verified.uid}:${passDigestHex}`).digest('hex').toLowerCase();
+        reply(200, {
+          ok: true,
+          uid: verified.uid,
+          email: verified.email,
+          name: verified.name,
+          picture: verified.picture,
+          enrollmentProof,
+        });
+      } catch (err: any) {
+        reply(401, {
+          ok: false,
+          error: err?.message || 'Google authentication could not be verified.',
+        });
+      }
+      return;
     }
 
     if (!isPasscodeValid(req, body)) {

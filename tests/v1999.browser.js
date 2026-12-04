@@ -5,6 +5,59 @@ async (page) => {
   const errors = [];
 
   const generatePayloads = [];
+  let mockAccountUnlocked = false;
+  await context.route('**/api/gemini/backup*', async route => {
+    const reqUrl = new URL(route.request().url());
+    const body = route.request().method() === 'POST' ? JSON.parse(route.request().postData() || '{}') : {};
+    const action = body.action || reqUrl.searchParams.get('action');
+    if (action === 'account-session') {
+      return route.fulfill({
+        status: 200,
+        json: {
+          ok: true,
+          accountUnlocked: mockAccountUnlocked,
+          ...(mockAccountUnlocked ? {
+            firebaseConfig: {
+              apiKey: 'AIzaSyTestSyntheticKey123456',
+              authDomain: 'gen-lang-client-0100408368.firebaseapp.com',
+              projectId: 'gen-lang-client-0100408368',
+              storageBucket: 'gen-lang-client-0100408368.firebasestorage.app',
+              messagingSenderId: '157534643202',
+              appId: '1:157534643202:web:bf6d95c83364a4c219b31b',
+              databaseId: 'wassap',
+            },
+          } : {}),
+        },
+      });
+    }
+    if (action === 'unlock-account') {
+      if (body.passcode === 'synthetic-cloud-passkey') {
+        mockAccountUnlocked = true;
+        return route.fulfill({
+          status: 200,
+          json: {
+            ok: true,
+            accountUnlocked: true,
+            firebaseConfig: {
+              apiKey: 'AIzaSyTestSyntheticKey123456',
+              authDomain: 'gen-lang-client-0100408368.firebaseapp.com',
+              projectId: 'gen-lang-client-0100408368',
+              storageBucket: 'gen-lang-client-0100408368.firebasestorage.app',
+              messagingSenderId: '157534643202',
+              appId: '1:157534643202:web:bf6d95c83364a4c219b31b',
+              databaseId: 'wassap',
+            },
+          },
+        });
+      }
+      return route.fulfill({ status: 401, json: { ok: false, locked: true, error: 'Incorrect account passkey.' } });
+    }
+    if (action === 'lock-account') {
+      mockAccountUnlocked = false;
+      return route.fulfill({ status: 200, json: { ok: true, accountUnlocked: false } });
+    }
+    return route.fulfill({ status: 200, json: { ok: true } });
+  });
   await context.route('**/api/gemini/auth', route => route.fulfill({ json: { ok: true } }));
   await context.route('**/api/gemini/generate', async route => {
     const body = JSON.parse(route.request().postData() || '{}');
@@ -51,8 +104,11 @@ async (page) => {
   screen.setDefaultTimeout(15000);
   screen.on('pageerror', err => errors.push(err.message));
 
+  let step = 'init';
   try {
+    step = 'goto';
     await screen.goto(origin);
+    step = 'seed-idb';
     await screen.evaluate(async () => {
       const failedMsg = { id: 'failed-1', text: 'Failed to send', sender: 'me', status: 'failed', timestamp: '10:00', date: '2026-12-04' };
       await new Promise((resolve, reject) => {
@@ -71,9 +127,11 @@ async (page) => {
       });
     });
 
+    step = 'open-maya-1';
     await screen.getByRole('button', { name: 'Open chat with Maya', exact: true }).click();
 
     // 1. Delete failed message and verify outbox stays empty past 5s flush interval and after reload
+    step = 'delete-failed-msg';
     const failedBubble = screen.getByText('Failed to send', { exact: true });
     const box = await failedBubble.boundingBox();
     await screen.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
@@ -83,7 +141,9 @@ async (page) => {
     await screen.getByTitle('Delete message', { exact: true }).click();
     await screen.getByRole('button', { name: 'Delete', exact: true }).click();
     await screen.waitForTimeout(5500);
+    step = 'reload-after-delete';
     await screen.reload();
+    step = 'open-maya-2';
     await screen.getByRole('button', { name: 'Open chat with Maya', exact: true }).click();
     const remainingAfterDelete = await screen.evaluate(async () => {
       const chats = JSON.parse(localStorage.getItem('whatsapp_chats'));
@@ -102,6 +162,7 @@ async (page) => {
     }
 
     // 2. Touch/hold recent user message -> Edit & Retry with optional hint
+    step = 'edit-and-retry';
     const userBubble = screen.getByText('Original prompt', { exact: true });
     const uBox = await userBubble.boundingBox();
     await screen.mouse.move(uBox.x + uBox.width / 2, uBox.y + uBox.height / 2);
@@ -115,6 +176,7 @@ async (page) => {
     await screen.getByText('Oh really now?', { exact: true }).last().waitFor();
 
     // 3. Normal mode instant read & fast reply when persona is online
+    step = 'instant-online-read';
     await screen.waitForFunction(() => JSON.parse(localStorage.getItem('whatsapp_chats'))[0].status === 'online');
     const input = screen.getByRole('textbox', { name: 'Message', exact: true });
     await input.fill('Fast online follow-up');
@@ -126,16 +188,53 @@ async (page) => {
     }, undefined, { timeout: 1500 });
     await screen.getByText(/Reply #2/, { exact: true }).last().waitFor({ timeout: 4000 });
 
-    // 4. Settings Session Memory Inspector: manual correction persists & shows User Locked
+    // 4. Global Settings keeps only the ON/OFF toggle + mode; per-persona editor lives in Contact Info -> Sentience: Session Memory (2-Day)
+    step = 'back-to-chats';
     await screen.getByRole('button', { name: 'Back to chats', exact: true }).click();
+    step = 'open-settings';
     await screen.getByRole('button', { name: 'Settings', exact: true }).click();
+    await screen.getByRole('switch', { name: 'Session Working Memory', exact: true }).waitFor();
+    const settingsEditorCount = await screen.getByPlaceholder('e.g. Cafe near college, My apartment', { exact: true }).count();
+    if (settingsEditorCount !== 0) {
+      throw new Error(`Expected per-persona Session Memory editor to be removed from Global Settings, found ${settingsEditorCount}`);
+    }
+    step = 'close-settings';
+    await screen.getByTitle('Close Settings', { exact: true }).click();
+
+    step = 'open-maya-profile';
+    await screen.getByRole('button', { name: /^Open chat with Maya\b/ }).click();
+    await screen.locator('.mobile-conversation').getByAltText('Maya', { exact: true }).click();
+    await screen.getByText('Sentience: Session Memory (2-Day)', { exact: true }).click();
     const locInput = screen.getByPlaceholder('e.g. Cafe near college, My apartment', { exact: true });
     await locInput.fill('City Library');
     await screen.getByRole('button', { name: 'Save Correction', exact: true }).click();
     await screen.getByText('User Locked', { exact: true }).waitFor();
 
+    // 5. Profile & Google Sync: starts locked/optional, rejects wrong passkey, unlocks to Sign in / Create Account options
+    step = 'open-user-profile';
+    await screen.getByTitle('Close', { exact: true }).click();
+    await screen.getByRole('button', { name: 'Back to chats', exact: true }).click();
+    await screen.getByTitle('More options', { exact: true }).click();
+    await screen.getByRole('button', { name: 'Your profile', exact: true }).click();
+    await screen.getByText('Google Account & Cloud Sync', { exact: true }).waitFor();
+    const passInput = screen.getByLabel('Account Passkey', { exact: true });
+    await passInput.fill('wrong-key');
+    await screen.getByRole('button', { name: 'Unlock', exact: true }).click();
+    await screen.getByText('Incorrect account passkey.', { exact: true }).waitFor();
+    await passInput.fill('synthetic-cloud-passkey');
+    await screen.getByRole('button', { name: 'Unlock', exact: true }).click();
+    await screen.getByRole('button', { name: 'Sign in with Google', exact: true }).waitFor();
+    await screen.getByRole('button', { name: 'Create Account', exact: true }).waitFor();
+
     if (errors.length) throw new Error(errors.join('\n'));
-    return 'v1.9.9.9 browser checks passed: failed deletion permanent, edit & retry with hint works, instant online read works in normal mode, and session memory user lock persists.';
+    return 'v1.9.9.9 browser checks passed: failed deletion permanent, edit & retry with hint works, instant online read works in normal mode, Global Settings holds toggle only, Persona Profile session memory user lock persists, and Google Cloud Account lock/unlock gate works.';
+  } catch (err) {
+    const snap = await screen.evaluate(() => ({
+      buttons: Array.from(document.querySelectorAll('[aria-label], button')).slice(0, 20).map(el => el.getAttribute('aria-label') || el.textContent?.trim()).filter(Boolean),
+      heading: document.querySelector('h1,h2,h3')?.textContent?.trim(),
+      panels: Array.from(document.querySelectorAll('[data-app-panel]')).map(el => el.getAttribute('data-app-panel')),
+    })).catch(() => ({}));
+    throw new Error(`[step=${step}] ${err?.message || err} | dom=${JSON.stringify(snap)}`);
   } finally {
     await context.close();
   }

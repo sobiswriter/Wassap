@@ -1,14 +1,13 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { resolveWallpaperUrl } from '../utils/wallpaper';
 import { Moon, Sun, ShieldCheck, ShieldAlert, X, Key, Eye, EyeOff, Clock, CalendarDays, Sparkles, Globe, Bell, ALargeSmall, Cloud, Check, AlertCircle, Image as ImageIcon, Upload, RotateCcw, Lock, Unlock, HelpCircle, Smartphone, RotateCw, Camera, Mic, Zap, Film, Download, Volume2, Brain } from 'lucide-react';
-import { AppSettings, AiProvider, Chat, SessionMemoryState } from '../types';
+import { AppSettings, AiProvider } from '../types';
 import { AVAILABLE_MODELS, AVAILABLE_IMAGE_MODELS, AVAILABLE_VOICE_MODELS, AVAILABLE_LIVE_MODELS, DEFAULT_LIVE_MODEL, GCP_CONFIG, DEFAULT_MODEL, DEFAULT_IMAGE_MODEL, DEFAULT_VOICE_MODEL, WALLPAPER_PRESETS, VERTEX_PASSCODE_HINT } from '../constants';
 import { compressWallpaperImage } from '../utils/imageCompressor';
 import { checkVertexConnectionStatus } from '../services/geminiService';
 import { parsePersonaBackup } from '../utils/personaBackup';
 import { getLocalDateKey } from '../utils/dates';
 import { listAudioInputDevices, supportsSystemAudioCapture } from '../utils/audio';
-import { SessionMemoryEditor } from './SessionMemoryEditor';
 
 interface SettingsPopoverProps {
   settings: AppSettings;
@@ -16,10 +15,6 @@ interface SettingsPopoverProps {
   onClose: () => void;
   onTestNotification?: () => void;
   onImportPersona?: (personaData: any) => void;
-  chats?: Chat[];
-  todayDate?: string;
-  onUpdateChatSessionMemory?: (chatId: string, memory: SessionMemoryState) => void;
-  onResetChatSessionMemory?: (chatId: string) => void;
 }
 
 export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
@@ -28,10 +23,6 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
   onClose,
   onTestNotification,
   onImportPersona,
-  chats = [],
-  todayDate,
-  onUpdateChatSessionMemory,
-  onResetChatSessionMemory,
 }) => {
   const [showKey, setShowKey] = useState(false);
   const [showGiphyKey, setShowGiphyKey] = useState(false);
@@ -52,10 +43,8 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
   const [testingVertex, setTestingVertex] = useState(false);
   const [vertexTestResult, setVertexTestResult] = useState<{ ok: boolean; message: string } | null>(null);
   const [micDevices, setMicDevices] = useState<MediaDeviceInfo[]>([]);
-  const [selectedMemoryChatId, setSelectedMemoryChatId] = useState<string>(() => chats[0]?.id || '');
   const [, setTicker] = useState(0);
   const systemAudioSupported = supportsSystemAudioCapture();
-  const selectedMemoryChat = chats.find(c => c.id === selectedMemoryChatId) || chats[0];
 
   useEffect(() => {
     void listAudioInputDevices().then(setMicDevices);
@@ -1164,7 +1153,7 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
           </div>
 
           {draftSettings.sessionMemoryEnabled !== false && (
-            <div className="ml-[32px] space-y-3">
+            <div className="ml-[32px] space-y-2">
               <div>
                 <label className="text-[calc(var(--msg-font-size)-3px)] font-semibold uppercase tracking-wider text-secondary block mb-1">
                   Tracking Cost Mode
@@ -1179,32 +1168,9 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
                   <option value="local">In-House Local Only (Zero AI cost — rule &amp; event based)</option>
                 </select>
               </div>
-
-              {chats.length > 0 && onUpdateChatSessionMemory && onResetChatSessionMemory && selectedMemoryChat && (
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <label className="text-[calc(var(--msg-font-size)-3px)] font-semibold uppercase tracking-wider text-secondary">
-                      Inspect / Edit Persona Memory
-                    </label>
-                    <select
-                      aria-label="Select persona session memory"
-                      value={selectedMemoryChat.id}
-                      onChange={(e) => setSelectedMemoryChatId(e.target.value)}
-                      className="text-[calc(var(--msg-font-size)-2px)] bg-[#f0f2f5] dark:bg-[#202c33] border app-border rounded-md px-2 py-1 text-primary outline-none focus:border-[#00a884] max-w-[170px]"
-                    >
-                      {chats.map(c => (
-                        <option key={c.id} value={c.id}>{c.name}</option>
-                      ))}
-                    </select>
-                  </div>
-                  <SessionMemoryEditor
-                    chat={selectedMemoryChat}
-                    todayDate={todayDate || inputDateVal}
-                    onSaveSessionMemory={onUpdateChatSessionMemory}
-                    onResetSessionMemory={onResetChatSessionMemory}
-                  />
-                </div>
-              )}
+              <p className="text-[calc(var(--msg-font-size)-3px)] text-secondary leading-snug">
+                View or edit each persona&apos;s live 2-day scene &amp; timeline inside their Contact Info → Session Memory section.
+              </p>
             </div>
           )}
         </div>

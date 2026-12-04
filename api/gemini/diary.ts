@@ -51,6 +51,11 @@ interface DiaryPayload {
     currentLocation: string;
     currentCompany: string;
     todayTimeline: string[];
+    pendingTransition?: {
+      destination: string;
+      proposedBy: 'me' | 'other';
+      turnsObserved: number;
+    };
     yesterdayDate?: string;
     yesterdaySummary?: string;
     userEditedAt?: string;
@@ -305,6 +310,7 @@ Confirmed state from user:
 - currentLocation: ${JSON.stringify(memory.currentLocation)}
 - currentCompany: ${JSON.stringify(memory.currentCompany)}
 - todayTimeline: ${JSON.stringify(memory.todayTimeline)}
+- pendingTransition: ${JSON.stringify(memory.pendingTransition || null)}
 - yesterdaySummary: ${JSON.stringify(memory.yesterdaySummary || '')}
 CRITICAL GUARDRAIL: Accept the user's edited state as ground truth. Only incorporate NEW events/movements that occur inside DELTA MESSAGES below, strictly consistent with the user's correction. NEVER revert or contradict the user's edited fields.`
     : '';
@@ -315,7 +321,7 @@ Yesterday (${rolledOverFrom.date}) just ended. Yesterday's timeline was: ${JSON.
 Write a concise 1-2 sentence "yesterdaySummary" capturing what happened yesterday and where/with whom the day ended.`
     : '';
   const formattedDelta = (deltaMessages || []).slice(-10).map(m => {
-    const who = m.isEvent ? `[EVENT${m.eventTitle ? `: ${m.eventTitle}` : ''}]` : (m.sender === 'me' ? companionName : (m.senderName || personaName));
+    const who = m.isEvent ? `[EVENT${m.eventTitle ? `: ${m.eventTitle}` : ''}]` : (m.sender === 'me' ? `${companionName} (USER)` : `${m.senderName || personaName} (PERSONA)`);
     const time = m.timestamp ? ` (${m.timestamp})` : '';
     return `${who}${time}: ${(m.text || '').slice(0, 240)}`;
   }).join('\n');
@@ -329,6 +335,7 @@ CURRENT TRACKED STATE:
 ${JSON.stringify({
   currentLocation: memory.currentLocation,
   currentCompany: memory.currentCompany,
+  pendingTransition: memory.pendingTransition || null,
   todayTimeline: memory.todayTimeline,
   yesterdaySummary: memory.yesterdaySummary || '',
 })}
@@ -336,12 +343,16 @@ ${JSON.stringify({
 NEW DELTA MESSAGES (chronological):
 ${formattedDelta || '(No new text)'}
 
-RULES:
-1. Keep "todayTimeline" as short chronological event chips (3-8 words each, max 10 items), e.g. ["Texted about breakfast", "Went to college", "Got late for class", "At cafe sitting together"]. Merge redundant small talk; never copy full messages.
-2. Update "currentLocation" (short phrase like "Cafe", "My apartment", "At college") and "currentCompany" (e.g. "With ${companionName} (in person)", "Alone (texting)") ONLY if clearly implied or changed in the new messages.
-3. Keep "yesterdaySummary" unchanged unless DAY ROLLOVER EVENT is shown above (or empty on day rollover).
-4. Return STRICT valid JSON only, no markdown fences or extra prose:
-{"currentLocation":"...","currentCompany":"...","todayTimeline":["..."],"yesterdaySummary":"..."}`;
+EVIDENCE PRIORITY & LOCATION VERDICT RULES:
+1. STRICT EVIDENCE PRIORITY: Determine scene updates first from (1) ${companionName} (USER) messages and [EVENT] entries; if still undetermined, check (2) ${personaName} (PERSONA) messages; otherwise rely on (3) existing tracked state/history.
+2. TWO-STAGE LOCATION VERDICT (DO NOT TELEPORT ON MERE PROPOSALS):
+   - If someone only PROPOSES or mentions heading to a place (e.g. "let's go to my place", "wanna go to X?") and has NOT arrived yet, keep "currentLocation" as the CURRENT place and set "pendingTransition": {"destination":"...","proposedBy":"me","turnsObserved":1}.
+   - If "pendingTransition" was already set: clear it (null) if rejected/postponed; promote it to "currentLocation" (and set pendingTransition: null) ONLY if arrival is confirmed ("we're here", "walked in", [EVENT]) OR 2-3 turns have passed smoothly with no objection (otherwise increment turnsObserved).
+   - If arrival/presence at a new place is explicitly stated right now ("we're at X", "just got to X"), update "currentLocation" immediately and set "pendingTransition": null.
+3. Keep "todayTimeline" as short chronological event chips (3-8 words each, max 10 items). Merge small talk; never copy full paragraphs.
+4. Keep "yesterdaySummary" unchanged unless DAY ROLLOVER EVENT is shown above.
+5. Return STRICT valid JSON only, no markdown fences:
+{"currentLocation":"...","currentCompany":"...","pendingTransition":null,"todayTimeline":["..."],"yesterdaySummary":"..."}`;
 }
 
 async function handleVertexDiary(payload: DiaryPayload): Promise<{ ok: boolean; text?: string; error?: string }> {

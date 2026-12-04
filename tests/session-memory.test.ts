@@ -205,8 +205,10 @@ test('Studio and local Vertex session-memory endpoints use gemini-3.8-flash with
   const standaloneDiary = readFileSync('api/gemini/diary.ts', 'utf8');
   assert.match(standaloneDiary, /kind === 'session-memory'/);
   assert.match(standaloneDiary, /USER AUTHORITATIVE CORRECTION/);
+  assert.match(standaloneDiary, /EVIDENCE PRIORITY & LOCATION VERDICT RULES/);
+  assert.match(standaloneDiary, /pendingTransition/);
 
-  // Persona backup preserves valid sessionMemory and rejects invalid shapes
+  // Persona backup preserves valid sessionMemory (including pendingTransition) and rejects invalid shapes
   const validBackup = parsePersonaBackup({
     name: 'Maya',
     sessionMemory: {
@@ -214,8 +216,121 @@ test('Studio and local Vertex session-memory endpoints use gemini-3.8-flash with
       currentLocation: 'Cafe',
       currentCompany: 'With Alex',
       todayTimeline: ['Went to college'],
+      pendingTransition: { destination: "Alex's place", proposedBy: 'me', turnsObserved: 1 },
     },
   });
   assert.equal(validBackup.sessionMemory?.currentLocation, 'Cafe');
+  assert.equal(validBackup.sessionMemory?.pendingTransition?.destination, "Alex's place");
   assert.throws(() => parsePersonaBackup({ name: 'Maya', sessionMemory: { todayDate: 123 } }), /Invalid persona backup/);
+});
+
+test('extracts scene updates with User > Persona > History priority and 2-stage location transition verdict', () => {
+  // 1. User message overrides conflicting Persona location in the same delta
+  const priorityRes = applyLocalSessionUpdate(
+    {
+      todayDate: '2026-12-04',
+      currentLocation: 'Dorm room',
+      currentCompany: 'Alone',
+      todayTimeline: [],
+      lastProcessedMessageId: 'm0',
+    },
+    [
+      makeMsg('m0', 'me', 'waking up'),
+      makeMsg('m1', 'me', 'just walked into the library now'),
+      makeMsg('m2', 'other', 'sitting at the cafe right now'),
+    ],
+    '2026-12-04',
+    { mode: 'local', companionName: 'Alex', personaName: 'Maya' }
+  );
+  assert.equal(priorityRes.memory.currentLocation, 'library');
+
+  // If user message does not mention a location, Persona cue fills the undetermined location
+  const personaFallback = applyLocalSessionUpdate(
+    {
+      todayDate: '2026-12-04',
+      currentLocation: '',
+      currentCompany: '',
+      todayTimeline: [],
+      lastProcessedMessageId: 'm0',
+    },
+    [
+      makeMsg('m0', 'me', 'hey'),
+      makeMsg('m1', 'me', 'how is your morning going?'),
+      makeMsg('m2', 'other', 'just walked into the bookstore now'),
+    ],
+    '2026-12-04',
+    { mode: 'local', companionName: 'Alex', personaName: 'Maya' }
+  );
+  assert.equal(personaFallback.memory.currentLocation, 'bookstore');
+
+  // 2. Two-stage location transition verdict: proposal stages pendingTransition without teleporting
+  const staged = applyLocalSessionUpdate(
+    {
+      todayDate: '2026-12-04',
+      currentLocation: 'Cafe',
+      currentCompany: 'With Maya (together)',
+      todayTimeline: ['At Cafe'],
+      lastProcessedMessageId: 'm0',
+    },
+    [
+      makeMsg('m0', 'me', 'good coffee'),
+      makeMsg('m1', 'me', "let's go to my place"),
+    ],
+    '2026-12-04',
+    { mode: 'local', companionName: 'Alex', personaName: 'Maya' }
+  );
+  assert.equal(staged.memory.currentLocation, 'Cafe');
+  assert.equal(staged.memory.pendingTransition?.destination, "Alex's place");
+  assert.equal(staged.memory.pendingTransition?.turnsObserved, 1);
+
+  // Explicit rejection clears pendingTransition and keeps currentLocation
+  const rejected = applyLocalSessionUpdate(
+    staged.memory,
+    [
+      makeMsg('m1', 'me', "let's go to my place"),
+      makeMsg('m2', 'other', "nah let's stay here for a bit"),
+    ],
+    '2026-12-04',
+    { mode: 'local', companionName: 'Alex', personaName: 'Maya' }
+  );
+  assert.equal(rejected.memory.currentLocation, 'Cafe');
+  assert.equal(rejected.memory.pendingTransition, undefined);
+
+  // Confirming arrival immediately promotes pendingTransition -> currentLocation
+  const arrived = applyLocalSessionUpdate(
+    staged.memory,
+    [
+      makeMsg('m1', 'me', "let's go to my place"),
+      makeMsg('m2', 'other', "we're here, unlocked the door"),
+    ],
+    '2026-12-04',
+    { mode: 'local', companionName: 'Alex', personaName: 'Maya' }
+  );
+  assert.equal(arrived.memory.currentLocation, "Alex's place");
+  assert.equal(arrived.memory.pendingTransition, undefined);
+
+  // Otherwise 2 additional unopposed delta turns (turnsObserved hits 3) promote pendingTransition
+  const turn2 = applyLocalSessionUpdate(
+    staged.memory,
+    [
+      makeMsg('m1', 'me', "let's go to my place"),
+      makeMsg('m2', 'other', 'grabbing my bag now'),
+    ],
+    '2026-12-04',
+    { mode: 'local', companionName: 'Alex', personaName: 'Maya' }
+  );
+  assert.equal(turn2.memory.currentLocation, 'Cafe');
+  assert.equal(turn2.memory.pendingTransition?.turnsObserved, 2);
+
+  const turn3 = applyLocalSessionUpdate(
+    turn2.memory,
+    [
+      makeMsg('m2', 'other', 'grabbing my bag now'),
+      makeMsg('m3', 'me', 'walking up the stairs'),
+    ],
+    '2026-12-04',
+    { mode: 'local', companionName: 'Alex', personaName: 'Maya' }
+  );
+  assert.equal(turn3.memory.currentLocation, "Alex's place");
+  assert.equal(turn3.memory.pendingTransition, undefined);
 });

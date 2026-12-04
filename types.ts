@@ -53,11 +53,18 @@ export interface MemoryBubble {
   updatedAt?: string;
 }
 
+export interface PendingLocationTransition {
+  destination: string;
+  proposedBy: 'me' | 'other';
+  turnsObserved: number;
+}
+
 export interface SessionMemoryState {
   todayDate: string;
   currentLocation: string;
   currentCompany: string;
   todayTimeline: string[];
+  pendingTransition?: PendingLocationTransition;
   yesterdayDate?: string;
   yesterdaySummary?: string;
   lastProcessedMessageId?: string;

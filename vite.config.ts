@@ -81,6 +81,9 @@ export default defineConfig(({ mode }) => {
               if (id.includes('@google/genai')) {
                 return 'vendor-genai';
               }
+              if (id.includes('firebase') || id.includes('@firebase')) {
+                return 'vendor-firebase';
+              }
               return 'vendor-other';
             }
           },

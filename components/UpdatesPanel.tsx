@@ -86,7 +86,8 @@ export const UpdatesPanel: React.FC<UpdatesPanelProps> = ({ onClose }) => {
               date="4 December 2026"
               isLatest={true}
               changes={[
-                "Rolling 2-Day Session Memory: Automatically tracks each persona's current location, company, Today's activity chain, and Yesterday's recap across long chats with ultra-low cost, viewable and editable in Settings & Sentience with user-override protection.",
+                "Rolling 2-Day Session Memory: Tracks each persona's current location, company, Today's timeline, and Yesterday's recap with User > Persona > History priority, 2-stage location move confirmation, Global toggle in Settings, and a dedicated per-persona editor in Contact Info.",
+                "Google Account & Persistent Firestore Sync: Passkey-protected optional Google Sign-In, Create Account, and Sign Out inside Profile & Google Sync with permanent Firestore storage, chunked large-chat support, and explicit overwrite/restore confirmations so local or cloud data is never accidentally wiped.",
                 "Retry & Edit Recent Chats: Hold any failed message or latest exchange to regenerate the persona's reply, edit and retry your message, or add an optional roleplay hint.",
                 "Instant Read When Online & Dynamic Presence Fixes: Personas online or active read messages immediately and respond without stacking lag across both Dynamic Online and normal modes.",
                 "Permanent Failed-Message Deletion: Deleting failed messages now cleans outbox and background stores so deleted failures stay gone.",

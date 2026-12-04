@@ -92,6 +92,7 @@ export const ProfilePanel: React.FC<ProfilePanelProps> = ({
 
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [showSentience, setShowSentience] = useState(false);
+  const [showSessionMemory, setShowSessionMemory] = useState(false);
   const [showHumane, setShowHumane] = useState(false);
   const [showVaryLengthPromptDropdown, setShowVaryLengthPromptDropdown] = useState(false);
   const [showVoiceSettings, setShowVoiceSettings] = useState(false);
@@ -1318,6 +1319,32 @@ export const ProfilePanel: React.FC<ProfilePanelProps> = ({
           </div>
         )}
 
+        {/* Dedicated Persona Session Memory (2-Day Working Scene — separate from Memory Bubbles) */}
+        <div className="mt-2 app-panel shadow-sm border-b app-border">
+          <div
+            className="px-6 py-4 flex items-center justify-between cursor-pointer hover:bg-black/5 transition-colors"
+            onClick={() => setShowSessionMemory(!showSessionMemory)}
+          >
+            <div className="flex items-center gap-3">
+              <Clock size={20} className="text-secondary" />
+              <h4 className="text-[calc(var(--msg-font-size)+0.5px)] text-primary font-medium">Sentience: Session Memory (2-Day)</h4>
+            </div>
+            {showSessionMemory ? <ChevronDown size={20} className="text-secondary" /> : <ChevronRight size={20} className="text-secondary" />}
+          </div>
+
+          {showSessionMemory && (
+            <div className="px-6 py-6 border-t app-border bg-gray-50/50 dark:bg-black/10">
+              <SessionMemoryEditor
+                chat={chat}
+                todayDate={getAppDateKey(settings)}
+                globalEnabled={settings?.sessionMemoryEnabled !== false}
+                onSaveSessionMemory={(_id, memory) => onUpdate({ sessionMemory: memory })}
+                onResetSessionMemory={() => onUpdate({ sessionMemory: undefined })}
+              />
+            </div>
+          )}
+        </div>
+
         {/* Sentience / Memory Section */}
         {!chat.isGroup && (
           <div className="mt-2 app-panel shadow-sm border-b app-border">
@@ -1334,13 +1361,6 @@ export const ProfilePanel: React.FC<ProfilePanelProps> = ({
 
             {showSentience && (
               <div className="px-6 py-6 space-y-6 border-t app-border bg-gray-50/50 dark:bg-black/10">
-                <SessionMemoryEditor
-                  chat={chat}
-                  todayDate={getAppDateKey(settings)}
-                  onSaveSessionMemory={(_id, memory) => onUpdate({ sessionMemory: memory })}
-                  onResetSessionMemory={() => onUpdate({ sessionMemory: undefined })}
-                />
-
                 <div className="flex items-center justify-between">
                   <div>
                     <p className="text-[length:var(--msg-font-size)] font-medium text-primary">Memory Bubbles</p>
