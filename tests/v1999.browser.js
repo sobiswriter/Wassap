@@ -205,6 +205,16 @@ async (page) => {
     await screen.getByRole('button', { name: /^Open chat with Maya\b/ }).click();
     await screen.locator('.mobile-conversation').getByAltText('Maya', { exact: true }).click();
     await screen.getByText('Sentience: Session Memory (2-Day)', { exact: true }).click();
+    // Verify background turns auto-populated Today timeline automatically before manual edits
+    await screen.getByText(/Synced /, { exact: false }).waitFor();
+    // Test In-House Local & Smart Auto diagnostic buttons directly inside persona settings
+    await screen.getByRole('button', { name: 'Test Modes', exact: true }).click();
+    await screen.getByLabel('Custom test message', { exact: true }).fill('Just arrived at the library together');
+    await screen.getByRole('button', { name: 'Test In-House Local', exact: true }).click();
+    await screen.getByText('PASS · In-House Local', { exact: true }).waitFor();
+    await screen.getByRole('button', { name: 'Test Smart Auto (AI)', exact: true }).click();
+    await screen.getByText('PASS · Smart Auto (AI)', { exact: true }).waitFor();
+    await screen.getByRole('button', { name: 'Hide Tester', exact: true }).click();
     const locInput = screen.getByPlaceholder('e.g. Cafe near college, My apartment', { exact: true });
     await locInput.fill('City Library');
     await screen.getByRole('button', { name: 'Save Correction', exact: true }).click();

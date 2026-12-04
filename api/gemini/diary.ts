@@ -373,7 +373,7 @@ async function handleVertexDiary(payload: DiaryPayload): Promise<{ ok: boolean; 
         model: 'gemini-3.8-flash',
         contents: [{ role: 'user', parts: [{ text: prompt }] }],
         config: {
-          maxOutputTokens: 240,
+          maxOutputTokens: 512,
           temperature: 0.2,
           thinkingConfig: { thinkingLevel: 'minimal' as any },
           responseMimeType: 'application/json',

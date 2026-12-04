@@ -62,7 +62,7 @@ export function parsePersonaBackup(raw: unknown): PersonaBackupData['persona'] {
     if (!object(sm) || typeof sm.todayDate !== 'string' || typeof sm.currentLocation !== 'string' || typeof sm.currentCompany !== 'string' || !Array.isArray(sm.todayTimeline) || sm.todayTimeline.some((s: unknown) => typeof s !== 'string')) {
       return fail();
     }
-    fields(sm, ['yesterdayDate', 'yesterdaySummary', 'lastProcessedMessageId', 'userEditedAt', 'userEditedAfterMessageId', 'userCorrectionNote', 'updatedAt'], 'string');
+    fields(sm, ['yesterdayDate', 'yesterdaySummary', 'lastProcessedMessageId', 'lastAiSyncedMessageId', 'lastSyncedAt', 'lastSyncSource', 'userEditedAt', 'userEditedAfterMessageId', 'userCorrectionNote', 'updatedAt'], 'string');
     if (sm.messagesSinceAiSync !== undefined && !Number.isFinite(sm.messagesSinceAiSync)) return fail();
     if (sm.pendingTransition !== undefined) {
       if (!object(sm.pendingTransition) || typeof sm.pendingTransition.destination !== 'string' || !['me', 'other'].includes(sm.pendingTransition.proposedBy) || !Number.isFinite(sm.pendingTransition.turnsObserved)) {

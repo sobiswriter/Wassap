@@ -3,10 +3,18 @@ import { getDaysBetween, getLocalDateKey, normalizeDateKey } from './dates';
 
 const MAX_TIMELINE_STEPS = 12;
 const TRANSITION_VERDICT_TURNS = 3;
-const SCENE_SHIFT_CUE_PATTERN = /\b(went|going|go to|headed|heading|arrived|reached|came|coming|left|leaving|staying|stay|meet|met|meeting|sitting|walked|walking|drove|driving|cafe|coffee|college|university|school|class|apartment|flat|house|home|room|hostel|dorm|office|mall|park|restaurant|dinner|lunch|breakfast|bed|sleep|sleeping|wake|woke|alone|with you|with me|beside|next to|together|outside|indoors|train|bus|car|uber|cab)\b/i;
+const SCENE_SHIFT_CUE_PATTERN = /\b(went|going|go to|headed|heading|arrived|reached|came|coming|left|leaving|staying|stay|meet|met|meeting|sitting|walked|walking|drove|driving|cafe|coffee|college|university|school|class|campus|library|gym|apartment|flat|house|home|room|kitchen|bedroom|living\s+room|balcony|rooftop|hostel|dorm|office|mall|park|restaurant|market|store|supermarket|shop|theater|cinema|movie|hospital|clinic|beach|station|airport|club|bar|party|studio|dinner|lunch|breakfast|bed|sleep|sleeping|wake|woke|study|studying|cook|cooking|eat|eating|watch|watching|play|playing|work|working|chill|chilling|hang\s+out|hanging\s+out|stopped\s+by|picked\s+up|alone|with you|with me|beside|next to|together|outside|indoors|train|bus|car|uber|cab)\b/i;
+const TRIVIAL_GREETING_PATTERN = /^(?:h+e+y+|h+i+|h+e+l+o+|y+o+|o+k+a*y*|l+o+l+|h+a+h+a+|h+m+|n+i+c+e+|c+o+o+l+|y+e+a+h*|y+e+p+|n+o+p+e*|n+a+h+|g+[mn]+|bye+|gn|gm|kk+|w+d+y+d+)[!.?\s]*$/i;
 
-const PROPOSAL_PLACE_PATTERN = /\b(?:let'?s\s+(?:go|head|drive|walk|move)\s+(?:to|over\s+to)|wanna\s+(?:go|head)\s+(?:to|over\s+to)|we\s+should\s+(?:go|head)\s+(?:to|over\s+to)|going\s+to|heading\s+(?:to|over\s+to)|on\s+(?:my|our)\s+way\s+to)\s+(?:the\s+|my\s+|his\s+|her\s+|our\s+|your\s+)?([a-z][a-z\s'-]{2,28})(?:[.,!?\n]|$)/i;
-const CONFIRMED_PLACE_PATTERN = /\b(?:at|inside|arrived\s+at|reached|just\s+got\s+to|here\s+at|walked\s+into|sitting\s+in|sitting\s+at|went\s+to)\s+(?:the\s+|my\s+|his\s+|her\s+|our\s+|your\s+)?([a-z][a-z\s'-]{2,28})(?:[.,!?\n]|$)/i;
+const PLACE_BOUNDARY = String.raw`(?=\s+(?:now|right\s+now|today|tonight|already|earlier|tomorrow|to\s+\w|for\s+\w|with\s+\w|because|since|while|before|after|until|and\s|but\s|so\s|waiting|studying|working|having|grabbing|eating|drinking)\b|[.,!?\n;:]|$)`;
+const PROPOSAL_PLACE_PATTERN = new RegExp(
+  String.raw`\b(?:let'?s\s+(?:go|head|drive|walk|move)\s+(?:to|over\s+to)|wanna\s+(?:go|head)\s+(?:to|over\s+to)|we\s+should\s+(?:go|head)\s+(?:to|over\s+to)|going\s+to|heading\s+(?:to|over\s+to)|on\s+(?:my|our)\s+way\s+to)\s+(?:the\s+|my\s+|his\s+|her\s+|our\s+|your\s+)?([a-z][a-z\s'-]{1,28}?)${PLACE_BOUNDARY}`,
+  'i'
+);
+const CONFIRMED_PLACE_PATTERN = new RegExp(
+  String.raw`\b(?:at|inside|arrived\s+at|reached|just\s+got\s+to|got\s+to|here\s+at|walked\s+into|came\s+to|sitting\s+in|sitting\s+at|went\s+to)\s+(?:the\s+|my\s+|his\s+|her\s+|our\s+|your\s+)?([a-z][a-z\s'-]{1,28}?)${PLACE_BOUNDARY}`,
+  'i'
+);
 const REJECT_MOVE_PATTERN = /\b(stay\s+here|not\s+yet|can'?t\s+go|don'?t\s+want\s+to\s+go|let'?s\s+stay|maybe\s+later|nah\s+let'?s\s+not|staying\s+here|not\s+going)\b/i;
 const CONFIRM_MOVE_PATTERN = /\b(arrived|reached|we'?re\s+here|here\s+now|made\s+it|got\s+here|stepped\s+inside|walked\s+in|unlocked\s+the\s+door)\b/i;
 
@@ -111,7 +119,10 @@ export function rolloverSessionMemory(
         yesterdayDate: normalizedPrev,
         yesterdaySummary: localYesterday || existing.yesterdaySummary,
         lastProcessedMessageId: existing.lastProcessedMessageId,
+        lastAiSyncedMessageId: existing.lastAiSyncedMessageId,
         messagesSinceAiSync: 0,
+        lastSyncedAt: existing.lastSyncedAt,
+        lastSyncSource: existing.lastSyncSource,
         userEditedAt: existing.userEditedAt,
         userEditedAfterMessageId: existing.userEditedAfterMessageId,
         userCorrectionNote: existing.userCorrectionNote,
@@ -137,7 +148,10 @@ export function rolloverSessionMemory(
       yesterdayDate: undefined,
       yesterdaySummary: undefined,
       lastProcessedMessageId: existing.lastProcessedMessageId,
+      lastAiSyncedMessageId: existing.lastAiSyncedMessageId,
       messagesSinceAiSync: 0,
+      lastSyncedAt: existing.lastSyncedAt,
+      lastSyncSource: existing.lastSyncSource,
       userEditedAt: existing.userEditedAt,
       userEditedAfterMessageId: existing.userEditedAfterMessageId,
       userCorrectionNote: existing.userCorrectionNote,
@@ -152,7 +166,7 @@ function normalizePlaceCandidate(rawPlace: string, rawFullText: string, companio
     .trim()
     .replace(/\s+(?:right\s+now|now|today|already|for\s+a\s+(?:bit|while)|with\s+(?:you|me|him|her|them))$/i, '')
     .trim();
-  if (!candidate || /^(moment|time|morning|night|evening|afternoon|all|least|first|last|bed|sleep|class)$/i.test(candidate)) {
+  if (!candidate || /^(moment|time|morning|night|evening|afternoon|all|least|first|last|bed|sleep|class|once|random|best|worst|ease|it|this|that|what|you|me|same|same\s+time)$/i.test(candidate)) {
     return undefined;
   }
   const lowerFull = rawFullText.toLowerCase();
@@ -235,21 +249,38 @@ function extractLocalSceneCues(
   if (!active.length) return memory;
 
   // Timeline & explicit events/calls preserve chronological order
+  let capturedTimelineThisBatch = false;
   for (const msg of active) {
     if (msg.call) {
       const outcomeLabel = msg.call.outcome === 'ended' ? `Voice call (${Math.max(1, Math.round((msg.call.duration || 0) / 60))}m)` : '';
-      if (outcomeLabel) nextTimeline = appendTimelineStep(nextTimeline, outcomeLabel);
+      if (outcomeLabel) {
+        nextTimeline = appendTimelineStep(nextTimeline, outcomeLabel);
+        capturedTimelineThisBatch = true;
+      }
       continue;
     }
     if (msg.isEvent) {
       const eventStep = msg.eventTitle ? `Event: ${msg.eventTitle}` : compactTimelineText(msg.text || 'Shared event');
       nextTimeline = appendTimelineStep(nextTimeline, eventStep);
+      capturedTimelineThisBatch = true;
       continue;
     }
     const raw = (msg.text || '').trim();
     if (raw && SCENE_SHIFT_CUE_PATTERN.test(raw.toLowerCase()) && raw.length >= 8) {
       const speakerPrefix = msg.sender === 'me' ? `${companionName}: ` : '';
       nextTimeline = appendTimelineStep(nextTimeline, `${speakerPrefix}${compactTimelineText(raw, 52)}`);
+      capturedTimelineThisBatch = true;
+    }
+  }
+
+  // Fallback for regular substantive conversation turns when no keyword cue fired
+  if (!capturedTimelineThisBatch) {
+    const substantive = [...active]
+      .reverse()
+      .find(m => !m.call && !m.isEvent && (m.text || '').trim().length >= 10 && !TRIVIAL_GREETING_PATTERN.test((m.text || '').trim()));
+    if (substantive) {
+      const prefix = substantive.sender === 'me' ? `${companionName}: ` : '';
+      nextTimeline = appendTimelineStep(nextTimeline, `${prefix}${compactTimelineText((substantive.text || '').trim(), 52)}`);
     }
   }
 
@@ -371,18 +402,31 @@ export interface LocalSessionUpdateResult {
   rolledOverFrom?: RolloverResult['rolledOverFrom'];
 }
 
-export function getUnprocessedSessionMessages(messages: Message[], memory: SessionMemoryState): Message[] {
+export function getUnprocessedSessionMessages(
+  messages: Message[],
+  memory: SessionMemoryState,
+  anchorKind: 'local' | 'ai' = 'local'
+): Message[] {
   const active = (messages || []).filter(m => !m.isDeleted);
-  const anchorId = memory.userEditedAfterMessageId || memory.lastProcessedMessageId;
-  if (!anchorId) return active.slice(-10);
-  const anchorIdx = active.findIndex(m => m.id === anchorId);
-  if (anchorIdx === -1) return active.slice(-10);
-  return active.slice(anchorIdx + 1);
+  const editIdx = memory.userEditedAfterMessageId ? active.findIndex(m => m.id === memory.userEditedAfterMessageId) : -1;
+  const targetAnchorId = anchorKind === 'ai'
+    ? (memory.lastAiSyncedMessageId || memory.lastProcessedMessageId)
+    : memory.lastProcessedMessageId;
+  const processedIdx = targetAnchorId ? active.findIndex(m => m.id === targetAnchorId) : -1;
+
+  if (anchorKind === 'ai' && !memory.lastAiSyncedMessageId && editIdx === -1) {
+    // First AI sync starts from up to last 10 messages (or everything since user edit if edited)
+    return active.slice(-10);
+  }
+
+  const maxIdx = Math.max(editIdx, processedIdx);
+  if (maxIdx === -1) return active.slice(-10);
+  return active.slice(maxIdx + 1);
 }
 
 /**
- * Applies zero-cost rollover, user-first local event tracking, and cost-gating to decide whether
- * a tiny background AI extraction should run.
+ * Applies zero-cost rollover, immediate user-first local event tracking (in BOTH auto & local modes),
+ * and cost-gating to decide whether a tiny background AI extraction should refine the state.
  */
 export function applyLocalSessionUpdate(
   existing: SessionMemoryState | undefined,
@@ -397,53 +441,57 @@ export function applyLocalSessionUpdate(
   const rollover = rolloverSessionMemory(existing, todayDate);
   let memory = rollover.memory;
   const companionName = options.companionName || 'User';
-  const unprocessed = getUnprocessedSessionMessages(messages, memory);
+  const mode = options.mode || 'auto';
+  const localUnprocessed = getUnprocessedSessionMessages(messages, memory, 'local');
+  const aiUnprocessed = mode === 'auto' ? getUnprocessedSessionMessages(messages, memory, 'ai') : localUnprocessed;
 
-  if (unprocessed.length === 0 && !rollover.rolledOver) {
+  if (localUnprocessed.length === 0 && aiUnprocessed.length === 0 && !rollover.rolledOver) {
     return { memory, unprocessedMessages: [], shouldAiSync: false };
   }
 
-  const mode = options.mode || 'auto';
-  const nonEventCount = unprocessed.filter(m => !m.call).length;
-  const hasCue = unprocessed.some(m => m.isEvent || SCENE_SHIFT_CUE_PATTERN.test(m.text || ''));
-  const rolloverNeedsSummary = Boolean(rollover.rolledOver && rollover.rolledOverFrom && rollover.rolledOverFrom.timeline.length >= 2);
+  const nowIso = new Date().toISOString();
+  if (localUnprocessed.length > 0) {
+    memory = extractLocalSceneCues(localUnprocessed, memory, companionName);
+    const lastLocalId = localUnprocessed[localUnprocessed.length - 1]?.id || memory.lastProcessedMessageId;
+    memory = {
+      ...memory,
+      lastProcessedMessageId: lastLocalId,
+      lastSyncedAt: nowIso,
+      lastSyncSource: 'local',
+      updatedAt: nowIso,
+    };
+  }
 
   if (mode === 'local') {
-    memory = extractLocalSceneCues(unprocessed, memory, companionName);
-    const lastId = unprocessed[unprocessed.length - 1]?.id || memory.lastProcessedMessageId;
     return {
       memory: {
         ...memory,
-        lastProcessedMessageId: lastId,
         messagesSinceAiSync: 0,
-        updatedAt: new Date().toISOString(),
       },
-      unprocessedMessages: unprocessed,
+      unprocessedMessages: localUnprocessed,
       shouldAiSync: false,
       rolledOverFrom: rollover.rolledOverFrom,
     };
   }
 
-  // In Smart Auto mode, immediately capture deterministic [EVENT] & call steps at 0 tokens,
-  // and only trigger micro-AI when batch/cue/pending-verdict/rollover justifies the tiny call.
-  const eventAndCallMessages = unprocessed.filter(m => m.isEvent || m.call);
-  if (eventAndCallMessages.length > 0) {
-    memory = extractLocalSceneCues(eventAndCallMessages, memory, companionName);
-  }
+  const aiDelta = aiUnprocessed.length > 0 ? aiUnprocessed : localUnprocessed;
+  const aiNonEventCount = aiDelta.filter(m => !m.call).length;
+  const hasCue = aiDelta.some(m => m.isEvent || SCENE_SHIFT_CUE_PATTERN.test(m.text || ''));
+  const rolloverNeedsSummary = Boolean(rollover.rolledOver && rollover.rolledOverFrom && rollover.rolledOverFrom.timeline.length >= 2);
 
   const shouldAiSync =
     rolloverNeedsSummary ||
-    nonEventCount >= 8 ||
-    (Boolean(memory.pendingTransition) && nonEventCount >= 2) ||
-    (hasCue && nonEventCount >= 2);
+    aiNonEventCount >= 4 ||
+    (Boolean(memory.pendingTransition) && aiNonEventCount >= 2) ||
+    (hasCue && aiNonEventCount >= 2);
 
   return {
     memory: {
       ...memory,
-      messagesSinceAiSync: nonEventCount,
-      updatedAt: new Date().toISOString(),
+      messagesSinceAiSync: aiNonEventCount,
+      updatedAt: nowIso,
     },
-    unprocessedMessages: unprocessed,
+    unprocessedMessages: aiDelta,
     shouldAiSync,
     rolledOverFrom: rollover.rolledOverFrom,
   };
@@ -552,12 +600,13 @@ export function mergeAiSessionMemoryResult(
   const nextCompany = typeof parsed.currentCompany === 'string'
     ? compactTimelineText(parsed.currentCompany, 60)
     : current.currentCompany;
-  const nextTimeline = Array.isArray(parsed.todayTimeline)
+  const parsedTimeline = Array.isArray(parsed.todayTimeline)
     ? parsed.todayTimeline
         .filter((item: unknown): item is string => typeof item === 'string' && item.trim().length > 0)
         .map(item => compactTimelineText(item, 70))
         .slice(-MAX_TIMELINE_STEPS)
     : current.todayTimeline;
+  const nextTimeline = parsedTimeline.length > 0 || current.todayTimeline.length === 0 ? parsedTimeline : current.todayTimeline;
   const nextYesterdaySummary = typeof parsed.yesterdaySummary === 'string' && parsed.yesterdaySummary.trim()
     ? compactTimelineText(parsed.yesterdaySummary, 280)
     : current.yesterdaySummary;
@@ -571,6 +620,7 @@ export function mergeAiSessionMemoryResult(
     };
   }
 
+  const nowIso = new Date().toISOString();
   return {
     ...current,
     currentLocation: nextLocation,
@@ -579,8 +629,11 @@ export function mergeAiSessionMemoryResult(
     todayTimeline: nextTimeline,
     yesterdaySummary: current.yesterdayDate ? nextYesterdaySummary : undefined,
     lastProcessedMessageId: lastProcessedMessageId || current.lastProcessedMessageId,
+    lastAiSyncedMessageId: lastProcessedMessageId || current.lastAiSyncedMessageId,
     messagesSinceAiSync: 0,
-    updatedAt: new Date().toISOString(),
+    lastSyncedAt: nowIso,
+    lastSyncSource: 'auto-ai',
+    updatedAt: nowIso,
   };
 }
 

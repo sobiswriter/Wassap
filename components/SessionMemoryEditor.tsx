@@ -1,25 +1,72 @@
 import React, { useEffect, useState } from 'react';
-import { Brain, MapPin, Users, Calendar, RotateCcw, Check, ShieldCheck, ArrowRight, X } from 'lucide-react';
-import type { Chat, PendingLocationTransition, SessionMemoryState } from '../types';
+import {
+  Brain,
+  MapPin,
+  Users,
+  Calendar,
+  RotateCcw,
+  Check,
+  ShieldCheck,
+  ArrowRight,
+  X,
+  FlaskConical,
+  Loader2,
+  Sparkles,
+  Cpu,
+  AlertCircle,
+} from 'lucide-react';
+import type {
+  AppSettings,
+  Chat,
+  Message,
+  PendingLocationTransition,
+  SessionMemoryState,
+  UserProfile,
+} from '../types';
 import { getAppDateKey } from '../utils/dates';
-import { appendTimelineStep, createEmptySessionMemory, getChatSessionMemoryAnchorId, rolloverSessionMemory } from '../utils/sessionMemory';
+import {
+  appendTimelineStep,
+  applyLocalSessionUpdate,
+  createEmptySessionMemory,
+  getChatSessionMemoryAnchorId,
+  mergeAiSessionMemoryResult,
+  rolloverSessionMemory,
+} from '../utils/sessionMemory';
+import { syncSessionMemoryDetailed } from '../services/geminiService';
 
 interface SessionMemoryEditorProps {
   chat: Chat;
   todayDate?: string;
   globalEnabled?: boolean;
+  settings?: AppSettings;
+  userProfile?: UserProfile;
   onSaveSessionMemory: (chatId: string, memory: SessionMemoryState) => void;
   onResetSessionMemory: (chatId: string) => void;
+}
+
+interface SessionMemoryTestReport {
+  modeTested: 'local' | 'auto';
+  ok: boolean;
+  providerLabel: string;
+  latencyMs: number;
+  messageCountEvaluated: number;
+  autoGateReason?: string;
+  previewMemory?: SessionMemoryState;
+  error?: string;
 }
 
 export const SessionMemoryEditor: React.FC<SessionMemoryEditorProps> = ({
   chat,
   todayDate = getAppDateKey(),
   globalEnabled = true,
+  settings,
+  userProfile,
   onSaveSessionMemory,
   onResetSessionMemory,
 }) => {
   const rolled = rolloverSessionMemory(chat.sessionMemory, todayDate).memory;
+  const activeGlobalMode = settings?.sessionMemoryMode || 'auto';
+  const companionName = userProfile?.name && userProfile.name !== 'You' ? userProfile.name : 'User';
 
   const [location, setLocation] = useState(rolled.currentLocation || '');
   const [company, setCompany] = useState(rolled.currentCompany || '');
@@ -27,6 +74,12 @@ export const SessionMemoryEditor: React.FC<SessionMemoryEditorProps> = ({
   const [yesterdaySummary, setYesterdaySummary] = useState(rolled.yesterdaySummary || '');
   const [pendingTransition, setPendingTransition] = useState<PendingLocationTransition | undefined>(rolled.pendingTransition);
   const [savedNotice, setSavedNotice] = useState(false);
+
+  // Diagnostic mode tester state (non-destructive until user clicks Apply)
+  const [showTester, setShowTester] = useState(false);
+  const [samplePrompt, setSamplePrompt] = useState('');
+  const [isTestingMode, setIsTestingMode] = useState<'local' | 'auto' | null>(null);
+  const [testReport, setTestReport] = useState<SessionMemoryTestReport | null>(null);
 
   useEffect(() => {
     const fresh = rolloverSessionMemory(chat.sessionMemory, todayDate).memory;
@@ -36,11 +89,14 @@ export const SessionMemoryEditor: React.FC<SessionMemoryEditorProps> = ({
     setYesterdaySummary(fresh.yesterdaySummary || '');
     setPendingTransition(fresh.pendingTransition);
     setSavedNotice(false);
+    setTestReport(null);
   }, [chat.id, chat.sessionMemory, todayDate]);
 
   const handleSave = (overrides?: {
     location?: string;
+    company?: string;
     timelineLines?: string[];
+    yesterdaySummary?: string;
     pending?: PendingLocationTransition | undefined;
   }) => {
     const base = chat.sessionMemory
@@ -52,10 +108,11 @@ export const SessionMemoryEditor: React.FC<SessionMemoryEditorProps> = ({
       .filter(Boolean)
       .slice(-12);
 
+    const nextYesterday = (overrides?.yesterdaySummary ?? yesterdaySummary).trim();
     const anchorId = getChatSessionMemoryAnchorId(chat);
     const nowIso = new Date().toISOString();
     let derivedYesterdayDate = base.yesterdayDate;
-    if (!derivedYesterdayDate && yesterdaySummary.trim()) {
+    if (!derivedYesterdayDate && nextYesterday) {
       const d = new Date(`${todayDate}T00:00:00`);
       if (!Number.isNaN(d.getTime())) {
         d.setDate(d.getDate() - 1);
@@ -67,13 +124,15 @@ export const SessionMemoryEditor: React.FC<SessionMemoryEditorProps> = ({
       ...base,
       todayDate,
       currentLocation: (overrides?.location ?? location).trim(),
-      currentCompany: company.trim(),
+      currentCompany: (overrides?.company ?? company).trim(),
       todayTimeline: parsedTimeline,
       pendingTransition: overrides && 'pending' in overrides ? overrides.pending : pendingTransition,
-      yesterdayDate: yesterdaySummary.trim() ? derivedYesterdayDate : undefined,
-      yesterdaySummary: yesterdaySummary.trim() || undefined,
+      yesterdayDate: nextYesterday ? derivedYesterdayDate : undefined,
+      yesterdaySummary: nextYesterday || undefined,
       lastProcessedMessageId: anchorId || base.lastProcessedMessageId,
+      lastAiSyncedMessageId: anchorId || base.lastAiSyncedMessageId,
       messagesSinceAiSync: 0,
+      lastSyncedAt: nowIso,
       userEditedAt: nowIso,
       userEditedAfterMessageId: anchorId,
       userCorrectionNote: 'User manually updated session scene/timeline',
@@ -84,6 +143,159 @@ export const SessionMemoryEditor: React.FC<SessionMemoryEditorProps> = ({
     setSavedNotice(true);
     window.setTimeout(() => setSavedNotice(false), 2200);
   };
+
+  const buildTestMessages = (): Message[] => {
+    const recent = (chat.messages || []).filter(m => !m.isDeleted).slice(-8);
+    const trimmedSample = samplePrompt.trim();
+    if (trimmedSample) {
+      return [
+        ...recent,
+        {
+          id: `test-sample-${Date.now()}`,
+          sender: 'me',
+          text: trimmedSample,
+          timestamp: 'Test',
+          date: todayDate,
+        },
+      ];
+    }
+    if (recent.length > 0) return recent;
+    return [
+      {
+        id: 'test-default-1',
+        sender: 'me',
+        text: 'Heading to the cafe near college to grab coffee.',
+        timestamp: '10:00',
+        date: todayDate,
+      },
+      {
+        id: 'test-default-2',
+        sender: 'other',
+        senderName: chat.name,
+        text: 'Just walked into the cafe now, sitting next to you at the window table.',
+        timestamp: '10:02',
+        date: todayDate,
+      },
+    ];
+  };
+
+  const handleRunTest = async (modeToTest: 'local' | 'auto') => {
+    setIsTestingMode(modeToTest);
+    setTestReport(null);
+    const messagesToEvaluate = buildTestMessages();
+    const baseForTest = samplePrompt.trim() ? { ...rolled, lastProcessedMessageId: undefined, lastAiSyncedMessageId: undefined, userEditedAfterMessageId: undefined } : undefined;
+    const t0 = performance.now();
+
+    try {
+      const localRes = applyLocalSessionUpdate(baseForTest, messagesToEvaluate, todayDate, {
+        mode: modeToTest,
+        companionName,
+        personaName: chat.name,
+      });
+
+      if (modeToTest === 'local') {
+        const latencyMs = Math.max(1, Math.round(performance.now() - t0));
+        setTestReport({
+          modeTested: 'local',
+          ok: true,
+          providerLabel: 'In-House Local Rules Engine (0 AI tokens)',
+          latencyMs,
+          messageCountEvaluated: messagesToEvaluate.length,
+          previewMemory: localRes.memory,
+        });
+        return;
+      }
+
+      const gateSummary = localRes.shouldAiSync
+        ? 'Auto-gate triggered naturally for this batch'
+        : 'Skipped normal background trigger (low-change chat) — forced test call';
+
+      const aiRes = await syncSessionMemoryDetailed({
+        persona: {
+          name: chat.name,
+          role: chat.role,
+          language: chat.language,
+          speechStyle: chat.speechStyle,
+          about: chat.about,
+        },
+        memory: localRes.memory,
+        deltaMessages: messagesToEvaluate.slice(-10).map(m => ({
+          sender: m.sender,
+          senderName: m.senderName,
+          text: m.text,
+          timestamp: m.timestamp,
+          isEvent: m.isEvent,
+          eventTitle: m.eventTitle,
+        })),
+        rolledOverFrom: localRes.rolledOverFrom,
+        userProfile,
+        settings,
+      });
+
+      if (!aiRes.ok || !aiRes.text) {
+        setTestReport({
+          modeTested: 'auto',
+          ok: false,
+          providerLabel: `${aiRes.provider === 'studio' ? 'Gemini AI Studio' : 'Built-in Vertex AI'} (gemini-3.8-flash)`,
+          latencyMs: aiRes.latencyMs,
+          messageCountEvaluated: messagesToEvaluate.length,
+          autoGateReason: gateSummary,
+          previewMemory: localRes.memory,
+          error: aiRes.error || 'Smart Auto AI call failed.',
+        });
+        return;
+      }
+
+      const merged = mergeAiSessionMemoryResult(
+        localRes.memory,
+        aiRes.text,
+        messagesToEvaluate[messagesToEvaluate.length - 1]?.id
+      );
+
+      setTestReport({
+        modeTested: 'auto',
+        ok: true,
+        providerLabel: `${aiRes.provider === 'studio' ? 'Gemini AI Studio' : 'Built-in Vertex AI'} (gemini-3.8-flash)`,
+        latencyMs: aiRes.latencyMs,
+        messageCountEvaluated: messagesToEvaluate.length,
+        autoGateReason: gateSummary,
+        previewMemory: merged,
+      });
+    } finally {
+      setIsTestingMode(null);
+    }
+  };
+
+  const handleApplyTestResult = () => {
+    if (!testReport?.previewMemory) return;
+    const p = testReport.previewMemory;
+    setLocation(p.currentLocation || '');
+    setCompany(p.currentCompany || '');
+    setTimelineText((p.todayTimeline || []).join('\n'));
+    setPendingTransition(p.pendingTransition);
+    if (p.yesterdaySummary) setYesterdaySummary(p.yesterdaySummary);
+    handleSave({
+      location: p.currentLocation || '',
+      company: p.currentCompany || '',
+      timelineLines: p.todayTimeline || [],
+      yesterdaySummary: p.yesterdaySummary || yesterdaySummary,
+      pending: p.pendingTransition,
+    });
+    setTestReport(null);
+  };
+
+  const formatLastSyncTime = (iso?: string) => {
+    if (!iso) return '';
+    try {
+      const d = new Date(iso);
+      if (Number.isNaN(d.getTime())) return '';
+      return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    } catch {
+      return '';
+    }
+  };
+
+  const lastSyncTimeStr = formatLastSyncTime(rolled.lastSyncedAt);
 
   return (
     <div className="p-3.5 rounded-xl border app-border bg-[#f0f2f5]/70 dark:bg-[#202c33]/70 space-y-3 text-sm">
@@ -103,6 +315,19 @@ export const SessionMemoryEditor: React.FC<SessionMemoryEditorProps> = ({
             User Locked
           </span>
         )}
+      </div>
+
+      {/* Live engine status strip */}
+      <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11px] text-secondary">
+        <span className="inline-flex items-center gap-1 font-medium px-2 py-0.5 rounded-full bg-black/5 dark:bg-white/5 text-primary">
+          {activeGlobalMode === 'local' ? <Cpu size={11} className="text-[#00a884]" /> : <Sparkles size={11} className="text-[#00a884]" />}
+          Mode: {activeGlobalMode === 'local' ? 'In-House Local (0 AI Cost)' : 'Smart Auto (Local + Micro-AI)'}
+        </span>
+        <span>
+          {lastSyncTimeStr
+            ? `Synced ${lastSyncTimeStr} (${rolled.lastSyncSource === 'auto-ai' ? 'Smart Auto AI' : 'In-House Local'})`
+            : 'No automatic snapshot captured yet'}
+        </span>
       </div>
 
       {!globalEnabled && (
@@ -211,23 +436,139 @@ export const SessionMemoryEditor: React.FC<SessionMemoryEditorProps> = ({
         Updates prioritize your messages first, then the persona&apos;s reply, then history. Manual corrections act as ground truth for future updates.
       </p>
 
-      <div className="flex items-center justify-between gap-2 pt-1">
+      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
         <button
           type="button"
-          onClick={() => onResetSessionMemory(chat.id)}
+          onClick={() => {
+            setTestReport(null);
+            onResetSessionMemory(chat.id);
+          }}
           className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs text-red-500 hover:bg-red-500/10 transition-colors"
         >
           <RotateCcw size={13} /> Reset Memory
         </button>
 
-        <button
-          type="button"
-          onClick={() => handleSave()}
-          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-[#00a884] hover:bg-[#008f6f] text-white transition-colors"
-        >
-          <Check size={14} /> {savedNotice ? 'Saved!' : 'Save Correction'}
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setShowTester(prev => !prev)}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border app-border text-primary hover:bg-black/5 dark:hover:bg-white/5 transition-colors"
+          >
+            <FlaskConical size={13} className="text-[#00a884]" /> {showTester ? 'Hide Tester' : 'Test Modes'}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handleSave()}
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-[#00a884] hover:bg-[#008f6f] text-white transition-colors"
+          >
+            <Check size={14} /> {savedNotice ? 'Saved!' : 'Save Correction'}
+          </button>
+        </div>
       </div>
+
+      {/* Mode Diagnostic & Live Verification Drawer */}
+      {showTester && (
+        <div className="p-3 rounded-lg border app-border bg-white/80 dark:bg-[#111b21]/80 space-y-2.5 animate-in fade-in duration-150">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-primary flex items-center gap-1.5">
+              <FlaskConical size={13} className="text-[#00a884]" />
+              Test Smart Auto &amp; In-House Local
+            </span>
+            <span className="text-[10px] text-secondary">
+              Uses {(chat.messages || []).filter(m => !m.isDeleted).length > 0 ? 'recent chat messages' : 'sample scene'}
+            </span>
+          </div>
+
+          <input
+            type="text"
+            aria-label="Custom test message"
+            value={samplePrompt}
+            onChange={(e) => setSamplePrompt(e.target.value)}
+            placeholder="Optional test prompt (e.g. Just arrived at the library with you)"
+            className="w-full bg-[#f0f2f5] dark:bg-[#202c33] border app-border focus:border-[#00a884] rounded-lg px-2.5 py-1.5 text-xs text-primary outline-none"
+          />
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <button
+              type="button"
+              disabled={isTestingMode !== null}
+              onClick={() => void handleRunTest('local')}
+              className="py-1.5 px-2.5 rounded-lg border border-[#00a884] text-[#00a884] hover:bg-[#00a884]/10 text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors disabled:opacity-50"
+            >
+              {isTestingMode === 'local' ? <Loader2 size={13} className="animate-spin" /> : <Cpu size={13} />}
+              Test In-House Local
+            </button>
+
+            <button
+              type="button"
+              disabled={isTestingMode !== null}
+              onClick={() => void handleRunTest('auto')}
+              className="py-1.5 px-2.5 rounded-lg bg-[#00a884] hover:bg-[#008f6f] text-white text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors disabled:opacity-50"
+            >
+              {isTestingMode === 'auto' ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={13} />}
+              Test Smart Auto (AI)
+            </button>
+          </div>
+
+          {testReport && (
+            <div className={`p-2.5 rounded-lg border text-xs space-y-1.5 ${
+              testReport.ok
+                ? 'bg-[#00a884]/10 border-[#00a884]/30'
+                : 'bg-red-500/10 border-red-500/30'
+            }`}>
+              <div className="flex items-center justify-between gap-2 font-semibold">
+                <span className={testReport.ok ? 'text-[#00a884]' : 'text-red-500'}>
+                  {testReport.ok
+                    ? `PASS · ${testReport.modeTested === 'local' ? 'In-House Local' : 'Smart Auto (AI)'}`
+                    : `FAILED · ${testReport.modeTested === 'local' ? 'In-House Local' : 'Smart Auto (AI)'}`}
+                </span>
+                <span className="text-[11px] text-secondary">{testReport.latencyMs}ms · {testReport.messageCountEvaluated} msgs</span>
+              </div>
+
+              <p className="text-[11px] text-secondary">{testReport.providerLabel}</p>
+              {testReport.autoGateReason && (
+                <p className="text-[11px] text-secondary">{testReport.autoGateReason}</p>
+              )}
+
+              {testReport.error && (
+                <p className="text-[11px] text-red-500 flex items-start gap-1">
+                  <AlertCircle size={13} className="shrink-0 mt-0.5" />
+                  <span>{testReport.error}</span>
+                </p>
+              )}
+
+              {testReport.previewMemory && (
+                <div className="p-2 rounded bg-white/80 dark:bg-[#111b21]/80 border app-border text-[11px] space-y-1 text-primary">
+                  <div><strong>Location:</strong> {testReport.previewMemory.currentLocation || 'Not specified'}</div>
+                  {testReport.previewMemory.pendingTransition && (
+                    <div><strong>Pending Move:</strong> {testReport.previewMemory.pendingTransition.destination} (turn {testReport.previewMemory.pendingTransition.turnsObserved}/3)</div>
+                  )}
+                  <div><strong>Company:</strong> {testReport.previewMemory.currentCompany || 'Not specified'}</div>
+                  <div>
+                    <strong>Timeline:</strong>{' '}
+                    {testReport.previewMemory.todayTimeline.length > 0
+                      ? testReport.previewMemory.todayTimeline.join(' -> ')
+                      : '(None extracted)'}
+                  </div>
+                </div>
+              )}
+
+              {testReport.ok && testReport.previewMemory && (
+                <div className="flex justify-end pt-1">
+                  <button
+                    type="button"
+                    onClick={handleApplyTestResult}
+                    className="px-2.5 py-1 rounded bg-[#00a884] hover:bg-[#008f6f] text-white text-[11px] font-semibold"
+                  >
+                    Apply Result to Memory
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 };

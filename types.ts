@@ -68,7 +68,10 @@ export interface SessionMemoryState {
   yesterdayDate?: string;
   yesterdaySummary?: string;
   lastProcessedMessageId?: string;
+  lastAiSyncedMessageId?: string;
   messagesSinceAiSync?: number;
+  lastSyncedAt?: string;
+  lastSyncSource?: 'local' | 'auto-ai';
   userEditedAt?: string;
   userEditedAfterMessageId?: string;
   userCorrectionNote?: string;

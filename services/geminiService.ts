@@ -1246,19 +1246,34 @@ export const getGeminiDiaryEntry = async (
   return "I couldn't find the words for this journal reflection right now...";
 };
 
-export const syncSessionMemoryWithAI = async (params: {
+export interface SessionMemoryAiResult {
+  ok: boolean;
+  text?: string;
+  error?: string;
+  latencyMs: number;
+  provider: string;
+}
+
+export const syncSessionMemoryDetailed = async (params: {
   persona: { name: string; role?: string; language?: string; speechStyle?: string; about?: string };
   memory: SessionMemoryState;
   deltaMessages: Array<{ sender: string; senderName?: string; text: string; timestamp?: string; isEvent?: boolean; eventTitle?: string }>;
   rolledOverFrom?: RolloverResult['rolledOverFrom'];
   userProfile?: UserProfile;
   settings?: AppSettings;
-}): Promise<string | null> => {
+}): Promise<SessionMemoryAiResult> => {
   const { persona, memory, deltaMessages, rolledOverFrom, userProfile, settings } = params;
   const provider = settings?.aiProvider || 'vertex';
+  const startedAt = Date.now();
+
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return { ok: false, error: 'Device is offline.', latencyMs: 0, provider };
+  }
 
   if (provider === 'vertex') {
-    if (!settings?.isVertexUnlocked) return null;
+    if (!settings?.isVertexUnlocked) {
+      return { ok: false, error: 'Built-in Cloud (Vertex AI) is locked. Enter your member passkey in Settings.', latencyMs: 0, provider };
+    }
     try {
       const res = await fetchWithTimeout('/api/gemini/diary', {
         method: 'POST',
@@ -1277,16 +1292,33 @@ export const syncSessionMemoryWithAI = async (params: {
         }),
         timeoutMs: 15000,
       });
-      if (!res.ok) return null;
-      const data = await res.json();
-      return typeof data?.text === 'string' && data.text.trim() ? data.text.trim() : null;
-    } catch {
-      return null;
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        return {
+          ok: false,
+          error: data?.error || `Cloud request failed (HTTP ${res.status}).`,
+          latencyMs: Date.now() - startedAt,
+          provider,
+        };
+      }
+      const text = typeof data?.text === 'string' && data.text.trim() ? data.text.trim() : '';
+      return text
+        ? { ok: true, text, latencyMs: Date.now() - startedAt, provider }
+        : { ok: false, error: 'Empty session-memory JSON returned from Vertex AI.', latencyMs: Date.now() - startedAt, provider };
+    } catch (err: any) {
+      return {
+        ok: false,
+        error: err?.message || 'Network/timeout error contacting Vertex AI session-memory endpoint.',
+        latencyMs: Date.now() - startedAt,
+        provider,
+      };
     }
   }
 
   const finalKey = settings?.apiKey || (import.meta as any).env?.VITE_GEMINI_API_KEY;
-  if (!finalKey) return null;
+  if (!finalKey) {
+    return { ok: false, error: 'No Gemini AI Studio API key set in Settings.', latencyMs: 0, provider };
+  }
 
   try {
     const ai = new GoogleGenAI({ apiKey: finalKey });
@@ -1302,17 +1334,37 @@ export const syncSessionMemoryWithAI = async (params: {
       model: 'gemini-3.8-flash',
       contents: [{ role: 'user', parts: [{ text: prompt }] }],
       config: {
-        maxOutputTokens: 240,
+        maxOutputTokens: 512,
         temperature: 0.2,
         thinkingConfig: { thinkingLevel: 'minimal' as any },
         responseMimeType: 'application/json',
         httpOptions: { timeout: 15000 },
       },
     });
-    return response?.text?.trim() || null;
-  } catch {
-    return null;
+    const text = response?.text?.trim() || '';
+    return text
+      ? { ok: true, text, latencyMs: Date.now() - startedAt, provider }
+      : { ok: false, error: 'Empty session-memory response from Gemini AI Studio.', latencyMs: Date.now() - startedAt, provider };
+  } catch (err: any) {
+    return {
+      ok: false,
+      error: err?.message || 'Gemini AI Studio session-memory request failed.',
+      latencyMs: Date.now() - startedAt,
+      provider,
+    };
   }
+};
+
+export const syncSessionMemoryWithAI = async (params: {
+  persona: { name: string; role?: string; language?: string; speechStyle?: string; about?: string };
+  memory: SessionMemoryState;
+  deltaMessages: Array<{ sender: string; senderName?: string; text: string; timestamp?: string; isEvent?: boolean; eventTitle?: string }>;
+  rolledOverFrom?: RolloverResult['rolledOverFrom'];
+  userProfile?: UserProfile;
+  settings?: AppSettings;
+}): Promise<string | null> => {
+  const result = await syncSessionMemoryDetailed(params);
+  return result.ok && result.text ? result.text : null;
 };
 
 export const generateGeminiVoiceNote = async (

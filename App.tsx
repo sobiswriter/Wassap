@@ -37,7 +37,7 @@ import {
   buildFullPersonaSystemPrompt, buildPersonaPrompt,
   isRawErrorMessage,
   getInCharacterNetworkGlitchExcuse,
-  syncSessionMemoryWithAI
+  syncSessionMemoryDetailed
 } from './services/geminiService';
 import { formatDateRangeLabel, getLocalDateKey, getTimeGapAndFrequencyContext, getAppNow, getAppDateKey, getAppFormattedTime, getAppTimeContext, resolveChatMessagesDates } from './utils/dates';
 import { applyLocalSessionUpdate, buildSessionMemoryContextBlock, mergeAiSessionMemoryResult } from './utils/sessionMemory';
@@ -1497,7 +1497,7 @@ ${memoryText}`;
 
     sessionMemorySyncingRef.current.add(chatId);
     try {
-      const rawJson = await syncSessionMemoryWithAI({
+      const aiResult = await syncSessionMemoryDetailed({
         persona: {
           name: chat.name,
           role: chat.role,
@@ -1519,12 +1519,17 @@ ${memoryText}`;
         settings: currentSettings,
       });
 
-      if (!rawJson) return;
+      if (!aiResult.ok || !aiResult.text) {
+        if (aiResult.error) {
+          console.warn('Background session memory AI sync skipped:', aiResult.error);
+        }
+        return;
+      }
       const latestChat = chatsRef.current.find(c => c.id === chatId);
       if (!latestChat) return;
       const merged = mergeAiSessionMemoryResult(
         latestChat.sessionMemory || localResult.memory,
-        rawJson,
+        aiResult.text,
         lastProcessedId,
         editMarkerAtStart
       );
@@ -2260,7 +2265,10 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
 
     // Persist before dispatch, including when onLine is true but connectivity is failing.
     await enqueuePendingMessage(targetChat.id, userMsg);
-    if (!isDeviceOnline) return;
+    if (!isDeviceOnline) {
+      void triggerSessionMemoryUpdate(targetChat.id);
+      return;
+    }
 
     const chatId = targetChat.id;
 
@@ -4214,6 +4222,7 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
               closing={profileClosing}
               chat={chats.find(c => c.id === activeChatId)!}
               allChats={chats}
+              userProfile={user}
               settings={settings}
               onClose={closeProfilePanel}
               onUpdate={updateActiveChat}
