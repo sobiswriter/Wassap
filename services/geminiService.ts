@@ -1282,7 +1282,7 @@ export const syncSessionMemoryDetailed = async (params: {
         body: JSON.stringify({
           kind: 'session-memory',
           persona,
-          messageHistory: deltaMessages.slice(-10),
+          messageHistory: deltaMessages.slice(-35),
           startDate: memory.todayDate,
           endDate: memory.todayDate,
           sessionMemory: memory,
@@ -1336,7 +1336,6 @@ export const syncSessionMemoryDetailed = async (params: {
       config: {
         maxOutputTokens: 512,
         temperature: 0.2,
-        thinkingConfig: { thinkingLevel: 'minimal' as any },
         responseMimeType: 'application/json',
         httpOptions: { timeout: 15000 },
       },

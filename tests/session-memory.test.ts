@@ -171,7 +171,7 @@ test('Studio and local Vertex session-memory endpoints use gemini-3.8-flash with
     assert.ok(studioText);
     assert.equal(captured[0].model, 'gemini-3.8-flash');
     assert.equal(captured[0].config.maxOutputTokens, 512);
-    assert.equal(captured[0].config.thinkingConfig.thinkingLevel, 'minimal');
+    assert.equal(captured[0].config.thinkingConfig, undefined);
 
     const prevCred = process.env.GCP_CLIENT_EMAIL;
     const prevKey = process.env.GCP_PRIVATE_KEY;
@@ -190,7 +190,7 @@ test('Studio and local Vertex session-memory endpoints use gemini-3.8-flash with
       assert.equal(vertexRes.ok, true);
       assert.equal(captured[1].model, 'gemini-3.8-flash');
       assert.equal(captured[1].config.maxOutputTokens, 512);
-      assert.equal(captured[1].config.thinkingConfig.thinkingLevel, 'minimal');
+      assert.equal(captured[1].config.thinkingConfig, undefined);
     } finally {
       if (prevCred === undefined) delete process.env.GCP_CLIENT_EMAIL;
       else process.env.GCP_CLIENT_EMAIL = prevCred;
@@ -384,4 +384,38 @@ test('Smart Auto immediately updates local scene/timeline on early turns and rep
   });
   assert.equal(missingStudioDiag.ok, false);
   assert.match(missingStudioDiag.error || '', /API key/i);
+
+  // Natural indoor/texting cues produce readable Location, Company, and concise title chips in In-House Local
+  const naturalIndoor = applyLocalSessionUpdate(
+    undefined,
+    [
+      makeMsg('n1', 'me', "Now stay in and don't go out checking in for me okay?"),
+      makeMsg('n2', 'other', "Okay, staying in tonight, text me before you sleep!"),
+    ],
+    '2026-12-04',
+    { mode: 'local', companionName: 'Sobi', personaName: 'Maya' }
+  );
+  assert.equal(naturalIndoor.memory.currentLocation, 'Home / Indoors');
+  assert.equal(naturalIndoor.memory.currentCompany, 'Alone (texting)');
+  assert.ok(naturalIndoor.memory.todayTimeline.some(step => /At Home \/ Indoors|Checking in|Checked in|Staying in/i.test(step)));
+
+  // Multi-day scouring fills Yesterday Recap + Today Timeline + multi-hit contextual Cafe/Apartment inference
+  const multiDayHistory: Message[] = [
+    makeMsg('y1', 'me', 'Went to college for morning lecture with professor', { date: '2026-12-03' }),
+    makeMsg('y2', 'other', 'Yeah that whiteboard lecture took forever', { date: '2026-12-03' }),
+    makeMsg('y3', 'me', 'Heading back to my apartment now, miss you', { date: '2026-12-03' }),
+    makeMsg('t1', 'me', 'Good morning! Ordering a latte from the barista', { date: '2026-12-04' }),
+    makeMsg('t2', 'other', 'At Blue Tokai? Sitting across from you by the window table', { date: '2026-12-04' }),
+    makeMsg('t3', 'me', 'Grabbed coffee, let us walk to my apartment later', { date: '2026-12-04' }),
+  ];
+  const scoured = applyLocalSessionUpdate(undefined, multiDayHistory, '2026-12-04', {
+    mode: 'local',
+    companionName: 'Sobi',
+    personaName: 'Sohali',
+  });
+  assert.equal(scoured.memory.yesterdayDate, '2026-12-03');
+  assert.match(scoured.memory.yesterdaySummary || '', /College|apartment/i);
+  assert.equal(scoured.memory.currentLocation, 'Blue Tokai');
+  assert.equal(scoured.memory.currentCompany, 'With Sobi (together)');
+  assert.ok(scoured.memory.todayTimeline.length >= 2);
 });

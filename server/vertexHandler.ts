@@ -744,7 +744,6 @@ export async function handleVertexDiary(payload: DiaryPayload): Promise<{ ok: bo
         config: {
           maxOutputTokens: 512,
           temperature: 0.2,
-          thinkingConfig: { thinkingLevel: 'minimal' as any },
           responseMimeType: 'application/json',
         },
       });

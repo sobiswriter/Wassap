@@ -320,7 +320,7 @@ DAY ROLLOVER EVENT:
 Yesterday (${rolledOverFrom.date}) just ended. Yesterday's timeline was: ${JSON.stringify(rolledOverFrom.timeline)}. Ending scene was location=${JSON.stringify(rolledOverFrom.location)}, company=${JSON.stringify(rolledOverFrom.company)}.
 Write a concise 1-2 sentence "yesterdaySummary" capturing what happened yesterday and where/with whom the day ended.`
     : '';
-  const formattedDelta = (deltaMessages || []).slice(-10).map(m => {
+  const formattedDelta = (deltaMessages || []).slice(-35).map(m => {
     const who = m.isEvent ? `[EVENT${m.eventTitle ? `: ${m.eventTitle}` : ''}]` : (m.sender === 'me' ? `${companionName} (USER)` : `${m.senderName || personaName} (PERSONA)`);
     const time = m.timestamp ? ` (${m.timestamp})` : '';
     return `${who}${time}: ${(m.text || '').slice(0, 240)}`;
@@ -375,7 +375,6 @@ async function handleVertexDiary(payload: DiaryPayload): Promise<{ ok: boolean; 
         config: {
           maxOutputTokens: 512,
           temperature: 0.2,
-          thinkingConfig: { thinkingLevel: 'minimal' as any },
           responseMimeType: 'application/json',
         },
       });
