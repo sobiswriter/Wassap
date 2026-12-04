@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test, mock } from 'node:test';
 import { runInNewContext } from 'node:vm';
-import { enqueuePendingMessage, releasePendingDeliveryLease, retryExpired } from '../utils/offlineQueue';
+import { enqueuePendingMessage, releasePendingDeliveryLease, removeOfflineMessages, retryExpired } from '../utils/offlineQueue';
 import { notificationConversation } from '../utils/notificationText';
 import { getGeminiResponse } from '../services/geminiService';
 import { Models } from '@google/genai';
@@ -213,4 +213,38 @@ test('worker defers another persona while any call is active', async () => {
   fixture.stores.get('pending_outbox')!.set(item.id, item);
   await fixture.context.deliver(item);
   assert.equal(fixture.requests, 0); assert.equal(fixture.stores.get('pending_outbox')!.size, 1);
+});
+
+test('removing deleted failed messages clears both outbox and background stores so they stay deleted', async () => {
+  const previous = globalThis.indexedDB;
+  const stores = new Map<string, Map<string, any>>([['pending_outbox', new Map()], ['synced_background', new Map()]]);
+  const db: any = {
+    close() {},
+    transaction() {
+      const tx: any = {
+        objectStore: (storeName: string) => ({
+          delete(id: string) { stores.get(storeName)!.delete(id); },
+          getAll() {
+            const req: any = {};
+            queueMicrotask(() => { req.result = [...stores.get(storeName)!.values()]; req.onsuccess?.(); });
+            return req;
+          }
+        })
+      };
+      queueMicrotask(() => tx.oncomplete?.());
+      return tx;
+    }
+  };
+  globalThis.indexedDB = { open: () => { const request: any = { result: db }; queueMicrotask(() => request.onsuccess()); return request; } } as any;
+  stores.get('pending_outbox')!.set('f1', { id: 'f1', chatId: 'maya', message: { id: 'f1', status: 'failed' } });
+  stores.get('pending_outbox')!.set('keep', { id: 'keep', chatId: 'maya', message: { id: 'keep', status: 'failed' } });
+  stores.get('pending_outbox')!.set('other', { id: 'other', chatId: 'other-chat', message: { id: 'other', status: 'failed' } });
+  stores.get('synced_background')!.set('bg-1', { id: 'bg-1', chatId: 'maya', userMessage: { id: 'f1', status: 'failed' }, personaReplies: [] });
+  try {
+    await removeOfflineMessages('maya', ['f1']);
+    assert.equal(stores.get('pending_outbox')!.has('f1'), false);
+    assert.equal(stores.get('synced_background')!.has('bg-1'), false);
+    assert.equal(stores.get('pending_outbox')!.has('keep'), true);
+    assert.equal(stores.get('pending_outbox')!.has('other'), true);
+  } finally { globalThis.indexedDB = previous; }
 });

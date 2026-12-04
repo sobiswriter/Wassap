@@ -2,21 +2,181 @@
  * Audio utilities for AI Voice Notes (gemini-3.1-flash-tts-preview)
  */
 
-export async function createMicrophoneRecorder(): Promise<MediaRecorder> {
-  const stream = await navigator.mediaDevices.getUserMedia({
-    audio: {
-      sampleRate: { ideal: 48000 },
-      channelCount: { ideal: 1 },
-      // Voice recordings do not need the speech processing used by two-way calls.
-      echoCancellation: false,
-      noiseSuppression: false,
-      autoGainControl: false
+export interface MicrophoneRecorderOptions {
+  deviceId?: string;
+}
+
+export interface VoiceNoteRecorderHandle {
+  recorder: MediaRecorder;
+  cleanup: () => void;
+  includesSystemAudio: boolean;
+  systemAudioTrack?: MediaStreamTrack;
+}
+
+export function supportsSystemAudioCapture(): boolean {
+  return typeof navigator !== 'undefined' && typeof navigator.mediaDevices?.getDisplayMedia === 'function';
+}
+
+export async function listAudioInputDevices(): Promise<MediaDeviceInfo[]> {
+  if (typeof navigator === 'undefined' || typeof navigator.mediaDevices?.enumerateDevices !== 'function') {
+    return [];
+  }
+  try {
+    const devices = await navigator.mediaDevices.enumerateDevices();
+    return devices.filter(device => device.kind === 'audioinput');
+  } catch {
+    return [];
+  }
+}
+
+export function pauseCompetingPlaybackForRecording(): void {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new Event('wassap:voice-record-start'));
+  }
+  if (typeof document !== 'undefined') {
+    document.querySelectorAll<HTMLMediaElement>('audio,video').forEach(el => {
+      try {
+        if (!el.paused) el.pause();
+      } catch {}
+    });
+  }
+}
+
+function buildMicAudioConstraints(deviceId?: string): MediaTrackConstraints {
+  const base: MediaTrackConstraints = {
+    sampleRate: { ideal: 48000 },
+    channelCount: { ideal: 1 },
+    // Voice recordings do not need the speech processing used by two-way calls.
+    echoCancellation: false,
+    noiseSuppression: false,
+    autoGainControl: false
+  };
+  if (deviceId && deviceId !== 'default') {
+    base.deviceId = { exact: deviceId };
+  }
+  return base;
+}
+
+async function openMicrophoneStream(deviceId?: string): Promise<MediaStream> {
+  try {
+    return await navigator.mediaDevices.getUserMedia({
+      audio: buildMicAudioConstraints(deviceId)
+    });
+  } catch (err) {
+    // Fallback to default microphone if a previously saved deviceId was disconnected
+    if (deviceId && deviceId !== 'default') {
+      return await navigator.mediaDevices.getUserMedia({
+        audio: buildMicAudioConstraints()
+      });
     }
-  });
+    throw err;
+  }
+}
+
+export async function createMicrophoneRecorder(options?: MicrophoneRecorderOptions): Promise<MediaRecorder> {
+  const stream = await openMicrophoneStream(options?.deviceId);
   try {
     return new MediaRecorder(stream, { audioBitsPerSecond: 192000 });
   } catch (error) {
     stream.getTracks().forEach(track => track.stop());
+    throw error;
+  }
+}
+
+export async function createVoiceNoteRecorder(options?: {
+  deviceId?: string;
+  includeSystemAudio?: boolean;
+}): Promise<VoiceNoteRecorderHandle> {
+  pauseCompetingPlaybackForRecording();
+
+  if (!options?.includeSystemAudio) {
+    const recorder = await createMicrophoneRecorder(options?.deviceId ? { deviceId: options.deviceId } : undefined);
+    return {
+      recorder,
+      includesSystemAudio: false,
+      cleanup: () => {
+        try {
+          recorder.stream.getTracks().forEach(track => track.stop());
+        } catch {}
+      }
+    };
+  }
+
+  if (!supportsSystemAudioCapture()) {
+    throw new Error('System audio capture is not supported in this browser. Turn off System Audio or use a desktop Chromium browser.');
+  }
+
+  const displayStream = await navigator.mediaDevices.getDisplayMedia({
+    video: true,
+    audio: {
+      echoCancellation: false,
+      noiseSuppression: false,
+      autoGainControl: false
+    } as any,
+    systemAudio: 'include',
+    suppressLocalAudioPlayback: false
+  } as any);
+
+  // We only capture audio; stop the screen video track right away so no video frames are processed.
+  displayStream.getVideoTracks().forEach(track => {
+    try {
+      track.stop();
+      displayStream.removeTrack(track);
+    } catch {}
+  });
+
+  const systemAudioTrack = displayStream.getAudioTracks()[0];
+  if (!systemAudioTrack) {
+    displayStream.getTracks().forEach(track => track.stop());
+    throw new Error('No system or tab audio was shared. Check "Share audio" in the browser picker and try again.');
+  }
+
+  let micStream: MediaStream;
+  try {
+    micStream = await openMicrophoneStream(options?.deviceId);
+  } catch (err) {
+    displayStream.getTracks().forEach(track => track.stop());
+    throw err;
+  }
+
+  const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+  const mixerCtx: AudioContext = new AudioCtx({ sampleRate: 48000, latencyHint: 'playback' });
+  if (mixerCtx.state === 'suspended') {
+    await mixerCtx.resume().catch(() => {});
+  }
+
+  const destination = mixerCtx.createMediaStreamDestination();
+  const micSource = mixerCtx.createMediaStreamSource(micStream);
+  const micGain = mixerCtx.createGain();
+  micGain.gain.value = 1.0;
+  micSource.connect(micGain).connect(destination);
+
+  const sysSource = mixerCtx.createMediaStreamSource(displayStream);
+  const sysGain = mixerCtx.createGain();
+  sysGain.gain.value = 0.9;
+  sysSource.connect(sysGain).connect(destination);
+
+  const cleanup = () => {
+    try { micSource.disconnect(); } catch {}
+    try { sysSource.disconnect(); } catch {}
+    try { micGain.disconnect(); } catch {}
+    try { sysGain.disconnect(); } catch {}
+    try { micStream.getTracks().forEach(track => track.stop()); } catch {}
+    try { displayStream.getTracks().forEach(track => track.stop()); } catch {}
+    try { destination.stream.getTracks().forEach(track => track.stop()); } catch {}
+    try { void mixerCtx.close(); } catch {}
+  };
+
+  try {
+    const mixedRecorder = new MediaRecorder(destination.stream, { audioBitsPerSecond: 192000 });
+    return {
+      recorder: mixedRecorder,
+      includesSystemAudio: true,
+      systemAudioTrack,
+      cleanup
+    };
+  } catch (error) {
+    cleanup();
     throw error;
   }
 }

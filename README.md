@@ -1,6 +1,6 @@
-# Wassap Persona Simulation (v1.9.9.5)
+# Wassap Persona Simulation (v1.9.9.9)
 
-Release **1.9.9.5** documents manual failed-message retry and refreshes browser/PWA assets. See [release notes, security findings and deployment checks](release-1.9.9.5.md). After deploying, run `npm run release:smoke -- https://wassapyo.vercel.app` before testing both providers on the target phone.
+Release **1.9.9.9** adds rolling 2-day Session Working Memory (`Today` + `Yesterday` + scene/location/company tracking), recent-turn Retry/Edit & Hint from the message selection bar, instant read when online + Dynamic Online presence fixes, permanent failed-message deletion, voice-note microphone selection + desktop system-audio mixing, and refreshes browser/PWA assets (`wassap-shell-v28`). After deploying, run `npm run release:smoke -- https://wassapyo.vercel.app` before testing both providers on the target device.
 
 ## Failed messages and manual retry (22 October 2026)
 
@@ -104,7 +104,7 @@ npx --yes --package @playwright/cli playwright-cli -s=wassap-check close
 
 The regression creates its own fresh browser context with synthetic storage fixtures, checks 320–1440 px layouts and persistence, and saves ignored screenshots under `output/playwright/`. It does not use real credentials or make paid-generation checks. Run `npm test`, `npx tsc --noEmit`, and `npm run build` for the remaining automated gates.
 
-![Version](https://img.shields.io/badge/version-1.9.9.5-brightgreen)
+![Version](https://img.shields.io/badge/version-1.9.9.9-brightgreen)
 ![React](https://img.shields.io/badge/React-19-blue)
 ![Vite](https://img.shields.io/badge/Vite-6-purple)
 ![Tailwind](https://img.shields.io/badge/Tailwind-3.4-blue)

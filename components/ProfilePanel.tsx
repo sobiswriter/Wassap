@@ -13,6 +13,7 @@ import { generateGeminiVoiceNote, getGeminiResponse } from '../services/geminiSe
 import { getSavedCustomVoices, saveCustomVoice, deleteCustomVoiceComplete, craftCustomVoice, replicateCustomVoice, VOICE_DESIGN_INSPIRATIONS, isDesignedVoice, isReplicatedVoice, getVoiceAudioPreview } from '../utils/customVoices';
 import { convertAudioTo24kMonoWav } from '../utils/audioResampler';
 import { createMicrophoneRecorder } from '../utils/audio';
+import { SessionMemoryEditor } from './SessionMemoryEditor';
 
 interface ProfilePanelProps {
   closing?: boolean;
@@ -628,6 +629,7 @@ export const ProfilePanel: React.FC<ProfilePanelProps> = ({
         memoryEnabled: formData.memoryEnabled,
         timeAwarenessEnabled: formData.timeAwarenessEnabled,
         memoryBubbles: formData.memoryBubbles,
+        sessionMemory: chat.sessionMemory,
         imageModel: formData.imageModel,
         voiceModel: formData.voiceModel,
       }
@@ -1332,6 +1334,13 @@ export const ProfilePanel: React.FC<ProfilePanelProps> = ({
 
             {showSentience && (
               <div className="px-6 py-6 space-y-6 border-t app-border bg-gray-50/50 dark:bg-black/10">
+                <SessionMemoryEditor
+                  chat={chat}
+                  todayDate={getAppDateKey(settings)}
+                  onSaveSessionMemory={(_id, memory) => onUpdate({ sessionMemory: memory })}
+                  onResetSessionMemory={() => onUpdate({ sessionMemory: undefined })}
+                />
+
                 <div className="flex items-center justify-between">
                   <div>
                     <p className="text-[length:var(--msg-font-size)] font-medium text-primary">Memory Bubbles</p>

@@ -68,6 +68,33 @@ export async function setPendingDeliveryStatus(chatId: string, messageIds: strin
   } finally { db.close(); }
 }
 
+/**
+ * Re-enqueues an updated or retried user turn into pending_outbox with a fresh retry budget.
+ */
+export async function requeueTurnForRetry(chatId: string, messages: Message[]): Promise<void> {
+  if (!messages.length) return;
+  const deliveryGroupId = messages[0].deliveryGroupId || messages[messages.length - 1].id;
+  const now = Date.now();
+  const db = await openOfflineDB();
+  try {
+    const tx = db.transaction(PENDING_OUTBOX_STORE, 'readwrite');
+    const store = tx.objectStore(PENDING_OUTBOX_STORE);
+    messages.forEach((msg, index) => {
+      store.put({
+        id: msg.id,
+        chatId,
+        message: { ...msg, deliveryGroupId },
+        queuedAt: msg.timestampEpoch || (now + index),
+        leaseUntil: 0,
+        retryStartedAt: undefined,
+        attempts: 0,
+        nextAttemptAt: 0,
+      } satisfies PendingQueueItem);
+    });
+    await new Promise<void>((resolve, reject) => { tx.oncomplete = () => resolve(); tx.onerror = tx.onabort = () => reject(tx.error); });
+  } finally { db.close(); }
+}
+
 export async function releasePendingDeliveryLease(chatId: string, messageIds: string[]): Promise<void> {
   if (!messageIds.length) return;
   const db = await openOfflineDB();
@@ -177,7 +204,6 @@ export const removePendingMessage = async (id: string): Promise<void> => {
     const db = await openOfflineDB();
     const tx = db.transaction(PENDING_OUTBOX_STORE, 'readwrite');
     const store = tx.objectStore(PENDING_OUTBOX_STORE);
-    tx.oncomplete = () => db.close();
 
     return new Promise((resolve, reject) => {
       store.delete(id);
@@ -186,6 +212,48 @@ export const removePendingMessage = async (id: string): Promise<void> => {
     });
   } catch (err) {
     console.warn('Failed to remove pending offline message:', err);
+  }
+};
+
+// Remove specific deleted messages (e.g. failed or cancelled messages) from both outbox and background sync stores
+export const removeOfflineMessages = async (chatId: string, messageIds: string[]): Promise<void> => {
+  if (!messageIds.length) return;
+  const idSet = new Set(messageIds);
+  try {
+    const db = await openOfflineDB();
+    const tx = db.transaction([PENDING_OUTBOX_STORE, SYNCED_BACKGROUND_STORE], 'readwrite');
+    const outboxStore = tx.objectStore(PENDING_OUTBOX_STORE);
+    const bgStore = tx.objectStore(SYNCED_BACKGROUND_STORE);
+
+    const outboxReq = outboxStore.getAll();
+    outboxReq.onsuccess = () => {
+      const items: PendingQueueItem[] = outboxReq.result || [];
+      for (const item of items) {
+        if (item.chatId === chatId && idSet.has(item.id)) {
+          outboxStore.delete(item.id);
+        }
+      }
+    };
+
+    const bgReq = bgStore.getAll();
+    bgReq.onsuccess = () => {
+      const items: BackgroundExchangeItem[] = bgReq.result || [];
+      for (const item of items) {
+        if (item.chatId !== chatId) continue;
+        const matchesUser = Boolean(item.userMessage?.id && idSet.has(item.userMessage.id));
+        const matchesReply = Boolean(item.personaReplies?.some(reply => idSet.has(reply.id)));
+        if (idSet.has(item.id) || matchesUser || matchesReply) {
+          bgStore.delete(item.id);
+        }
+      }
+    };
+
+    await new Promise<void>((resolve, reject) => {
+      tx.oncomplete = () => { db.close(); resolve(); };
+      tx.onerror = tx.onabort = () => { db.close(); reject(tx.error); };
+    });
+  } catch (err) {
+    console.warn('Failed to remove offline messages:', chatId, err);
   }
 };
 
@@ -309,9 +377,9 @@ export const clearOfflineDataForChat = async (chatId: string): Promise<void> => 
       }
     };
 
-    await new Promise((resolve) => {
-      tx.oncomplete = resolve;
-      tx.onerror = resolve;
+    await new Promise<void>((resolve) => {
+      tx.oncomplete = () => { db.close(); resolve(); };
+      tx.onerror = tx.onabort = () => { db.close(); resolve(); };
     });
   } catch (err) {
     console.warn('Failed to clear offline data for chat:', chatId, err);

@@ -1,12 +1,14 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { resolveWallpaperUrl } from '../utils/wallpaper';
-import { Moon, Sun, ShieldCheck, ShieldAlert, X, Key, Eye, EyeOff, Clock, CalendarDays, Sparkles, Globe, Bell, ALargeSmall, Cloud, Check, AlertCircle, Image as ImageIcon, Upload, RotateCcw, Lock, Unlock, HelpCircle, Smartphone, RotateCw, Camera, Mic, Zap, Film, Download } from 'lucide-react';
-import { AppSettings, AiProvider } from '../types';
+import { Moon, Sun, ShieldCheck, ShieldAlert, X, Key, Eye, EyeOff, Clock, CalendarDays, Sparkles, Globe, Bell, ALargeSmall, Cloud, Check, AlertCircle, Image as ImageIcon, Upload, RotateCcw, Lock, Unlock, HelpCircle, Smartphone, RotateCw, Camera, Mic, Zap, Film, Download, Volume2, Brain } from 'lucide-react';
+import { AppSettings, AiProvider, Chat, SessionMemoryState } from '../types';
 import { AVAILABLE_MODELS, AVAILABLE_IMAGE_MODELS, AVAILABLE_VOICE_MODELS, AVAILABLE_LIVE_MODELS, DEFAULT_LIVE_MODEL, GCP_CONFIG, DEFAULT_MODEL, DEFAULT_IMAGE_MODEL, DEFAULT_VOICE_MODEL, WALLPAPER_PRESETS, VERTEX_PASSCODE_HINT } from '../constants';
 import { compressWallpaperImage } from '../utils/imageCompressor';
 import { checkVertexConnectionStatus } from '../services/geminiService';
 import { parsePersonaBackup } from '../utils/personaBackup';
 import { getLocalDateKey } from '../utils/dates';
+import { listAudioInputDevices, supportsSystemAudioCapture } from '../utils/audio';
+import { SessionMemoryEditor } from './SessionMemoryEditor';
 
 interface SettingsPopoverProps {
   settings: AppSettings;
@@ -14,9 +16,23 @@ interface SettingsPopoverProps {
   onClose: () => void;
   onTestNotification?: () => void;
   onImportPersona?: (personaData: any) => void;
+  chats?: Chat[];
+  todayDate?: string;
+  onUpdateChatSessionMemory?: (chatId: string, memory: SessionMemoryState) => void;
+  onResetChatSessionMemory?: (chatId: string) => void;
 }
 
-export const SettingsPopover: React.FC<SettingsPopoverProps> = ({ settings, onUpdate, onClose, onTestNotification, onImportPersona }) => {
+export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
+  settings,
+  onUpdate,
+  onClose,
+  onTestNotification,
+  onImportPersona,
+  chats = [],
+  todayDate,
+  onUpdateChatSessionMemory,
+  onResetChatSessionMemory,
+}) => {
   const [showKey, setShowKey] = useState(false);
   const [showGiphyKey, setShowGiphyKey] = useState(false);
   const [passcodeDraft, setPasscodeDraft] = useState('');
@@ -35,7 +51,15 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({ settings, onUp
   });
   const [testingVertex, setTestingVertex] = useState(false);
   const [vertexTestResult, setVertexTestResult] = useState<{ ok: boolean; message: string } | null>(null);
+  const [micDevices, setMicDevices] = useState<MediaDeviceInfo[]>([]);
+  const [selectedMemoryChatId, setSelectedMemoryChatId] = useState<string>(() => chats[0]?.id || '');
   const [, setTicker] = useState(0);
+  const systemAudioSupported = supportsSystemAudioCapture();
+  const selectedMemoryChat = chats.find(c => c.id === selectedMemoryChatId) || chats[0];
+
+  useEffect(() => {
+    void listAudioInputDevices().then(setMicDevices);
+  }, []);
 
   useEffect(() => {
     const timer = setInterval(() => setTicker(t => t + 1), 1000);
@@ -1042,7 +1066,7 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({ settings, onUp
                 <div>
                   <p className="text-[length:var(--msg-font-size)] font-medium">Dynamic Online & Fast Chat</p>
                   <p className="text-[calc(var(--msg-font-size)-2.5px)] text-secondary">
-                    Stay online for {Math.round((draftSettings.textStackingDelay || 10) * 0.75)}s (3/4 of delay) & chat without delay when online
+                    Stay online for {Math.round((draftSettings.textStackingDelay || 10) * 0.75)}s (3/4 of delay) instead of 35s; online replies stay instant in both modes
                   </p>
                 </div>
               </div>
@@ -1113,6 +1137,138 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({ settings, onUp
               Send Test Notification
             </button>
           )}
+        </div>
+
+        <div className="h-[1px] bg-gray-200 dark:bg-gray-800" />
+
+        {/* Session Working Memory (2-Day Tracker) */}
+        <div className="flex flex-col gap-3">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-3">
+              <Brain size={20} className={draftSettings.sessionMemoryEnabled !== false ? "text-[#00a884]" : "text-gray-400"} />
+              <div>
+                <p className="text-[length:var(--msg-font-size)] font-medium">Session Working Memory (2-Day)</p>
+                <p className="text-[calc(var(--msg-font-size)-2.5px)] text-secondary">Tracks location, company &amp; daily events per persona across Today &amp; Yesterday</p>
+              </div>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-label="Session Working Memory"
+              aria-checked={draftSettings.sessionMemoryEnabled !== false}
+              onClick={() => setDraftSettings({ ...draftSettings, sessionMemoryEnabled: draftSettings.sessionMemoryEnabled === false ? true : false })}
+              className={`settings-switch w-10 h-5 rounded-full relative cursor-pointer transition-colors ${draftSettings.sessionMemoryEnabled !== false ? 'bg-[#00a884]' : 'bg-gray-400'}`}
+            >
+              <div className={`absolute top-[2px] w-4 h-4 bg-white rounded-full shadow-sm transition-all ${draftSettings.sessionMemoryEnabled !== false ? 'left-[22px]' : 'left-[2px]'}`} />
+            </button>
+          </div>
+
+          {draftSettings.sessionMemoryEnabled !== false && (
+            <div className="ml-[32px] space-y-3">
+              <div>
+                <label className="text-[calc(var(--msg-font-size)-3px)] font-semibold uppercase tracking-wider text-secondary block mb-1">
+                  Tracking Cost Mode
+                </label>
+                <select
+                  aria-label="Session Memory Mode"
+                  value={draftSettings.sessionMemoryMode || 'auto'}
+                  onChange={(e) => setDraftSettings({ ...draftSettings, sessionMemoryMode: e.target.value as 'auto' | 'local' })}
+                  className="w-full text-[calc(var(--msg-font-size)-1.5px)] bg-[#f0f2f5] dark:bg-[#202c33] border app-border rounded-lg px-2.5 py-2 text-primary outline-none focus:border-[#00a884]"
+                >
+                  <option value="auto">Smart Auto (Tiny Flash delta only on scene changes — minimal cost)</option>
+                  <option value="local">In-House Local Only (Zero AI cost — rule &amp; event based)</option>
+                </select>
+              </div>
+
+              {chats.length > 0 && onUpdateChatSessionMemory && onResetChatSessionMemory && selectedMemoryChat && (
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-[calc(var(--msg-font-size)-3px)] font-semibold uppercase tracking-wider text-secondary">
+                      Inspect / Edit Persona Memory
+                    </label>
+                    <select
+                      aria-label="Select persona session memory"
+                      value={selectedMemoryChat.id}
+                      onChange={(e) => setSelectedMemoryChatId(e.target.value)}
+                      className="text-[calc(var(--msg-font-size)-2px)] bg-[#f0f2f5] dark:bg-[#202c33] border app-border rounded-md px-2 py-1 text-primary outline-none focus:border-[#00a884] max-w-[170px]"
+                    >
+                      {chats.map(c => (
+                        <option key={c.id} value={c.id}>{c.name}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <SessionMemoryEditor
+                    chat={selectedMemoryChat}
+                    todayDate={todayDate || inputDateVal}
+                    onSaveSessionMemory={onUpdateChatSessionMemory}
+                    onResetSessionMemory={onResetChatSessionMemory}
+                  />
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        <div className="h-[1px] bg-gray-200 dark:bg-gray-800" />
+
+        {/* Voice Note Recording Settings */}
+        <div className="flex flex-col gap-3">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-3">
+              <Mic size={20} className="text-[#00a884]" />
+              <div>
+                <p className="text-[length:var(--msg-font-size)] font-medium">Voice Note Microphone</p>
+                <p className="text-[calc(var(--msg-font-size)-2.5px)] text-secondary">Pick a built-in mic to prevent Bluetooth headset call-mode drop</p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => void listAudioInputDevices().then(setMicDevices)}
+              className="text-[calc(var(--msg-font-size)-3px)] text-[#00a884] hover:underline shrink-0"
+            >
+              Refresh
+            </button>
+          </div>
+          <div className="ml-[32px]">
+            <select
+              aria-label="Voice Note Microphone"
+              value={draftSettings.voiceNoteMicDeviceId || 'default'}
+              onChange={(e) => setDraftSettings({ ...draftSettings, voiceNoteMicDeviceId: e.target.value === 'default' ? undefined : e.target.value })}
+              className="w-full text-[calc(var(--msg-font-size)-1.5px)] bg-[#f0f2f5] dark:bg-[#202c33] border app-border rounded-lg px-2.5 py-2 text-primary outline-none focus:border-[#00a884]"
+            >
+              <option value="default">System Default Microphone</option>
+              {micDevices.filter(d => d.deviceId && d.deviceId !== 'default').map((device, idx) => (
+                <option key={device.deviceId} value={device.deviceId}>
+                  {device.label || `Microphone ${idx + 1}`}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="flex items-center justify-between pt-1">
+            <div className="flex items-center gap-3">
+              <Volume2 size={20} className={draftSettings.includeSystemAudioInVoiceNotes && systemAudioSupported ? "text-[#00a884]" : "text-gray-400"} />
+              <div>
+                <p className="text-[length:var(--msg-font-size)] font-medium">Capture System Sound in Voice Notes</p>
+                <p className="text-[calc(var(--msg-font-size)-2.5px)] text-secondary">
+                  {systemAudioSupported
+                    ? 'Mix tab or system audio with your mic when recording voice notes'
+                    : 'Not supported on this mobile browser (desktop browsers only)'}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              disabled={!systemAudioSupported}
+              aria-label="Capture System Sound in Voice Notes"
+              aria-checked={Boolean(draftSettings.includeSystemAudioInVoiceNotes && systemAudioSupported)}
+              onClick={() => setDraftSettings({ ...draftSettings, includeSystemAudioInVoiceNotes: !draftSettings.includeSystemAudioInVoiceNotes })}
+              className={`settings-switch w-10 h-5 rounded-full relative cursor-pointer transition-colors disabled:opacity-45 ${draftSettings.includeSystemAudioInVoiceNotes && systemAudioSupported ? 'bg-[#00a884]' : 'bg-gray-400'}`}
+            >
+              <div className={`absolute top-[2px] w-4 h-4 bg-white rounded-full shadow-sm transition-all ${draftSettings.includeSystemAudioInVoiceNotes && systemAudioSupported ? 'left-[22px]' : 'left-[2px]'}`} />
+            </button>
+          </div>
         </div>
 
         <div className="h-[1px] bg-gray-200 dark:bg-gray-800" />

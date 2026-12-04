@@ -1,5 +1,12 @@
 # Wassap System Architecture (`architecture.md`)
 
+## Release 1.9.9.9 (4 December 2026)
+
+Package/lockfile, document/PWA titles, manifest, metadata and the newest Updates entry identify `1.9.9.9`. Shell cache `wassap-shell-v28` installs refreshed assets while keeping app identity, storage, 12-function Vercel Hobby compliance, and member access intact:
+- **Rolling 2-Day Session Memory**: `utils/sessionMemory.ts` maintains per-chat `SessionMemoryState` (`todayDate`, `todayTimeline`, `currentLocation`, `currentCompany`, `yesterdayDate`, `yesterdaySummary`) strictly bounded to 2 days, resetting on Clear Chat. Background extraction piggybacks on `/api/gemini/diary` (`kind: 'session-memory'`) and Studio `gemini-3.8-flash` (`thinkingLevel: 'minimal'`, `maxOutputTokens: 240`) only on scene cues, 8-message deltas, or day rollover, with an optional Local-Only zero-AI mode. `components/SessionMemoryEditor.tsx` exposes live viewing/editing in `SettingsPopover.tsx` and `ProfilePanel.tsx` with `userEditedAt`/`userEditedAfterMessageId` authoritative guardrails.
+- **Recent Turn Retry & Permanent Failure Deletion**: `utils/retryTurn.ts` + `utils/offlineQueue.ts:requeueTurnForRetry` enable regenerating trailing AI turns or editing+retrying recent/failed user turns with optional hints from the selection bar. `removeOfflineMessages` atomically clears `pending_outbox` and `synced_background` so deleted failed messages are not resurrected by `flushOfflineQueue`.
+- **Presence & Audio**: `isPersonaPresent` treats `'online'`, `'typing...'`, and `'recording audio...'` as active presence for instant read and zero-delay dispatch across both presence modes; startup clears persisted busy/online statuses; `setChatStatus` updates `chatsRef.current` synchronously. `utils/audio.ts:createVoiceNoteRecorder` isolates voice notes from call audio sessions, supports mic `deviceId` selection, and mixes `getDisplayMedia` system/tab audio on supported desktop browsers.
+
 ## Release 1.9.9.5 (22 October 2026)
 
 Package/lockfile, document/PWA titles, manifest, metadata and the newest Updates entry identify 1.9.9.5. Shell cache v27 installs its assets while retaining the previous shell for existing tabs; app identity, browser storage, queued data and member access remain compatible. See release-1.9.9.5.md for verification and the remaining build-tool advisory. Historical version/cache numbers below describe their original changes.
@@ -106,7 +113,7 @@ The mobile inbox heading invokes a normal location reload. Existing service-work
 
 The composer textarea suppresses its clipped outline; keyboard focus indicators remain on buttons and other inputs. Dedicated low-alpha divider tokens soften decorative chat-list/navigation lines without weakening form borders. Shell cache v18 refreshes release assets; existing localStorage/IndexedDB keys and PWA identity are unchanged.
 
-This document provides a comprehensive technical overview of the architecture, data flow, tech stack, and directory structure of the **Wassap Persona Simulation** platform (v1.9.9.5).
+This document provides a comprehensive technical overview of the architecture, data flow, tech stack, and directory structure of the **Wassap Persona Simulation** platform (v1.9.9.9).
 
 ## Android mobile polish (18 October 2026)
 

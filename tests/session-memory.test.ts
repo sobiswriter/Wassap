@@ -1,0 +1,221 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { test, mock } from 'node:test';
+import { Models } from '@google/genai';
+import type { Message, SessionMemoryState } from '../types';
+import {
+  applyLocalSessionUpdate,
+  buildSessionMemoryContextBlock,
+  buildSessionMemoryExtractorPrompt,
+  mergeAiSessionMemoryResult,
+  rolloverSessionMemory,
+} from '../utils/sessionMemory';
+import { parsePersonaBackup } from '../utils/personaBackup';
+import { handleVertexDiary } from '../server/vertexHandler';
+import { syncSessionMemoryWithAI } from '../services/geminiService';
+
+const makeMsg = (id: string, sender: 'me' | 'other', text: string, extra: Partial<Message> = {}): Message => ({
+  id,
+  sender,
+  text,
+  timestamp: '09:15',
+  date: '2026-12-03',
+  ...extra,
+});
+
+test('rolloverSessionMemory enforces a strict 2-day Today + Yesterday window', () => {
+  const day1: SessionMemoryState = {
+    todayDate: '2026-12-02',
+    currentLocation: 'Cafe near college',
+    currentCompany: 'With Alex',
+    todayTimeline: ['Texted about breakfast', 'Went to college', 'At cafe sitting together'],
+    yesterdayDate: '2026-12-01',
+    yesterdaySummary: 'Old summary from 2 days ago that should roll off',
+  };
+
+  // Next day (diff = 1): day1 becomes yesterdaySummary, old day0 is dropped, todayTimeline resets
+  const nextDay = rolloverSessionMemory(day1, '2026-12-03');
+  assert.equal(nextDay.rolledOver, true);
+  assert.equal(nextDay.memory.todayDate, '2026-12-03');
+  assert.deepEqual(nextDay.memory.todayTimeline, []);
+  assert.equal(nextDay.memory.yesterdayDate, '2026-12-02');
+  assert.match(nextDay.memory.yesterdaySummary || '', /Went to college/);
+  assert.match(nextDay.memory.yesterdaySummary || '', /Cafe near college/);
+  assert.equal(nextDay.memory.currentLocation, 'Cafe near college');
+
+  // Skip 2+ days: yesterday older than 1 day is pruned automatically
+  const skipped = rolloverSessionMemory(nextDay.memory, '2026-12-06');
+  assert.equal(skipped.rolledOver, true);
+  assert.equal(skipped.memory.yesterdayDate, undefined);
+  assert.equal(skipped.memory.yesterdaySummary, undefined);
+  assert.equal(skipped.memory.currentLocation, '');
+});
+
+test('applyLocalSessionUpdate avoids AI calls for trivial small talk and handles local-only mode at zero cost', () => {
+  const smallTalk = [
+    makeMsg('m1', 'me', 'hey'),
+    makeMsg('m2', 'other', 'heyy'),
+  ];
+  const autoSmallTalk = applyLocalSessionUpdate(undefined, smallTalk, '2026-12-04', { mode: 'auto', companionName: 'Alex' });
+  assert.equal(autoSmallTalk.shouldAiSync, false, 'Casual 2-message greeting should not spend an AI call');
+
+  const sceneShift = [
+    makeMsg('m1', 'me', 'hey'),
+    makeMsg('m2', 'other', 'heyy'),
+    makeMsg('m3', 'me', 'heading to the cafe now, meet me there?'),
+    makeMsg('m4', 'other', 'on my way, sitting next to the window!'),
+  ];
+  const autoCue = applyLocalSessionUpdate(undefined, sceneShift, '2026-12-04', { mode: 'auto', companionName: 'Alex' });
+  assert.equal(autoCue.shouldAiSync, true, 'Scene/location shift cue triggers lightweight background sync');
+
+  const localOnly = applyLocalSessionUpdate(undefined, sceneShift, '2026-12-04', { mode: 'local', companionName: 'Alex' });
+  assert.equal(localOnly.shouldAiSync, false, 'Local-only mode must never invoke AI');
+  assert.ok(localOnly.memory.todayTimeline.length > 0);
+  assert.match(localOnly.memory.currentCompany, /Alex/);
+});
+
+test('user manual corrections act as authoritative guardrail and are never clobbered by in-flight AI sync', () => {
+  const editedState: SessionMemoryState = {
+    todayDate: '2026-12-04',
+    currentLocation: 'Library study room',
+    currentCompany: 'With Alex (in person)',
+    todayTimeline: ['Met at college', 'Studying together in library'],
+    lastProcessedMessageId: 'm4',
+    userEditedAt: '2026-12-04T10:00:00.000Z',
+    userEditedAfterMessageId: 'm4',
+    userCorrectionNote: 'User corrected wrong cafe guess',
+  };
+
+  const history = [
+    makeMsg('m1', 'me', 'we were at the cafe earlier'),
+    makeMsg('m4', 'other', 'yeah earlier'),
+    makeMsg('m5', 'me', 'quiet here in the library'),
+  ];
+
+  // Unprocessed delta starts strictly AFTER m4
+  const local = applyLocalSessionUpdate(editedState, history, '2026-12-04', { mode: 'auto', companionName: 'Alex' });
+  assert.deepEqual(local.unprocessedMessages.map(m => m.id), ['m5']);
+
+  // Extractor prompt explicitly instructs AI to respect the user's manual correction
+  const prompt = buildSessionMemoryExtractorPrompt({
+    personaName: 'Maya',
+    companionName: 'Alex',
+    memory: editedState,
+    deltaMessages: local.unprocessedMessages,
+  });
+  assert.match(prompt, /USER AUTHORITATIVE CORRECTION/);
+  assert.match(prompt, /Library study room/);
+
+  // In-flight AI sync started before user edit must NOT overwrite the user's newer edit
+  const staleAiMerge = mergeAiSessionMemoryResult(
+    editedState,
+    JSON.stringify({ currentLocation: 'Cafe', currentCompany: 'Alone', todayTimeline: ['Old cafe'] }),
+    'm4',
+    '2026-12-04T09:50:00.000Z'
+  );
+  assert.equal(staleAiMerge.currentLocation, 'Library study room');
+  assert.equal(staleAiMerge.currentCompany, 'With Alex (in person)');
+});
+
+test('buildSessionMemoryContextBlock omits empty state and formats compact grounded prompt when populated', () => {
+  assert.equal(buildSessionMemoryContextBlock(undefined, '2026-12-04', true), undefined);
+  assert.equal(buildSessionMemoryContextBlock({
+    todayDate: '2026-12-04',
+    currentLocation: '',
+    currentCompany: '',
+    todayTimeline: [],
+  }, '2026-12-04', true), undefined);
+
+  const block = buildSessionMemoryContextBlock({
+    todayDate: '2026-12-04',
+    currentLocation: 'Cafe',
+    currentCompany: 'With Alex',
+    todayTimeline: ['Texted about breakfast', 'Went to college', 'At cafe'],
+    yesterdayDate: '2026-12-03',
+    yesterdaySummary: 'Stayed up late talking about exams.',
+  }, '2026-12-04', true);
+  assert.ok(block);
+  assert.match(block!, /Cafe/);
+  assert.match(block!, /With Alex/);
+  assert.match(block!, /Texted about breakfast -> Went to college -> At cafe/);
+  assert.match(block!, /Stayed up late talking about exams/);
+  assert.equal(buildSessionMemoryContextBlock({
+    todayDate: '2026-12-04',
+    currentLocation: 'Cafe',
+    currentCompany: 'With Alex',
+    todayTimeline: ['At cafe'],
+  }, '2026-12-04', false), undefined);
+});
+
+test('Studio and local Vertex session-memory endpoints use gemini-3.8-flash with minimal thinking and match diary parity', async () => {
+  const captured: any[] = [];
+  const transport = mock.method(Models.prototype as any, 'generateContentInternal', async (args: any) => {
+    captured.push(args);
+    return {
+      text: JSON.stringify({
+        currentLocation: 'Cafe',
+        currentCompany: 'With Alex',
+        todayTimeline: ['Went to college', 'At cafe'],
+      }),
+    };
+  });
+
+  try {
+    const studioText = await syncSessionMemoryWithAI({
+      persona: { name: 'Maya' },
+      memory: { todayDate: '2026-12-04', currentLocation: '', currentCompany: '', todayTimeline: [] },
+      deltaMessages: [{ sender: 'me', text: 'sitting at the cafe with you' }],
+      userProfile: { name: 'Alex', about: '', status: '', avatar: '' },
+      settings: { aiProvider: 'studio', apiKey: 'synthetic-key', theme: 'light', shareUserInfo: true },
+    });
+    assert.ok(studioText);
+    assert.equal(captured[0].model, 'gemini-3.8-flash');
+    assert.equal(captured[0].config.maxOutputTokens, 240);
+    assert.equal(captured[0].config.thinkingConfig.thinkingLevel, 'minimal');
+
+    const prevCred = process.env.GCP_CLIENT_EMAIL;
+    const prevKey = process.env.GCP_PRIVATE_KEY;
+    process.env.GCP_CLIENT_EMAIL = 'test@example.iam.gserviceaccount.com';
+    process.env.GCP_PRIVATE_KEY = 'synthetic-key';
+    try {
+      const vertexRes = await handleVertexDiary({
+        kind: 'session-memory',
+        persona: { name: 'Maya' },
+        messageHistory: [{ sender: 'me', text: 'sitting at the cafe with you' }],
+        startDate: '2026-12-04',
+        endDate: '2026-12-04',
+        sessionMemory: { todayDate: '2026-12-04', currentLocation: '', currentCompany: '', todayTimeline: [] },
+        userProfile: { name: 'Alex', about: '', status: '', avatar: '' },
+      });
+      assert.equal(vertexRes.ok, true);
+      assert.equal(captured[1].model, 'gemini-3.8-flash');
+      assert.equal(captured[1].config.maxOutputTokens, 240);
+      assert.equal(captured[1].config.thinkingConfig.thinkingLevel, 'minimal');
+    } finally {
+      if (prevCred === undefined) delete process.env.GCP_CLIENT_EMAIL;
+      else process.env.GCP_CLIENT_EMAIL = prevCred;
+      if (prevKey === undefined) delete process.env.GCP_PRIVATE_KEY;
+      else process.env.GCP_PRIVATE_KEY = prevKey;
+    }
+  } finally {
+    transport.mock.restore();
+  }
+
+  // Ensure standalone api/gemini/diary.ts mirrors the session-memory guardrail prompt
+  const standaloneDiary = readFileSync('api/gemini/diary.ts', 'utf8');
+  assert.match(standaloneDiary, /kind === 'session-memory'/);
+  assert.match(standaloneDiary, /USER AUTHORITATIVE CORRECTION/);
+
+  // Persona backup preserves valid sessionMemory and rejects invalid shapes
+  const validBackup = parsePersonaBackup({
+    name: 'Maya',
+    sessionMemory: {
+      todayDate: '2026-12-04',
+      currentLocation: 'Cafe',
+      currentCompany: 'With Alex',
+      todayTimeline: ['Went to college'],
+    },
+  });
+  assert.equal(validBackup.sessionMemory?.currentLocation, 'Cafe');
+  assert.throws(() => parsePersonaBackup({ name: 'Maya', sessionMemory: { todayDate: 123 } }), /Invalid persona backup/);
+});

@@ -1,7 +1,8 @@
 import { personaLanguageInstruction } from '../utils/personaLanguage';
 import { buildPersonaPhotoPrompt } from '../utils/photoPrompt';
 import { GoogleGenAI } from "@google/genai";
-import { UserProfile, AppSettings, HumaneSettings, MemoryBubble, PersonaVoiceSettings } from "../types";
+import { UserProfile, AppSettings, HumaneSettings, MemoryBubble, PersonaVoiceSettings, SessionMemoryState } from "../types";
+import { buildSessionMemoryExtractorPrompt, type RolloverResult } from '../utils/sessionMemory';
 import { normalizeTextModel, DEFAULT_IMAGE_MODEL, DEFAULT_VOICE_MODEL, getVoiceDescriptor, DEFAULT_VARY_MESSAGE_LENGTH_PROMPT } from "../constants";
 import { getAppTimeContext } from "../utils/dates";
 import { pcmBase64ToWavDataUrl, convertToGeminiVocalTags } from "../utils/audio";
@@ -1243,6 +1244,75 @@ export const getGeminiDiaryEntry = async (
   }
 
   return "I couldn't find the words for this journal reflection right now...";
+};
+
+export const syncSessionMemoryWithAI = async (params: {
+  persona: { name: string; role?: string; language?: string; speechStyle?: string; about?: string };
+  memory: SessionMemoryState;
+  deltaMessages: Array<{ sender: string; senderName?: string; text: string; timestamp?: string; isEvent?: boolean; eventTitle?: string }>;
+  rolledOverFrom?: RolloverResult['rolledOverFrom'];
+  userProfile?: UserProfile;
+  settings?: AppSettings;
+}): Promise<string | null> => {
+  const { persona, memory, deltaMessages, rolledOverFrom, userProfile, settings } = params;
+  const provider = settings?.aiProvider || 'vertex';
+
+  if (provider === 'vertex') {
+    if (!settings?.isVertexUnlocked) return null;
+    try {
+      const res = await fetchWithTimeout('/api/gemini/diary', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          kind: 'session-memory',
+          persona,
+          messageHistory: deltaMessages.slice(-10),
+          startDate: memory.todayDate,
+          endDate: memory.todayDate,
+          sessionMemory: memory,
+          rolledOverFrom,
+          userProfile,
+          settings: { selectedModel: 'gemini-3.8-flash' },
+        }),
+        timeoutMs: 15000,
+      });
+      if (!res.ok) return null;
+      const data = await res.json();
+      return typeof data?.text === 'string' && data.text.trim() ? data.text.trim() : null;
+    } catch {
+      return null;
+    }
+  }
+
+  const finalKey = settings?.apiKey || (import.meta as any).env?.VITE_GEMINI_API_KEY;
+  if (!finalKey) return null;
+
+  try {
+    const ai = new GoogleGenAI({ apiKey: finalKey });
+    const companionName = userProfile?.name && userProfile.name !== 'You' ? userProfile.name : 'the user';
+    const prompt = buildSessionMemoryExtractorPrompt({
+      personaName: persona.name,
+      companionName,
+      memory,
+      deltaMessages,
+      rolledOverFrom,
+    });
+    const response = await ai.models.generateContent({
+      model: 'gemini-3.8-flash',
+      contents: [{ role: 'user', parts: [{ text: prompt }] }],
+      config: {
+        maxOutputTokens: 240,
+        temperature: 0.2,
+        thinkingConfig: { thinkingLevel: 'minimal' as any },
+        responseMimeType: 'application/json',
+        httpOptions: { timeout: 15000 },
+      },
+    });
+    return response?.text?.trim() || null;
+  } catch {
+    return null;
+  }
 };
 
 export const generateGeminiVoiceNote = async (

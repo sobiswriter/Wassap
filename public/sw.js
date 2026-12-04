@@ -6,7 +6,7 @@ function personaLanguageInstruction(language) {
 }
 
 // Wassap Service Worker: cookie-authenticated replies and persona call controls.
-const CACHE_NAME = 'wassap-shell-v27';
+const CACHE_NAME = 'wassap-shell-v28';
 const BUILD_ASSETS = /* BUILD_ASSETS */ [];
 const PRECACHE_ASSETS = [
   '/',

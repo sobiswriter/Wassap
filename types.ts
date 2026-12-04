@@ -53,6 +53,21 @@ export interface MemoryBubble {
   updatedAt?: string;
 }
 
+export interface SessionMemoryState {
+  todayDate: string;
+  currentLocation: string;
+  currentCompany: string;
+  todayTimeline: string[];
+  yesterdayDate?: string;
+  yesterdaySummary?: string;
+  lastProcessedMessageId?: string;
+  messagesSinceAiSync?: number;
+  userEditedAt?: string;
+  userEditedAfterMessageId?: string;
+  userCorrectionNote?: string;
+  updatedAt?: string;
+}
+
 export interface TimeTrigger {
   id: string;
   context: string; // e.g. "Morning greeting"
@@ -164,6 +179,7 @@ export interface Chat {
   memoryEnabled?: boolean;
   timeAwarenessEnabled?: boolean;
   memoryBubbles?: MemoryBubble[];
+  sessionMemory?: SessionMemoryState;
   schedule?: PersonaSchedule;
   automation?: PersonaAutomation;
   humaneSettings?: HumaneSettings;
@@ -214,6 +230,10 @@ export interface AppSettings {
   customTimeOffsetMs?: number;
   clientTimeContext?: string;
   giphyApiKey?: string;
+  voiceNoteMicDeviceId?: string;
+  includeSystemAudioInVoiceNotes?: boolean;
+  sessionMemoryEnabled?: boolean;
+  sessionMemoryMode?: 'auto' | 'local';
 }
 
 export type FilterType = 'All' | 'Unread' | 'Favourites' | 'Groups';
@@ -237,6 +257,7 @@ export interface PersonaBackupData {
     memoryEnabled?: boolean;
     timeAwarenessEnabled?: boolean;
     memoryBubbles?: MemoryBubble[];
+    sessionMemory?: SessionMemoryState;
     imageModel?: string;
     voiceModel?: string;
   };

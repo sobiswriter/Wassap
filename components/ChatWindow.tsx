@@ -1,11 +1,12 @@
 import React, { useRef, useEffect, useState, useMemo } from 'react';
-import { Search, MoreVertical, CheckCheck, Check, Clock, CircleAlert, Upload, Lock, X, Trash2, Info, Eraser, FileText, UserPlus, File, Download, ArrowLeft, User, CornerDownLeft, Copy, Save, Camera, Mic, ChevronDown, ChevronUp, Calendar, Star, Share2, Phone, Archive, ArchiveRestore, Maximize2 } from 'lucide-react';
+import { Search, MoreVertical, CheckCheck, Check, Clock, CircleAlert, Upload, Lock, X, Trash2, Info, Eraser, FileText, UserPlus, File, Download, ArrowLeft, User, CornerDownLeft, Copy, Save, Camera, Mic, ChevronDown, ChevronUp, Calendar, Star, Share2, Phone, Archive, ArchiveRestore, Maximize2, RotateCcw } from 'lucide-react';
 import { Chat, MemoryBubble, Message, AppSettings, UserProfile } from '../types';
 import { ConfirmationModal } from './ConfirmationModal';
 import { formatChatDividerLabel, formatDateRangeLabel, getDaysBetween, getMessageDateKey, getMessageTimestampEpoch, isDateInRange, normalizeDateKey, resolveChatMessagesDates, getAppDateKey } from '../utils/dates';
 import { getGeminiDiaryEntry } from '../services/geminiService';
 import { getMedia } from '../utils/storage';
 import { exportChatAsJson, exportChatAsZipBundle } from '../utils/exportChat';
+import { resolveRetrySelection, type RetrySelectionResult } from '../utils/retryTurn';
 import { Sparkles, Loader2 } from 'lucide-react';
 import { VoiceNotePlayer } from './VoiceNotePlayer';
 import { ImageLightboxModal } from './ImageLightboxModal';
@@ -29,6 +30,7 @@ interface ChatWindowProps {
   onAddContact?: () => void;
   onReply?: (message: Message) => void;
   onRetryMessage?: (chatId: string, messageId: string) => void;
+  onRetryRecentTurn?: (chatId: string, selectedMessageIds: string[], options?: { editedText?: string; hint?: string }) => Promise<{ ok: boolean; error?: string }>;
   retryDisabled?: boolean;
   onSaveMemory?: (chatId: string, memory: MemoryBubble) => void;
   onDeleteMessages?: (chatId: string, messageIds: string[]) => void;
@@ -1190,6 +1192,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
   onAddContact, 
   onReply, 
   onRetryMessage,
+  onRetryRecentTurn,
   retryDisabled,
   onSaveMemory, 
   onDeleteMessages, 
@@ -1231,7 +1234,20 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
   } | null>(null);
   const [showExportModal, setShowExportModal] = useState(false);
   const [exportProgress, setExportProgress] = useState<string | null>(null);
+  const [retryModalState, setRetryModalState] = useState<{
+    selectedIds: string[];
+    selection: RetrySelectionResult;
+    editedText: string;
+    hint: string;
+    error: string;
+    submitting: boolean;
+  } | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+
+  const retrySelection = useMemo(
+    () => (chat ? resolveRetrySelection(chat.messages, selectedMessageIds) : { eligible: false, targetUserMessages: [], aiMessageIdsToRemove: [] }),
+    [chat, selectedMessageIds]
+  );
 
   useEffect(() => {
     if (!showMenu && !showSearch && !selectedMessageIds.length && !lightboxImage) return;
@@ -1255,6 +1271,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
     setSelectedMessageIds([]);
     setMemoryCaptureDate(null);
     setMemoryFromSelectionMessages(null);
+    setRetryModalState(null);
     setRecentMessageIds(new Set());
     lastMessageCountRef.current = chat?.messages?.length || 0;
     setShowScrollBottom(false);
@@ -1544,7 +1561,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
             </button>
             <span className="text-[calc(var(--msg-font-size)+4.5px)] ml-2 sm:ml-4 text-primary font-medium">{selectedMessageIds.length}</span>
           </div>
-          <div className="flex items-center gap-1 sm:gap-2 text-secondary">
+          <div className="flex items-center gap-0.5 sm:gap-2 text-secondary overflow-x-auto no-scrollbar max-w-[calc(100vw-88px)]">
              {selectedMessageIds.length === 1 && onReply && (
                 <button 
                   onClick={() => {
@@ -1557,7 +1574,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
                      setSelectedMessageIds([]);
                   }} 
                   title="Reply"
-                  className="p-2 hover:bg-black/5 dark:hover:bg-white/5 rounded-full transition-colors scale-x-[-1] touch-btn"
+                  className="p-1.5 sm:p-2 hover:bg-black/5 dark:hover:bg-white/5 rounded-full transition-colors scale-x-[-1] touch-btn shrink-0"
                 >
                   <CornerDownLeft size={20} />
                 </button>
@@ -1570,7 +1587,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
                     setSelectedMessageIds([]);
                   }}
                   title="Star / Unstar"
-                  className="p-2 hover:bg-black/5 dark:hover:bg-white/5 rounded-full transition-colors hover:text-amber-500 touch-btn"
+                  className="p-1.5 sm:p-2 hover:bg-black/5 dark:hover:bg-white/5 rounded-full transition-colors hover:text-amber-500 touch-btn shrink-0"
                 >
                   <Star size={20} className={chat.messages.some(m => selectedMessageIds.includes(m.id) && m.isStarred) ? "text-amber-500 fill-amber-500" : ""} />
                 </button>
@@ -1585,9 +1602,31 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
                     }
                   }}
                   title="Save selected messages as memory"
-                  className="p-2 hover:bg-black/5 dark:hover:bg-white/5 rounded-full transition-colors hover:text-[#21c063] touch-btn"
+                  className="p-1.5 sm:p-2 hover:bg-black/5 dark:hover:bg-white/5 rounded-full transition-colors hover:text-[#21c063] touch-btn shrink-0"
                 >
                   <Sparkles size={20} />
+                </button>
+             )}
+             {onRetryRecentTurn && retrySelection.eligible && (
+                <button
+                  type="button"
+                  disabled={retryDisabled}
+                  onClick={() => {
+                    triggerHaptic('tap');
+                    setRetryModalState({
+                      selectedIds: [...selectedMessageIds],
+                      selection: retrySelection,
+                      editedText: retrySelection.editableMessage?.text || '',
+                      hint: '',
+                      error: '',
+                      submitting: false,
+                    });
+                  }}
+                  title={retrySelection.editableMessage ? 'Edit & Retry message' : 'Retry / Regenerate response'}
+                  aria-label={retrySelection.editableMessage ? 'Edit and retry message' : 'Retry response'}
+                  className="p-1.5 sm:p-2 hover:bg-black/5 dark:hover:bg-white/5 rounded-full transition-colors hover:text-[#21c063] disabled:opacity-40 touch-btn shrink-0"
+                >
+                  <RotateCcw size={20} />
                 </button>
              )}
              {onMarkAsRead && (
@@ -1598,7 +1637,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
                     setSelectedMessageIds([]);
                   }}
                   title="Mark as read"
-                  className="p-2 hover:bg-black/5 dark:hover:bg-white/5 rounded-full transition-colors hover:text-[#53bdeb] text-secondary flex items-center justify-center touch-btn"
+                  className="p-1.5 sm:p-2 hover:bg-black/5 dark:hover:bg-white/5 rounded-full transition-colors hover:text-[#53bdeb] text-secondary flex items-center justify-center touch-btn shrink-0"
                 >
                   <CheckCheck size={20} className="text-[#53bdeb]" />
                 </button>
@@ -1612,7 +1651,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
                   }
                }} 
                title="Copy message text"
-               className="p-2 hover:bg-black/5 dark:hover:bg-white/5 rounded-full transition-colors touch-btn"
+               className="p-1.5 sm:p-2 hover:bg-black/5 dark:hover:bg-white/5 rounded-full transition-colors touch-btn shrink-0"
              >
                <Copy size={20} />
              </button>
@@ -1627,7 +1666,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
                  }
                }}
                title="Forward message"
-               className="p-2 hover:bg-black/5 dark:hover:bg-white/5 rounded-full transition-colors touch-btn"
+               className="p-1.5 sm:p-2 hover:bg-black/5 dark:hover:bg-white/5 rounded-full transition-colors touch-btn shrink-0"
              >
                <Share2 size={20} />
              </button>
@@ -1638,7 +1677,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
                     setShowDeleteMessagesModal(true);
                   }}
                   title="Delete message"
-                  className="p-2 hover:bg-black/5 dark:hover:bg-white/5 rounded-full transition-colors hover:text-red-500 touch-btn"
+                  className="p-1.5 sm:p-2 hover:bg-black/5 dark:hover:bg-white/5 rounded-full transition-colors hover:text-red-500 touch-btn shrink-0"
                 >
                   <Trash2 size={20} />
                 </button>
@@ -1925,6 +1964,107 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
                 className="px-4 py-1.5 rounded-lg text-sm text-secondary hover:bg-black/5 dark:hover:bg-white/5 transition-colors"
               >
                 Cancel
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {retryModalState && onRetryRecentTurn && (
+        <div
+          className="fixed inset-0 z-[3600] bg-black/55 backdrop-blur-[2px] flex items-center justify-center p-4 animate-in fade-in duration-150"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !retryModalState.submitting) {
+              setRetryModalState(null);
+            }
+          }}
+        >
+          <div className="bg-white dark:bg-[#222e35] border app-border rounded-2xl shadow-2xl w-full max-w-md overflow-hidden animate-in zoom-in-95 duration-150">
+            <div className="app-header border-b app-border px-4 py-3 flex items-center justify-between">
+              <div className="flex items-center gap-2 text-primary font-semibold text-base">
+                <RotateCcw size={18} className="text-[#00a884]" />
+                <span>{retryModalState.selection.editableMessage ? 'Retry or Edit Message' : 'Regenerate Response'}</span>
+              </div>
+              <button
+                type="button"
+                disabled={retryModalState.submitting}
+                onClick={() => setRetryModalState(null)}
+                className="p-1.5 rounded-full hover:bg-black/5 dark:hover:bg-white/10 text-secondary"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="p-4 space-y-3.5 text-sm">
+              {retryModalState.selection.editableMessage && (
+                <div>
+                  <label className="text-xs font-semibold uppercase tracking-wider text-secondary block mb-1">
+                    Your Message (optional edit)
+                  </label>
+                  <textarea
+                    value={retryModalState.editedText}
+                    onChange={(e) => setRetryModalState(prev => prev ? { ...prev, editedText: e.target.value, error: '' } : null)}
+                    rows={3}
+                    placeholder="Edit your message before retrying..."
+                    className="w-full bg-[#f0f2f5] dark:bg-[#111b21] border app-border focus:border-[#00a884] rounded-lg p-2.5 text-sm text-primary outline-none resize-y"
+                  />
+                </div>
+              )}
+
+              <div>
+                <label className="text-xs font-semibold uppercase tracking-wider text-secondary block mb-1">
+                  Roleplay Hint / Direction (optional)
+                </label>
+                <textarea
+                  value={retryModalState.hint}
+                  onChange={(e) => setRetryModalState(prev => prev ? { ...prev, hint: e.target.value, error: '' } : null)}
+                  rows={2}
+                  maxLength={280}
+                  placeholder="Optional: e.g. tease more, keep it 1 short line, remember we're still at the cafe..."
+                  className="w-full bg-[#f0f2f5] dark:bg-[#111b21] border app-border focus:border-[#00a884] rounded-lg p-2.5 text-sm text-primary outline-none resize-none"
+                />
+              </div>
+
+              {retryModalState.error && (
+                <p role="alert" className="text-xs text-[#ea4f62] bg-[#ea4f62]/10 border border-[#ea4f62]/30 rounded-lg px-3 py-2">
+                  {retryModalState.error}
+                </p>
+              )}
+            </div>
+
+            <div className="app-header border-t app-border px-4 py-3 flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={retryModalState.submitting}
+                onClick={() => setRetryModalState(null)}
+                className="px-4 py-1.5 rounded-lg text-sm text-secondary hover:bg-black/5 dark:hover:bg-white/5 transition-colors"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={retryModalState.submitting || (Boolean(retryModalState.selection.editableMessage) && !retryModalState.editedText.trim() && !retryModalState.selection.editableMessage?.attachment && !retryModalState.selection.editableMessage?.mediaId && !retryModalState.selection.editableMessage?.voiceAttachment && !retryModalState.selection.editableMessage?.voiceMediaId)}
+                onClick={async () => {
+                  const target = retryModalState;
+                  setRetryModalState(prev => prev ? { ...prev, submitting: true, error: '' } : null);
+                  const hasEdit = Boolean(target.selection.editableMessage && target.editedText !== target.selection.editableMessage.text);
+                  const res = await onRetryRecentTurn(chat.id, target.selectedIds, {
+                    ...(hasEdit ? { editedText: target.editedText } : {}),
+                    ...(target.hint.trim() ? { hint: target.hint.trim() } : {}),
+                  });
+                  if (res.ok) {
+                    setRetryModalState(null);
+                    setSelectedMessageIds([]);
+                  } else {
+                    setRetryModalState(prev => prev ? { ...prev, submitting: false, error: res.error || 'Could not retry this turn.' } : null);
+                  }
+                }}
+                className="px-4 py-1.5 rounded-lg text-sm font-semibold bg-[#00a884] hover:bg-[#008f6f] text-white transition-colors flex items-center gap-1.5 disabled:opacity-50"
+              >
+                {retryModalState.submitting ? <Loader2 size={15} className="animate-spin" /> : <RotateCcw size={15} />}
+                {retryModalState.selection.editableMessage && retryModalState.editedText !== retryModalState.selection.editableMessage.text
+                  ? 'Save Edit & Retry'
+                  : 'Retry'}
               </button>
             </div>
           </div>

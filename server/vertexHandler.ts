@@ -1,5 +1,6 @@
 import { personaLanguageInstruction } from '../utils/personaLanguage';
 import { buildPersonaPhotoPrompt } from '../utils/photoPrompt';
+import { buildSessionMemoryExtractorPrompt } from '../utils/sessionMemory';
 import { fetchRemoteMedia } from './remoteMedia';
 import { GoogleGenAI } from '@google/genai';
 import { HumaneSettings, UserProfile, AppSettings, PersonaVoiceSettings } from '../types';
@@ -52,7 +53,7 @@ export interface ChatPayload {
 }
 
 export interface DiaryPayload {
-  kind?: 'call-summary';
+  kind?: 'call-summary' | 'session-memory';
   persona: {
     name: string;
     role?: string;
@@ -75,6 +76,22 @@ export interface DiaryPayload {
   endDate: string;
   settings?: AppSettings;
   userProfile?: UserProfile;
+  sessionMemory?: {
+    todayDate: string;
+    currentLocation: string;
+    currentCompany: string;
+    todayTimeline: string[];
+    yesterdayDate?: string;
+    yesterdaySummary?: string;
+    userEditedAt?: string;
+    userCorrectionNote?: string;
+  };
+  rolledOverFrom?: {
+    date: string;
+    timeline: string[];
+    location: string;
+    company: string;
+  };
 }
 
 export const getVertexClient = (targetLocation?: string) => {
@@ -708,8 +725,37 @@ ${JSON.stringify(messageHistory)}`;
 }
 
 export async function handleVertexDiary(payload: DiaryPayload): Promise<{ ok: boolean; text?: string; error?: string }> {
-  const { persona, messageHistory, startDate, endDate, settings, userProfile, kind } = payload;
+  const { persona, messageHistory, startDate, endDate, settings, userProfile, kind, sessionMemory, rolledOverFrom } = payload;
   const ai = getVertexClient();
+  const companionName = userProfile?.name && userProfile.name !== 'You' ? userProfile.name : 'the user';
+
+  if (kind === 'session-memory' && sessionMemory) {
+    const prompt = buildSessionMemoryExtractorPrompt({
+      personaName: persona.name,
+      companionName,
+      memory: sessionMemory,
+      deltaMessages: messageHistory || [],
+      rolledOverFrom,
+    });
+    try {
+      const response = await ai.models.generateContent({
+        model: 'gemini-3.8-flash',
+        contents: [{ role: 'user', parts: [{ text: prompt }] }],
+        config: {
+          maxOutputTokens: 240,
+          temperature: 0.2,
+          thinkingConfig: { thinkingLevel: 'minimal' as any },
+          responseMimeType: 'application/json',
+        },
+      });
+      if (response && response.text) {
+        return { ok: true, text: response.text.trim() };
+      }
+      return { ok: false, error: 'Empty session memory response.' };
+    } catch (err: any) {
+      return { ok: false, error: err?.message || 'Session memory update failed.' };
+    }
+  }
 
   const isSingleDay = startDate === endDate;
   const dateLabel = isSingleDay ? startDate : `${startDate} to ${endDate}`;
@@ -724,7 +770,7 @@ export async function handleVertexDiary(payload: DiaryPayload): Promise<{ ok: bo
     byDate.get(rawDate)!.push(m);
   }
 
-  const companionName = userProfile?.name && userProfile.name !== 'You' ? userProfile.name : 'the user';
+  // companionName resolved above for both session-memory and diary paths
 
   const formatMessageLine = (m: { text: string; sender: string; senderName?: string; timestamp?: string; isEvent?: boolean; eventTitle?: string }) => {
     const timeStr = m.timestamp ? ` [${m.timestamp}]` : '';

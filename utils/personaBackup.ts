@@ -57,5 +57,13 @@ export function parsePersonaBackup(raw: unknown): PersonaBackupData['persona'] {
       fields(memory, ['updatedAt'], 'string');
     }
   }
+  if (data.sessionMemory !== undefined) {
+    const sm = data.sessionMemory;
+    if (!object(sm) || typeof sm.todayDate !== 'string' || typeof sm.currentLocation !== 'string' || typeof sm.currentCompany !== 'string' || !Array.isArray(sm.todayTimeline) || sm.todayTimeline.some((s: unknown) => typeof s !== 'string')) {
+      return fail();
+    }
+    fields(sm, ['yesterdayDate', 'yesterdaySummary', 'lastProcessedMessageId', 'userEditedAt', 'userEditedAfterMessageId', 'userCorrectionNote', 'updatedAt'], 'string');
+    if (sm.messagesSinceAiSync !== undefined && !Number.isFinite(sm.messagesSinceAiSync)) return fail();
+  }
   return data as PersonaBackupData['persona'];
 }

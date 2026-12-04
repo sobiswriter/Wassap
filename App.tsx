@@ -27,7 +27,7 @@ const PanelLoadingFallback: React.FC = () => (
   </div>
 );
 import { INITIAL_CHATS, normalizeTextModel, normalizeLiveModel, DEFAULT_LIVE_MODEL, DEFAULT_IMAGE_MODEL, DEFAULT_VOICE_MODEL, GEMINI_TTS_VOICE_DETAILS } from './constants';
-import { Chat, Message, UserProfile, AppSettings, FileAttachment, MemoryBubble, MessageStatus, PersonaVoiceSettings } from './types';
+import { Chat, Message, UserProfile, AppSettings, FileAttachment, MemoryBubble, MessageStatus, PersonaVoiceSettings, SessionMemoryState } from './types';
 import { 
   getGeminiResponse, 
   generateGeminiVoiceNote, 
@@ -36,9 +36,11 @@ import {
   resolveAvatarBase64,
   buildFullPersonaSystemPrompt, buildPersonaPrompt,
   isRawErrorMessage,
-  getInCharacterNetworkGlitchExcuse
+  getInCharacterNetworkGlitchExcuse,
+  syncSessionMemoryWithAI
 } from './services/geminiService';
 import { formatDateRangeLabel, getLocalDateKey, getTimeGapAndFrequencyContext, getAppNow, getAppDateKey, getAppFormattedTime, getAppTimeContext, resolveChatMessagesDates } from './utils/dates';
+import { applyLocalSessionUpdate, buildSessionMemoryContextBlock, mergeAiSessionMemoryResult } from './utils/sessionMemory';
 import { cleanSpokenTranscript } from './utils/audio';
 import { 
   saveMedia, 
@@ -49,6 +51,8 @@ import {
   beginPendingAttempt, retryExpired, pendingDeliveryTurn, deliveryHistory, setPendingDeliveryStatus,
   getPendingMessages, 
   removePendingMessage, 
+  removeOfflineMessages,
+  requeueTurnForRetry,
   enqueuePendingMessage, 
   getBackgroundExchanges, 
   clearBackgroundExchanges,
@@ -56,6 +60,7 @@ import {
   recordBackgroundMarkAsRead,
   releasePendingDeliveryLease
 } from './utils/offlineQueue';
+import { resolveRetrySelection, buildRetryHintContext } from './utils/retryTurn';
 import { MobileActionFAB } from './components/MobileActionFAB';
 
 // Helper to determine if a persona should reply with a voice note
@@ -90,7 +95,9 @@ const buildNotificationPersonaData = (chat: Chat, overrideUser?: UserProfile, ov
   const currentUser = overrideUser || globalActiveUser;
   const currentChats = overrideChats || globalActiveChats;
   const clientTimeContext = getAppTimeContext(currentSettings);
-  const timeGapContext = getTimeGapAndFrequencyContext(chat.messages || [], false, currentSettings, chat.timeAwarenessEnabled !== false) || '';
+  const rawTimeGap = getTimeGapAndFrequencyContext(chat.messages || [], false, currentSettings, chat.timeAwarenessEnabled !== false) || '';
+  const sessionMemBlock = buildSessionMemoryContextBlock(chat.sessionMemory, getAppDateKey(currentSettings), currentSettings?.sessionMemoryEnabled !== false);
+  const timeGapContext = [rawTimeGap, sessionMemBlock].filter(Boolean).join('\n\n');
 
   const recentMessages = (chat.messages || []).filter(m => !m.isDeleted).slice(-45).map(m => ({
     id: m.id,
@@ -371,6 +378,11 @@ if (typeof window !== 'undefined') {
   window.addEventListener('click', unlockCtx);
   window.addEventListener('keydown', unlockCtx);
   window.addEventListener('touchstart', unlockCtx);
+  window.addEventListener('wassap:voice-record-start', () => {
+    if (audioContextInstance && audioContextInstance.state === 'running') {
+      void audioContextInstance.suspend().catch(() => {});
+    }
+  });
 }
 
 const playIncomingMessageSound = () => {
@@ -688,6 +700,7 @@ const App: React.FC = () => {
 
             return {
               ...chat,
+              status: 'offline' as const,
               voiceSettings,
               lastMessage: healedLastMessage,
               lastMessageTime: convertTo24Hour(chat?.lastMessageTime || ''),
@@ -813,6 +826,8 @@ const App: React.FC = () => {
   const personaStatusWatchdogTimersRef = React.useRef<Record<string, number>>({});
   const personaAbortControllersRef = React.useRef<Record<string, AbortController>>({});
   const personaTurnTokensRef = React.useRef<Record<string, number>>({});
+  const deletedMessageIdsRef = React.useRef<Set<string>>(new Set());
+  const sessionMemorySyncingRef = React.useRef<Set<string>>(new Set());
   useEffect(() => { chatsRef.current = chats; globalActiveChats = chats; }, [chats]);
 
   const sendNotificationWithChimeRule = (chatId: string, title: string, avatar: string, bodyText: string, extraData?: any) => {
@@ -1035,7 +1050,7 @@ const App: React.FC = () => {
   useEffect(() => {
     const handleVisibilityChange = () => {
       if (!document.hidden) {
-        document.title = 'Wassap v1.9.9.5';
+        document.title = 'Wassap v1.9.9.9';
       }
     };
     document.addEventListener('visibilitychange', handleVisibilityChange);
@@ -1061,6 +1076,8 @@ const App: React.FC = () => {
             chatWallpaperOpacity: 0.85,
             selectedVoiceModel: DEFAULT_VOICE_MODEL,
             enableDynamicOnlinePresence: false,
+            sessionMemoryEnabled: true,
+            sessionMemoryMode: 'auto',
             ...parsed,
             selectedModel: normalizeTextModel(parsed.selectedModel),
             selectedLiveModel: normalizeLiveModel(parsed.selectedLiveModel),
@@ -1082,7 +1099,9 @@ const App: React.FC = () => {
       isVertexUnlocked: false,
       selectedVoiceModel: DEFAULT_VOICE_MODEL,
       selectedLiveModel: DEFAULT_LIVE_MODEL,
-      enableDynamicOnlinePresence: false
+      enableDynamicOnlinePresence: false,
+      sessionMemoryEnabled: true,
+      sessionMemoryMode: 'auto'
     };
   });
 
@@ -1222,6 +1241,8 @@ const App: React.FC = () => {
            status.includes('recording');
   };
 
+  const isPersonaPresent = (status?: string): boolean => status === 'online' || isBusyChatStatus(status);
+
   const clearChatActiveStatus = (chatId: string) => {
     const current = chatsRef.current.find(c => c.id === chatId);
     if (isBusyChatStatus(current?.status)) {
@@ -1271,7 +1292,7 @@ const App: React.FC = () => {
       }, 90000);
     }
 
-    setChats(prev => prev.map(c => {
+    const applyChatStatus = (prev: Chat[]) => prev.map(c => {
       if (c.id === chatId) {
         const updatedLastSeen = status === 'offline'
           ? (lastSeenTimeOverride || c.lastSeenTime || getFormattedTime())
@@ -1279,7 +1300,9 @@ const App: React.FC = () => {
         return { ...c, status: status as any, lastSeenTime: updatedLastSeen };
       }
       return c;
-    }));
+    });
+    chatsRef.current = applyChatStatus(chatsRef.current);
+    setChats(applyChatStatus);
   };
 
   const cancelPersonaOfflineTimer = (chatId: string) => {
@@ -1441,6 +1464,78 @@ ${memoryText}`;
 
   const combinePersonaContexts = (...contexts: Array<string | undefined>) => contexts.filter(Boolean).join('\n\n');
 
+  const buildSessionMemoryContext = (chat: Chat) =>
+    buildSessionMemoryContextBlock(chat.sessionMemory, getDateKey(), settingsRef.current.sessionMemoryEnabled !== false);
+
+  const triggerSessionMemoryUpdate = React.useCallback(async (chatId: string) => {
+    const currentSettings = settingsRef.current;
+    if (currentSettings.sessionMemoryEnabled === false) return;
+    if (sessionMemorySyncingRef.current.has(chatId)) return;
+    const chat = chatsRef.current.find(c => c.id === chatId);
+    if (!chat) return;
+
+    const companionName = userRef.current?.name && userRef.current.name !== 'You' ? userRef.current.name : 'User';
+    const mode = currentSettings.sessionMemoryMode || 'auto';
+    const localResult = applyLocalSessionUpdate(chat.sessionMemory, chat.messages, getDateKey(), {
+      mode,
+      companionName,
+      personaName: chat.name,
+    });
+
+    if (JSON.stringify(chat.sessionMemory || null) !== JSON.stringify(localResult.memory)) {
+      commitChatUpdate(prev => prev.map(c => c.id === chatId ? { ...c, sessionMemory: localResult.memory } : c));
+    }
+
+    if (!localResult.shouldAiSync || mode === 'local') return;
+    if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+    const provider = currentSettings.aiProvider || 'vertex';
+    if (provider === 'vertex' && !currentSettings.isVertexUnlocked) return;
+    if (provider === 'studio' && !currentSettings.apiKey) return;
+
+    const lastProcessedId = localResult.unprocessedMessages.at(-1)?.id || localResult.memory.lastProcessedMessageId;
+    const editMarkerAtStart = localResult.memory.userEditedAt;
+
+    sessionMemorySyncingRef.current.add(chatId);
+    try {
+      const rawJson = await syncSessionMemoryWithAI({
+        persona: {
+          name: chat.name,
+          role: chat.role,
+          language: chat.language,
+          speechStyle: chat.speechStyle,
+          about: chat.about,
+        },
+        memory: localResult.memory,
+        deltaMessages: localResult.unprocessedMessages.map(m => ({
+          sender: m.sender,
+          senderName: m.senderName,
+          text: m.text,
+          timestamp: m.timestamp,
+          isEvent: m.isEvent,
+          eventTitle: m.eventTitle,
+        })),
+        rolledOverFrom: localResult.rolledOverFrom,
+        userProfile: userRef.current,
+        settings: currentSettings,
+      });
+
+      if (!rawJson) return;
+      const latestChat = chatsRef.current.find(c => c.id === chatId);
+      if (!latestChat) return;
+      const merged = mergeAiSessionMemoryResult(
+        latestChat.sessionMemory || localResult.memory,
+        rawJson,
+        lastProcessedId,
+        editMarkerAtStart
+      );
+      commitChatUpdate(prev => prev.map(c => c.id === chatId ? { ...c, sessionMemory: merged } : c));
+    } catch (err) {
+      console.warn('Background session memory sync skipped:', err);
+    } finally {
+      sessionMemorySyncingRef.current.delete(chatId);
+    }
+  }, []);
+
   const buildScheduleContext = (chat: Chat) => {
     const schedule = chat.schedule;
     if (!schedule?.enabled) return undefined;
@@ -1578,7 +1673,7 @@ CRITICAL RULE: Use this as SUBTLE background context only to influence your mood
         settings.shareUserInfo ? user : undefined,
         undefined,
         settings,
-        combinePersonaContexts(context, buildScheduleContext(targetChat), timeGapContext),
+        combinePersonaContexts(context, buildSessionMemoryContext(targetChat), buildScheduleContext(targetChat), timeGapContext),
         isVoiceNote,
         targetChat.voiceSettings,
         undefined,
@@ -1737,6 +1832,7 @@ CRITICAL RULE: Use this as SUBTLE background context only to influence your mood
 
       setChatStatus(chatId, 'online');
       schedulePersonaOffline(chatId);
+      void triggerSessionMemoryUpdate(chatId);
     } finally {
       clearChatActiveStatus(chatId);
       aiRespondingChatsRef.current.delete(chatId);
@@ -2076,8 +2172,10 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
 
     const displayText = cleanedText || (isImageRequest ? 'Send a photo' : isMemoryRecall ? 'Do you remember?' : text);
 
+    const liveTargetChat = chatsRef.current.find(c => c.id === targetChat.id) || targetChat;
+    const isPersonaPresentNow = isPersonaPresent(liveTargetChat.status);
     const isDeviceOnline = (typeof navigator !== 'undefined' ? navigator.onLine : true) && !(callRef.current?.chat.id === targetChat.id && callRef.current.snapshot.status !== 'ended');
-    const msgStatus: MessageStatus = isDeviceOnline ? 'sent' : 'pending';
+    const msgStatus: MessageStatus = !isDeviceOnline ? 'pending' : (isPersonaPresentNow ? 'read' : 'sent');
 
     const userMsg: Message = {
       id: Date.now().toString(),
@@ -2113,7 +2211,7 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
 
     setReplyingTo(null);
 
-    setChats(prev => prev.map(chat => {
+    commitChatUpdate(prev => prev.map(chat => {
       if (chat.id === targetChat.id) {
         let lastMsg = displayText || 'Attachment';
         const hasImg = attachment?.type === 'image' || attachment?.type === 'video';
@@ -2139,11 +2237,19 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
           lastMsg = `💭 Remember: ${displayText}`;
         }
 
+        const updatedPriorMessages = isDeviceOnline && isPersonaPresentNow
+          ? chat.messages.map(m =>
+              m.sender === 'me' && m.status !== 'read' && m.status !== 'failed' && m.status !== 'pending'
+                ? { ...m, status: 'read' as MessageStatus }
+                : m
+            )
+          : chat.messages;
+
         return {
           ...chat,
           lastMessage: lastMsg,
           lastMessageTime: timestamp,
-          messages: [...chat.messages, userMsg]
+          messages: [...updatedPriorMessages, userMsg]
         };
       }
       return chat;
@@ -2161,20 +2267,20 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
     // Immediately cancel any pending offline timer so persona does not go offline mid-conversation
     cancelPersonaOfflineTimer(chatId);
 
-    const isPersonaOnline = chatsRef.current.find(c => c.id === targetChat.id)?.status === 'online';
-    const bypassStacking = !!(settingsRef.current.enableDynamicOnlinePresence && isPersonaOnline);
+    const bypassStacking = isPersonaPresentNow;
 
-    // 1. Natural delivery delay: single grey tick ('sent') -> double grey ticks ('delivered')
+    // 1. Delivery tick transition (instant read skips artificial grey tick delay when already online)
     if (personaDeliveryTimersRef.current[chatId]) {
       clearTimeout(personaDeliveryTimersRef.current[chatId]);
-    }
-    const deliveryDelay = bypassStacking
-      ? 200 + Math.random() * 200
-      : 1800 + Math.random() * 700; // 1.8s - 2.5s observable delivery delay
-    personaDeliveryTimersRef.current[chatId] = window.setTimeout(() => {
       delete personaDeliveryTimersRef.current[chatId];
-      markUserMessagesDelivered(chatId);
-    }, deliveryDelay);
+    }
+    if (!bypassStacking) {
+      const deliveryDelay = 1800 + Math.random() * 700; // 1.8s - 2.5s observable delivery delay
+      personaDeliveryTimersRef.current[chatId] = window.setTimeout(() => {
+        delete personaDeliveryTimersRef.current[chatId];
+        markUserMessagesDelivered(chatId);
+      }, deliveryDelay);
+    }
 
     // Trigger AI response(s)
     const isStackingEnabled = settings.enableTextStacking !== false;
@@ -2184,43 +2290,42 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
         clearTimeout(aiResponseTimeoutsRef.current[chatId]);
         delete aiResponseTimeoutsRef.current[chatId];
       }
-      const memoryContext = buildMemoryRecallContext(targetChat, text);
-      const scheduleContext = buildScheduleContext(targetChat);
-      const timeGapContext = getTimeGapAndFrequencyContext([...targetChat.messages, userMsg], false, settingsRef.current, targetChat.timeAwarenessEnabled !== false);
+      const latestChat = chatsRef.current.find(c => c.id === chatId) || liveTargetChat;
+      const memoryContext = buildMemoryRecallContext(latestChat, text);
+      const scheduleContext = buildScheduleContext(latestChat);
+      const timeGapContext = getTimeGapAndFrequencyContext(latestChat.messages, false, settingsRef.current, latestChat.timeAwarenessEnabled !== false);
       const reactionCtx = pendingReactionContextsRef.current[chatId];
       delete pendingReactionContextsRef.current[chatId];
-      const combinedContexts = combinePersonaContexts(memoryContext, scheduleContext, timeGapContext, reactionContext(reactionCtx, true));
+      const combinedContexts = combinePersonaContexts(memoryContext, buildSessionMemoryContext(latestChat), scheduleContext, timeGapContext, reactionContext(reactionCtx, true));
 
-      if (targetChat.isGroup) {
-        handleGroupResponse(targetChat, [...targetChat.messages, userMsg], combinedContexts);
+      if (latestChat.isGroup) {
+        handleGroupResponse(latestChat, latestChat.messages, combinedContexts);
       } else {
-        handleSingleResponse(targetChat, [...targetChat.messages, userMsg], combinedContexts, isImageRequest, displayText);
+        handleSingleResponse(latestChat, latestChat.messages, combinedContexts, isImageRequest, displayText);
       }
     } else {
-      // Stacking is enabled: all messages, images, audio, and expressions obey the stack up rule
+      // Stacking is enabled: pool messages unless persona is currently online/active
       const hasPendingTimeout = !!aiResponseTimeoutsRef.current[chatId];
       if (hasPendingTimeout) {
         clearTimeout(aiResponseTimeoutsRef.current[chatId]);
+        delete aiResponseTimeoutsRef.current[chatId];
       }
 
       // If no timeout was active, this is the first message of the stack. Calculate time-gap.
       if (!hasPendingTimeout) {
-        const timeGapContext = getTimeGapAndFrequencyContext([...targetChat.messages, userMsg], false, settingsRef.current, targetChat.timeAwarenessEnabled !== false);
+        const latestChat = chatsRef.current.find(c => c.id === chatId) || liveTargetChat;
+        const timeGapContext = getTimeGapAndFrequencyContext(latestChat.messages, false, settingsRef.current, latestChat.timeAwarenessEnabled !== false);
         pendingTimeGapsRef.current[chatId] = timeGapContext;
       }
 
-      const delaySeconds = bypassStacking
-        ? 0
-        : (settings.textStackingDelay || 10);
-
-      aiResponseTimeoutsRef.current[chatId] = window.setTimeout(async () => {
-        delete aiResponseTimeoutsRef.current[chatId];
-        markUserMessagesDelivered(chatId);
+      const dispatchStack = async () => {
+        if (!bypassStacking) {
+          markUserMessagesDelivered(chatId);
+        }
 
         const checkBusyAndTrigger = async () => {
           if (aiRespondingChatsRef.current.has(chatId)) {
-            // AI is busy, check again in 1s
-            aiResponseTimeoutsRef.current[chatId] = window.setTimeout(checkBusyAndTrigger, 1000);
+            aiResponseTimeoutsRef.current[chatId] = window.setTimeout(checkBusyAndTrigger, bypassStacking ? 150 : 1000);
             return;
           }
 
@@ -2245,7 +2350,7 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
 
             const memoryContext = buildMemoryRecallContext(freshChat, combinedText);
             const scheduleContext = buildScheduleContext(freshChat);
-            const combinedContexts = combinePersonaContexts(memoryContext, scheduleContext, savedTimeGap, reactionContext(reactionCtx, userStackMessages.some(m => m.sender === 'me' && !m.isEvent && !m.isDeleted)));
+            const combinedContexts = combinePersonaContexts(memoryContext, buildSessionMemoryContext(freshChat), scheduleContext, savedTimeGap, reactionContext(reactionCtx, userStackMessages.some(m => m.sender === 'me' && !m.isEvent && !m.isDeleted)));
 
             if (freshChat.isGroup) {
               await handleGroupResponse(freshChat, freshChat.messages, combinedContexts);
@@ -2257,8 +2362,18 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
           }
         };
 
-        checkBusyAndTrigger();
-      }, delaySeconds * 1000);
+        await checkBusyAndTrigger();
+      };
+
+      if (bypassStacking) {
+        void dispatchStack();
+      } else {
+        const delaySeconds = settings.textStackingDelay || 10;
+        aiResponseTimeoutsRef.current[chatId] = window.setTimeout(() => {
+          delete aiResponseTimeoutsRef.current[chatId];
+          void dispatchStack();
+        }, delaySeconds * 1000);
+      }
     }
   };
 
@@ -2336,7 +2451,7 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
         delete pendingReactionContextsRef.current[chatId];
         
         const scheduleContext = buildScheduleContext(targetChat);
-        const combinedContexts = combinePersonaContexts(scheduleContext, reactionContext(reactionCtx, false));
+        const combinedContexts = combinePersonaContexts(buildSessionMemoryContext(targetChat), scheduleContext, reactionContext(reactionCtx, false));
 
         if (targetChat.isGroup) {
           handleGroupResponse(targetChat, targetChat.messages, combinedContexts);
@@ -2349,18 +2464,18 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
           clearTimeout(aiResponseTimeoutsRef.current[chatId]);
         }
 
-        const isOnlineSession = settings.enableDynamicOnlinePresence && targetChat.status === 'online';
+        const isOnlineSession = isPersonaPresent(targetChat.status);
         const delaySeconds = isOnlineSession
           ? 0
           : (settings.textStackingDelay || 10);
 
         aiResponseTimeoutsRef.current[chatId] = window.setTimeout(async () => {
           delete aiResponseTimeoutsRef.current[chatId];
-          markUserMessagesDelivered(chatId);
+          if (!isOnlineSession) markUserMessagesDelivered(chatId);
 
           const checkBusyAndTrigger = async () => {
             if (aiRespondingChatsRef.current.has(chatId)) {
-              aiResponseTimeoutsRef.current[chatId] = window.setTimeout(checkBusyAndTrigger, 1000);
+              aiResponseTimeoutsRef.current[chatId] = window.setTimeout(checkBusyAndTrigger, isOnlineSession ? 150 : 1000);
               return;
             }
 
@@ -2384,7 +2499,7 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
 
               const memoryContext = buildMemoryRecallContext(freshChat, combinedText);
               const scheduleContext = buildScheduleContext(freshChat);
-              const combinedContexts = combinePersonaContexts(memoryContext, scheduleContext, savedTimeGap, reactionContext(reactionCtx, userStackMessages.some(m => m.sender === 'me' && !m.isEvent && !m.isDeleted)));
+              const combinedContexts = combinePersonaContexts(memoryContext, buildSessionMemoryContext(freshChat), scheduleContext, savedTimeGap, reactionContext(reactionCtx, userStackMessages.some(m => m.sender === 'me' && !m.isEvent && !m.isDeleted)));
 
               if (freshChat.isGroup) {
                 await handleGroupResponse(freshChat, freshChat.messages, combinedContexts);
@@ -2454,8 +2569,8 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
     let timedOut = false;
     let ownController: AbortController | undefined;
     const commitReply = (update: (previous: Chat[]) => Chat[]) => { if (timedOut) return; replied = true; clearTimeout(deadlineTimer); commitChatUpdate(update); };
-    const isAlreadyOnline = chatsRef.current.find(c => c.id === chatId)?.status === 'online';
-    const isFastOnlineChat = !!(settingsRef.current.enableDynamicOnlinePresence && isAlreadyOnline);
+    const isAlreadyOnline = isPersonaPresent(chatsRef.current.find(c => c.id === chatId)?.status);
+    const isFastOnlineChat = isAlreadyOnline;
     try {
       const attempt = await beginPendingAttempt(chatId, updatedHistory, settings.enableTextStacking !== false);
       turnIds = attempt?.messageIds || [];
@@ -2536,36 +2651,39 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
       aiGenerationPromise?.catch(() => {});
 
       if (!isBackgroundReply) {
-        // Step 1: Wait for natural delivery delay so single grey tick is clearly observed
-        const hasUnreadSent = chatsRef.current.find(c => c.id === chatId)?.messages.some(m => m.sender === 'me' && m.status === 'sent');
-        if (hasUnreadSent) {
-          const deliveryWait = isFastOnlineChat ? (150 + Math.random() * 150) : (250 + Math.random() * 200);
-          await new Promise(resolve => setTimeout(resolve, deliveryWait));
-        }
-        markUserMessagesDelivered(chatId, turnIds);
+        if (isFastOnlineChat) {
+          // Persona is already online: instant read & immediate typing/recording without artificial presence sleeps
+          markUserMessagesRead(chatId, turnIds);
+        } else {
+          // Step 1: Wait for natural delivery delay so single grey tick is clearly observed
+          const hasUnreadSent = chatsRef.current.find(c => c.id === chatId)?.messages.some(m => m.sender === 'me' && m.status === 'sent');
+          if (hasUnreadSent) {
+            const deliveryWait = 250 + Math.random() * 200;
+            await new Promise(resolve => setTimeout(resolve, deliveryWait));
+          }
+          markUserMessagesDelivered(chatId, turnIds);
 
-        // Step 2: Persona comes online after double grey ticks (1.8s - 2.5s)
-        if (!isAlreadyOnline && !chat.isGroup) {
-          const comeOnlineDelay = 250 + Math.random() * 200;
-          await new Promise(resolve => setTimeout(resolve, comeOnlineDelay));
-          setChatStatus(chatId, 'online');
-        }
+          // Step 2: Persona comes online after double grey ticks
+          if (!chat.isGroup) {
+            const comeOnlineDelay = 250 + Math.random() * 200;
+            await new Promise(resolve => setTimeout(resolve, comeOnlineDelay));
+            setChatStatus(chatId, 'online');
+          }
 
-        // Step 3: "Seen" Delay Simulation (Persona opens chat thread, turning double grey ticks to blue)
-        const seenDelay = isFastOnlineChat ? (200 + Math.random() * 200) : (250 + Math.random() * 200);
-        await new Promise(resolve => setTimeout(resolve, seenDelay));
+          // Step 3: "Seen" Delay Simulation (Persona opens chat thread, turning double grey ticks to blue)
+          const seenDelay = 250 + Math.random() * 200;
+          await new Promise(resolve => setTimeout(resolve, seenDelay));
+
+          // Mark user messages as read (Blue ticks appear BEFORE reading & typing)
+          markUserMessagesRead(chatId, turnIds);
+
+          // Step 4: Initial "Thinking / Reading" Delay before starting to type/record
+          const thinkingDelay = 250 + Math.random() * 200;
+          await new Promise(resolve => setTimeout(resolve, thinkingDelay));
+        }
       } else {
         markUserMessagesDelivered(chatId, turnIds);
-      }
-
-      // Mark user messages as read (Blue ticks appear BEFORE reading & typing)
-      markUserMessagesRead(chatId, turnIds);
-
-      if (!isBackgroundReply) {
-        // Step 4: Initial "Thinking / Reading" Delay before starting to type/record
-        const thinkingDelay = isFastOnlineChat ? (300 + Math.random() * 300) : (250 + Math.random() * 200);
-        await new Promise(resolve => setTimeout(resolve, thinkingDelay));
-      } else {
+        markUserMessagesRead(chatId, turnIds);
         // Snappy reading pause that respects user's enableTextStacking setting
         const readingDelay = settings.enableTextStacking === false
           ? 300 + Math.random() * 300
@@ -2827,7 +2945,7 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
           await new Promise(resolve => setTimeout(resolve, fragmentTypingDelay(chunk)));
         } else if (!isBackgroundReply) {
           const typingDuration = isFastOnlineChat
-            ? Math.min(Math.max(chunk.length * 8, 200), 600)
+            ? Math.min(Math.max(chunk.length * 6, 100), 350)
             : 250 + Math.random() * 200;
           await new Promise(resolve => setTimeout(resolve, typingDuration));
         } else {
@@ -2907,7 +3025,10 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
       clearTimeout(deadlineTimer);
       if (callRef.current && callRef.current.snapshot.status !== 'ended') { aiRespondingChatsRef.current.delete(chatId); return; }
       if (ownController && personaAbortControllersRef.current[chatId] && personaAbortControllersRef.current[chatId] !== ownController) return;
-      if (replied) await completeQueuedTurn(chatId, turnIds);
+      if (replied) {
+        await completeQueuedTurn(chatId, turnIds);
+        void triggerSessionMemoryUpdate(chatId);
+      }
       else if (timedOut) await releasePendingDeliveryLease(chatId, turnIds);
       else await failQueuedTurn(chat, turnIds);
       clearChatActiveStatus(chatId);
@@ -2940,27 +3061,31 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
     if (memberIds.length === 0) return;
     aiRespondingChatsRef.current.add(group.id);
 
-    const isGroupOnline = chatsRef.current.find(c => c.id === group.id)?.status === 'online';
-    const isFastOnlineGroup = !!(settingsRef.current.enableDynamicOnlinePresence && isGroupOnline);
+    const isGroupOnline = isPersonaPresent(chatsRef.current.find(c => c.id === group.id)?.status);
+    const isFastOnlineGroup = isGroupOnline;
 
     if (!isBackgroundReply) {
-      // 1. Natural delivery delay if any messages are still 'sent'
-      const hasUnreadSent = chatsRef.current.find(c => c.id === group.id)?.messages.some(m => m.sender === 'me' && m.status === 'sent');
-      if (hasUnreadSent) {
-        const deliveryWait = isFastOnlineGroup ? (150 + Math.random() * 150) : (250 + Math.random() * 200);
-        await new Promise(resolve => setTimeout(resolve, deliveryWait));
+      if (isFastOnlineGroup) {
+        markUserMessagesRead(group.id, turnIds);
+      } else {
+        // 1. Natural delivery delay if any messages are still 'sent'
+        const hasUnreadSent = chatsRef.current.find(c => c.id === group.id)?.messages.some(m => m.sender === 'me' && m.status === 'sent');
+        if (hasUnreadSent) {
+          const deliveryWait = 250 + Math.random() * 200;
+          await new Promise(resolve => setTimeout(resolve, deliveryWait));
+        }
+        markUserMessagesDelivered(group.id, turnIds);
+        setChatStatus(group.id, 'online');
+        // 2. Initial "Seen" Delay for the whole group (simulating someone opening the group)
+        const initialSeenDelay = 250 + Math.random() * 200;
+        await new Promise(resolve => setTimeout(resolve, initialSeenDelay));
+        markUserMessagesRead(group.id, turnIds);
       }
-      markUserMessagesDelivered(group.id, turnIds);
-      // 2. Initial "Seen" Delay for the whole group (simulating someone opening the group)
-      const initialSeenDelay = isFastOnlineGroup ? (200 + Math.random() * 200) : (250 + Math.random() * 200);
-      await new Promise(resolve => setTimeout(resolve, initialSeenDelay));
     } else {
       markUserMessagesDelivered(group.id, turnIds);
+      markUserMessagesRead(group.id, turnIds);
       await new Promise(resolve => setTimeout(resolve, 400));
     }
-
-    // Mark user messages as read (Blue ticks)
-    markUserMessagesRead(group.id, turnIds);
 
     let responseSequence = [...memberIds].sort(() => Math.random() - 0.5);
 
@@ -2980,11 +3105,11 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
       if (!persona) continue;
 
       try {
-        if (!isBackgroundReply) {
-          // 2. Persona-specific thinking/readiness delay (1.8s - 2.5s)
+        if (!isBackgroundReply && !isFastOnlineGroup) {
+          // 2. Persona-specific thinking/readiness delay
           const delay = 250 + Math.random() * 200;
           await new Promise(resolve => setTimeout(resolve, delay));
-        } else {
+        } else if (isBackgroundReply) {
           const groupDelay = settings.enableTextStacking === false
             ? 300 + Math.random() * 300
             : 800 + Math.random() * 500;
@@ -3133,7 +3258,9 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
           if (j > 0) {
             await new Promise(resolve => setTimeout(resolve, fragmentTypingDelay(chunk)));
           } else if (!isBackgroundReply) {
-            const typingDuration = 250 + Math.random() * 200;
+            const typingDuration = isFastOnlineGroup
+              ? Math.min(Math.max(chunk.length * 6, 100), 350)
+              : 250 + Math.random() * 200;
             await new Promise(resolve => setTimeout(resolve, typingDuration));
           } else {
             const typingDuration = settings.enableTextStacking === false
@@ -3218,7 +3345,10 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
       }
     }
     
-    if (replied) await completeQueuedTurn(group.id, turnIds);
+    if (replied) {
+      await completeQueuedTurn(group.id, turnIds);
+      void triggerSessionMemoryUpdate(group.id);
+    }
     else if (timedOut) await releasePendingDeliveryLease(group.id, turnIds);
     else if (!(callRef.current && callRef.current.snapshot.status !== 'ended')) await failQueuedTurn(group, turnIds);
     clearChatActiveStatus(group.id);
@@ -3270,7 +3400,11 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
       const saved = commitChatUpdate(prev => {
         let hasChanges = false;
         const updated = prev.map(chat => {
-          const matchingExchanges = exchanges.filter(e => e.chatId === chat.id && (e.userMessage?.status !== 'failed' || pending.some(item => item.id === e.userMessage?.id && item.message.status === 'failed')));
+          const matchingExchanges = exchanges.filter(e =>
+            e.chatId === chat.id &&
+            (!e.userMessage?.id || !deletedMessageIdsRef.current.has(e.userMessage.id)) &&
+            (e.userMessage?.status !== 'failed' || pending.some(item => item.id === e.userMessage?.id && item.message.status === 'failed'))
+          );
           if (matchingExchanges.length === 0) return chat;
 
           const hasMarkAsRead = matchingExchanges.some(e => e.type === 'MARK_AS_READ');
@@ -3334,7 +3468,9 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
     if (offlineQueueFlushingRef.current) return;
     offlineQueueFlushingRef.current = true;
     try {
-      const pendingItems = (await getPendingMessages()).sort((a, b) => a.queuedAt - b.queuedAt);
+      const pendingItems = (await getPendingMessages())
+        .filter(item => !deletedMessageIdsRef.current.has(item.id))
+        .sort((a, b) => a.queuedAt - b.queuedAt);
       if (!pendingItems || pendingItems.length === 0) return;
 
       for (const chatId of new Set(pendingItems.map(item => item.chatId))) {
@@ -3369,7 +3505,9 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
         if (messages.length !== targetChat.messages.length) commitChatUpdate(previous => previous.map(chat => chat.id === chatId ? { ...chat, messages } : chat));
         const updatedMessages = deliveryHistory(messages, items.map(item => item.id));
         const last = items[items.length - 1].message;
-        const combinedContexts = combinePersonaContexts(buildMemoryRecallContext(targetChat, last.text), buildScheduleContext(targetChat), getTimeGapAndFrequencyContext(updatedMessages, false, settingsRef.current, targetChat.timeAwarenessEnabled !== false));
+        const hintContext = buildRetryHintContext(pendingRetryHintsRef.current[chatId]);
+        delete pendingRetryHintsRef.current[chatId];
+        const combinedContexts = combinePersonaContexts(buildMemoryRecallContext(targetChat, last.text), buildSessionMemoryContext(targetChat), buildScheduleContext(targetChat), getTimeGapAndFrequencyContext(updatedMessages, false, settingsRef.current, targetChat.timeAwarenessEnabled !== false), hintContext);
         if (targetChat.isGroup) await handleGroupResponse(targetChat, updatedMessages, combinedContexts, true);
         else await handleSingleResponse(targetChat, updatedMessages, combinedContexts, last.isImageRequest, last.text, true);
       }
@@ -3381,6 +3519,7 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
   }, [settings]);
 
   const retryingMessagesRef = React.useRef(new Set<string>());
+  const pendingRetryHintsRef = React.useRef<Record<string, string | undefined>>({});
   const handleRetryMessage = async (chatId: string, messageId: string) => {
     const chat = chatsRef.current.find(chat => chat.id === chatId);
     const message = chat?.messages.find(message => message.id === messageId);
@@ -3398,6 +3537,163 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
       if (navigator.onLine) void flushOfflineQueue();
     } catch (error) { console.error('Could not retry message:', error); }
     finally { retryingMessagesRef.current.delete(chatId); }
+  };
+
+  const handleRetryRecentTurn = async (
+    chatId: string,
+    selectedIds: string[],
+    options?: { editedText?: string; hint?: string }
+  ): Promise<{ ok: boolean; error?: string }> => {
+    const chat = chatsRef.current.find(c => c.id === chatId);
+    if (!chat) return { ok: false, error: 'Chat not found.' };
+    if (callRef.current && callRef.current.snapshot.status !== 'ended') {
+      return { ok: false, error: 'End the active call before retrying messages.' };
+    }
+    if (retryingMessagesRef.current.has(chatId) || aiRespondingChatsRef.current.has(chatId)) {
+      return { ok: false, error: 'Please wait for the current reply to finish.' };
+    }
+
+    const resolution = resolveRetrySelection(chat.messages, selectedIds);
+    if (!resolution.eligible || !resolution.mode) {
+      return { ok: false, error: 'Only failed messages or the latest exchange can be retried.' };
+    }
+
+    const currentSettings = settingsRef.current;
+    const isOnlineNow = typeof navigator !== 'undefined' ? navigator.onLine : true;
+
+    if (resolution.mode !== 'failed-user') {
+      if (!isOnlineNow) {
+        return { ok: false, error: 'You are offline. Reconnect before regenerating this turn.' };
+      }
+      if ((currentSettings.aiProvider || 'vertex') === 'vertex' && !currentSettings.isVertexUnlocked) {
+        return { ok: false, error: 'Unlock Built-in Cloud in Settings before retrying.' };
+      }
+      if (currentSettings.aiProvider === 'studio' && !currentSettings.apiKey) {
+        return { ok: false, error: 'Add your Gemini API key in Settings before retrying.' };
+      }
+    }
+
+    retryingMessagesRef.current.add(chatId);
+    try {
+      const pending = await getPendingMessages();
+      const targetIds = new Set(resolution.targetUserMessages.map(m => m.id));
+      if (pending.some(item => targetIds.has(item.id) && (item.leaseUntil || 0) > Date.now())) {
+        return { ok: false, error: 'A background reply is already running for this message.' };
+      }
+
+      if (aiResponseTimeoutsRef.current[chatId]) {
+        clearTimeout(aiResponseTimeoutsRef.current[chatId]);
+        delete aiResponseTimeoutsRef.current[chatId];
+      }
+      if (personaDeliveryTimersRef.current[chatId]) {
+        clearTimeout(personaDeliveryTimersRef.current[chatId]);
+        delete personaDeliveryTimersRef.current[chatId];
+      }
+      if (leftOnReadTimeoutsRef.current[chatId]) {
+        clearTimeout(leftOnReadTimeoutsRef.current[chatId]);
+        delete leftOnReadTimeoutsRef.current[chatId];
+      }
+      cancelPersonaOfflineTimer(chatId);
+
+      // Clean up replaced AI media & outbox entries
+      if (resolution.aiMessageIdsToRemove.length > 0) {
+        for (const id of resolution.aiMessageIdsToRemove) {
+          const msg = chat.messages.find(m => m.id === id);
+          const mediaId = msg?.mediaId || msg?.attachment?.mediaId;
+          if (mediaId) await deleteMedia(mediaId).catch(() => {});
+          const voiceMediaId = msg?.voiceMediaId || msg?.voiceAttachment?.mediaId;
+          if (voiceMediaId) await deleteMedia(voiceMediaId).catch(() => {});
+        }
+        await removeOfflineMessages(chatId, resolution.aiMessageIdsToRemove);
+      }
+
+      const editTarget = resolution.editableMessage;
+      const hasEditedText = options?.editedText !== undefined && editTarget;
+      const rawEdited = hasEditedText ? options!.editedText! : undefined;
+
+      const transformEditedMessage = (msg: Message): Message => {
+        if (!editTarget || msg.id !== editTarget.id || rawEdited === undefined) return msg;
+        const isImgReq = !msg.isEvent && /@(img|image)\b/i.test(rawEdited);
+        const isMemReq = !msg.isEvent && !isImgReq && /[@\\\/]rem\b/i.test(rawEdited);
+        let cleaned = rawEdited;
+        if (isImgReq) cleaned = rawEdited.replace(/@(img|image)\b/gi, '').trim();
+        else if (isMemReq) cleaned = rawEdited.replace(/[@\\\/]rem\b/gi, '').trim();
+        const displayText = cleaned || (isImgReq ? 'Send a photo' : isMemReq ? 'Do you remember?' : rawEdited);
+        return {
+          ...msg,
+          text: displayText,
+          isImageRequest: isImgReq,
+          isMemoryRecall: isMemReq,
+        };
+      };
+
+      const removeAiSet = new Set(resolution.aiMessageIdsToRemove);
+      const nextStatus: MessageStatus = resolution.mode === 'failed-user'
+        ? (isOnlineNow ? 'pending' : 'failed')
+        : (isPersonaPresent(chat.status) ? 'read' : 'sent');
+
+      let updatedMessagesSnapshot: Message[] = [];
+      commitChatUpdate(previous => previous.map(current => {
+        if (current.id !== chatId) return current;
+        const filtered = current.messages
+          .filter(m => !removeAiSet.has(m.id))
+          .map(m => {
+            const edited = transformEditedMessage(m);
+            return targetIds.has(edited.id) ? { ...edited, status: nextStatus } : edited;
+          });
+        updatedMessagesSnapshot = filtered;
+        const lastMsg = filtered[filtered.length - 1];
+        return {
+          ...current,
+          messages: filtered,
+          lastMessage: lastMsg ? (lastMsg.text || current.lastMessage) : '',
+          lastMessageTime: lastMsg ? (lastMsg.timestamp || current.lastMessageTime) : '',
+        };
+      }));
+
+      const updatedTargetMessages = updatedMessagesSnapshot.filter(m => targetIds.has(m.id));
+      const hintStr = options?.hint?.trim();
+      if (hintStr) pendingRetryHintsRef.current[chatId] = hintStr;
+      else delete pendingRetryHintsRef.current[chatId];
+
+      if (resolution.mode === 'failed-user') {
+        await requeueTurnForRetry(chatId, updatedTargetMessages);
+        if (!isOnlineNow) {
+          return { ok: true };
+        }
+        void flushOfflineQueue();
+        return { ok: true };
+      }
+
+      await requeueTurnForRetry(chatId, updatedTargetMessages);
+      const freshChat = chatsRef.current.find(c => c.id === chatId);
+      if (!freshChat) return { ok: false, error: 'Chat not found.' };
+
+      const combinedText = updatedTargetMessages.map(m => m.text).filter(Boolean).join(' ');
+      const hasImgReq = updatedTargetMessages.some(m => m.isImageRequest);
+      const hintContext = buildRetryHintContext(pendingRetryHintsRef.current[chatId]);
+      delete pendingRetryHintsRef.current[chatId];
+
+      const combinedContexts = combinePersonaContexts(
+        buildMemoryRecallContext(freshChat, combinedText),
+        buildSessionMemoryContext(freshChat),
+        buildScheduleContext(freshChat),
+        getTimeGapAndFrequencyContext(updatedMessagesSnapshot, false, currentSettings, freshChat.timeAwarenessEnabled !== false),
+        hintContext
+      );
+
+      if (freshChat.isGroup) {
+        void handleGroupResponse(freshChat, updatedMessagesSnapshot, combinedContexts);
+      } else {
+        void handleSingleResponse(freshChat, updatedMessagesSnapshot, combinedContexts, hasImgReq, combinedText);
+      }
+      return { ok: true };
+    } catch (error: any) {
+      console.error('Could not retry recent turn:', error);
+      return { ok: false, error: error?.message || 'Failed to retry message.' };
+    } finally {
+      retryingMessagesRef.current.delete(chatId);
+    }
   };
 
   useEffect(() => {
@@ -3498,6 +3794,7 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
       automation: personaData.automation,
       humaneSettings: personaData.humaneSettings,
       memoryBubbles: Array.isArray(personaData.memoryBubbles) ? personaData.memoryBubbles : [],
+      sessionMemory: personaData.sessionMemory,
       memoryEnabled: personaData.memoryEnabled ?? true,
       timeAwarenessEnabled: personaData.timeAwarenessEnabled !== false,
       imageModel: personaData.imageModel,
@@ -3547,6 +3844,7 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
         }
       }
     }
+    void clearOfflineDataForChat(activeChatId);
     setChats(prev => prev.filter(c => c.id !== activeChatId));
     setActiveChatId('');
     setShowProfilePanel(false);
@@ -3602,6 +3900,7 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
       lastMessage: '',
       lastMessageTime: '',
       unreadCount: 0,
+      sessionMemory: undefined,
       memoryBubbles: clearMemories ? [] : c.memoryBubbles,
       memoryEnabled: clearMemories ? false : c.memoryEnabled
     } : c);
@@ -3612,6 +3911,7 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
 
   const handleDeleteMessages = async (chatId: string, messageIds: string[]) => {
     if (!messageIds || messageIds.length === 0) return;
+    messageIds.forEach(id => deletedMessageIdsRef.current.add(id));
     const targetChat = chatsRef.current.find(c => c.id === chatId);
     if (!targetChat) return;
 
@@ -3637,8 +3937,10 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
       }
     }
 
-    // Filter messages & recalculate lastMessage and lastMessageTime
-    setChats(prev => prev.map(chat => {
+    await removeOfflineMessages(chatId, messageIds);
+
+    // Filter messages & recalculate lastMessage and lastMessageTime synchronously so outbox flush cannot resurrect deleted items
+    commitChatUpdate(prev => prev.map(chat => {
       if (chat.id === chatId) {
         const remaining = chat.messages.filter(m => !messageIds.includes(m.id));
         const lastMsg = remaining[remaining.length - 1];
@@ -3809,6 +4111,14 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
               onUpdate={setSettings}
               onClose={() => setShowSettingsPopover(false)}
               onImportPersona={handleImportPersona}
+              chats={chats}
+              todayDate={getDateKey()}
+              onUpdateChatSessionMemory={(targetChatId, memory) => {
+                commitChatUpdate(prev => prev.map(c => c.id === targetChatId ? { ...c, sessionMemory: memory } : c));
+              }}
+              onResetChatSessionMemory={(targetChatId) => {
+                commitChatUpdate(prev => prev.map(c => c.id === targetChatId ? { ...c, sessionMemory: undefined } : c));
+              }}
               onTestNotification={async () => {
                 playIncomingMessageSound();
                 const testChat = chats[0];
@@ -3883,6 +4193,7 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
             onAddContact={() => setShowNewChatPanel(true)}
             onReply={setReplyingTo}
             onRetryMessage={handleRetryMessage}
+            onRetryRecentTurn={handleRetryRecentTurn}
             retryDisabled={!!callSession || (activeChat ? isBusyChatStatus(activeChat.status) : false)}
             onSaveMemory={handleSaveMemory}
             onDeleteMessages={handleDeleteMessages}
@@ -3899,6 +4210,7 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
               replyingTo={replyingTo}
               onCancelReply={() => setReplyingTo(null)}
               settings={settings}
+              onUpdateSettings={(patch) => setSettings(prev => ({ ...prev, ...patch }))}
               onOpenSettings={() => setShowSettingsPopover(true)}
             />
           )}

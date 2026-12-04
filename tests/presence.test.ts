@@ -16,7 +16,7 @@ function fixture() {
     window: { setTimeout }, clearTimeout, Date, console, getFormattedTime: () => '12:00',
   };
   context.setChats = (update: any) => { context.chatsRef.current = update(context.chatsRef.current); };
-  runInNewContext(ts.transpileModule(source + '\nglobalThis.presence = { schedulePersonaOffline, cancelPersonaOfflineTimer, getPersonaOnlineDuration };', { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText, context);
+  runInNewContext(ts.transpileModule(source + '\nglobalThis.presence = { schedulePersonaOffline, cancelPersonaOfflineTimer, getPersonaOnlineDuration, setChatStatus, isPersonaPresent };', { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText, context);
   return context;
 }
 
@@ -41,6 +41,19 @@ test('dynamic online duration matches the advertised setting and refreshes after
     f.settingsRef.current.enableTextStacking = false;
     assert.equal(f.presence.getPersonaOnlineDuration(), 35000);
   } finally { mock.timers.reset(); }
+});
+
+test('setChatStatus updates chatsRef synchronously and isPersonaPresent recognizes active states', () => {
+  const f = fixture();
+  f.presence.setChatStatus('maya', 'typing...');
+  assert.equal(f.chatsRef.current[0].status, 'typing...');
+  assert.equal(f.presence.isPersonaPresent(f.chatsRef.current[0].status), true);
+  f.presence.setChatStatus('maya', 'recording audio...');
+  assert.equal(f.presence.isPersonaPresent(f.chatsRef.current[0].status), true);
+  f.presence.setChatStatus('maya', 'online');
+  assert.equal(f.presence.isPersonaPresent(f.chatsRef.current[0].status), true);
+  f.presence.setChatStatus('maya', 'offline');
+  assert.equal(f.presence.isPersonaPresent(f.chatsRef.current[0].status), false);
 });
 
 test('a queued stack keeps the persona online and an occupied expiry checks again after work ends', () => {

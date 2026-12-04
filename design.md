@@ -1,5 +1,12 @@
 # Wassap Design System (`design.md`)
 
+## v1.9.9.9 release presentation (4 December 2026)
+
+Browser/PWA titles and metadata show `v1.9.9.9`, with a dated System Updates card highlighting Rolling 2-Day Session Memory, Recent Retry & Edit, Instant Online Read, Permanent Failed-Message Deletion, and Voice Note Audio/System Sound options.
+- Touch-and-hold selection bar surfaces a contextual `RotateCcw` Retry/Regenerate button when failed or latest-exchange messages are selected, opening a compact modal for optional message editing (for user turns) and optional roleplay hints, while keeping narrow mobile action bars horizontally scrollable without overflow.
+- Composer attachment tray and General Settings provide desktop system/tab audio capture toggles (with a clear active composer banner) and a Voice Note Microphone selector without altering call UI or theme tokens.
+- General Settings and persona Contact Info Sentience embed a shared `SessionMemoryEditor` showing current location, company, today's timeline, and yesterday's recap with a "User Locked" badge after manual edits.
+
 ## v1.9.9.5 release presentation (22 October 2026)
 
 Browser/PWA titles and metadata show v1.9.9.5. Prepend a dated Retry Failed Messages card to System Updates, retaining previous release history and giving the close control an accessible name. Preserve the installed-app identity and existing theme/layout; the failed indicator and media Retry pill use the behavior documented below.

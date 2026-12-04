@@ -81,10 +81,23 @@ export const UpdatesPanel: React.FC<UpdatesPanelProps> = ({ onClose }) => {
 
           <div className="space-y-12 mb-20">
             <UpdateItem
+              version="v1.9.9.9"
+              title="Rolling 2-Day Session Memory, Recent Retry & Voice Note Upgrade"
+              date="4 December 2026"
+              isLatest={true}
+              changes={[
+                "Rolling 2-Day Session Memory: Automatically tracks each persona's current location, company, Today's activity chain, and Yesterday's recap across long chats with ultra-low cost, viewable and editable in Settings & Sentience with user-override protection.",
+                "Retry & Edit Recent Chats: Hold any failed message or latest exchange to regenerate the persona's reply, edit and retry your message, or add an optional roleplay hint.",
+                "Instant Read When Online & Dynamic Presence Fixes: Personas online or active read messages immediately and respond without stacking lag across both Dynamic Online and normal modes.",
+                "Permanent Failed-Message Deletion: Deleting failed messages now cleans outbox and background stores so deleted failures stay gone.",
+                "Voice Note Recording Fix & System Sound Capture: Unprocessed voice recording stays completely isolated from call audio mode, adds a voice-note microphone selector for Bluetooth headset users, and lets desktop browsers optionally mix tab/system sound into voice notes."
+              ]}
+            />
+            <UpdateItem
               version="v1.9.9.5"
               title="Retry Failed Messages"
               date="22 October 2026"
-              isLatest={true}
+              isLatest={false}
               changes={[
                 "Failed sends now show a red indicator you can tap to retry, instead of a made-up connection excuse.",
                 "Retry the original message or its original stack without retyping or losing saved attachments.",

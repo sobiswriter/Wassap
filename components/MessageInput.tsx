@@ -1,9 +1,9 @@
 
 import React, { useState, useRef, useEffect } from 'react';
-import { Smile, SendHorizontal, Image as ImageIcon, FileText, X, Paperclip, Camera, MapPin, User, Headphones, BarChart, Calendar, Sparkles, Mic, Square, Sticker, Trash2, Check } from 'lucide-react';
+import { Smile, SendHorizontal, Image as ImageIcon, FileText, X, Paperclip, Camera, MapPin, User, Headphones, BarChart, Calendar, Sparkles, Mic, Square, Sticker, Trash2, Check, Volume2 } from 'lucide-react';
 import { FileAttachment, Message, AppSettings } from '../types';
 import { compressImage } from '../utils/imageCompressor';
-import { createMicrophoneRecorder, formatAudioDuration } from '../utils/audio';
+import { createVoiceNoteRecorder, formatAudioDuration, supportsSystemAudioCapture } from '../utils/audio';
 import { triggerHaptic } from '../utils/haptics';
 import { EmojiPickerTray } from './EmojiPickerTray';
 
@@ -23,6 +23,7 @@ interface MessageInputProps {
   replyingTo?: Message | null;
   onCancelReply?: () => void;
   settings?: AppSettings;
+  onUpdateSettings?: (patch: Partial<AppSettings>) => void;
   onOpenSettings?: () => void;
 }
 
@@ -44,7 +45,7 @@ const WhatsAppMicIcon = ({ size = 20, className = '' }) => (
   </svg>
 );
 
-export const MessageInput: React.FC<MessageInputProps> = ({ onSendMessage, activeChatId, chatName, replyingTo, onCancelReply, settings, onOpenSettings }) => {
+export const MessageInput: React.FC<MessageInputProps> = ({ onSendMessage, activeChatId, chatName, replyingTo, onCancelReply, settings, onUpdateSettings, onOpenSettings }) => {
   const [text, setText] = useState('');
   const [showEmojiPicker, setShowEmojiPicker] = useState(false);
   const [showNativeHint, setShowNativeHint] = useState(false);
@@ -65,8 +66,13 @@ export const MessageInput: React.FC<MessageInputProps> = ({ onSendMessage, activ
   const [previewCaption, setPreviewCaption] = useState('');
   
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const recorderCleanupRef = useRef<(() => void) | null>(null);
+  const recordingCancelledRef = useRef<boolean>(false);
+  const recordingWithSystemRef = useRef<boolean>(false);
   const audioChunksRef = useRef<Blob[]>([]);
   const recordingTimerRef = useRef<number | null>(null);
+  const [recordingIncludesSystem, setRecordingIncludesSystem] = useState(false);
+  const systemAudioSupported = supportsSystemAudioCapture();
 
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const cameraInputRef = useRef<HTMLInputElement>(null);
@@ -102,8 +108,8 @@ export const MessageInput: React.FC<MessageInputProps> = ({ onSendMessage, activ
       clearInterval(recordingTimerRef.current);
       recordingTimerRef.current = null;
     }
-    if (isRecording) {
-      stopRecording();
+    if (mediaRecorderRef.current || isRecording) {
+      cancelRecording();
     }
     setRecordingDuration(0);
     setText('');
@@ -474,10 +480,39 @@ export const MessageInput: React.FC<MessageInputProps> = ({ onSendMessage, activ
     }
   };
 
+  useEffect(() => {
+    return () => {
+      if (recordingTimerRef.current) {
+        clearInterval(recordingTimerRef.current);
+        recordingTimerRef.current = null;
+      }
+      if (mediaRecorderRef.current) {
+        recordingCancelledRef.current = true;
+        mediaRecorderRef.current.onstop = null;
+        try {
+          if (mediaRecorderRef.current.state !== 'inactive') mediaRecorderRef.current.stop();
+        } catch {}
+        mediaRecorderRef.current = null;
+      }
+      recorderCleanupRef.current?.();
+      recorderCleanupRef.current = null;
+    };
+  }, []);
+
   const startRecording = async () => {
+    if (isRecording || mediaRecorderRef.current) return;
+    setAttachmentError('');
     try {
-      const mediaRecorder = await createMicrophoneRecorder();
-      const stream = mediaRecorder.stream;
+      const includeSystemAudio = Boolean(settings?.includeSystemAudioInVoiceNotes && systemAudioSupported);
+      const handle = await createVoiceNoteRecorder({
+        deviceId: settings?.voiceNoteMicDeviceId,
+        includeSystemAudio,
+      });
+      const mediaRecorder = handle.recorder;
+      recorderCleanupRef.current = handle.cleanup;
+      recordingCancelledRef.current = false;
+      recordingWithSystemRef.current = handle.includesSystemAudio;
+      setRecordingIncludesSystem(handle.includesSystemAudio);
       mediaRecorderRef.current = mediaRecorder;
       audioChunksRef.current = [];
       setRecordingDuration(0);
@@ -486,6 +521,14 @@ export const MessageInput: React.FC<MessageInputProps> = ({ onSendMessage, activ
       recordingTimerRef.current = window.setInterval(() => {
         setRecordingDuration(prev => prev + 1);
       }, 1000);
+
+      if (handle.systemAudioTrack) {
+        handle.systemAudioTrack.onended = () => {
+          if (mediaRecorderRef.current === mediaRecorder && mediaRecorder.state !== 'inactive') {
+            mediaRecorder.stop();
+          }
+        };
+      }
 
       mediaRecorder.ondataavailable = (event) => {
         if (event.data.size > 0) {
@@ -498,53 +541,94 @@ export const MessageInput: React.FC<MessageInputProps> = ({ onSendMessage, activ
           clearInterval(recordingTimerRef.current);
           recordingTimerRef.current = null;
         }
-        const audioBlob = new Blob(audioChunksRef.current, { type: mediaRecorder.mimeType || audioChunksRef.current[0]?.type });
+        const wasCancelled = recordingCancelledRef.current;
+        const chunks = audioChunksRef.current;
+        const mimeType = mediaRecorder.mimeType || chunks[0]?.type;
+        mediaRecorderRef.current = null;
+        recorderCleanupRef.current?.();
+        recorderCleanupRef.current = null;
+        audioChunksRef.current = [];
+        setIsRecording(false);
+        setRecordingIncludesSystem(false);
+        setRecordingDuration(0);
+
+        if (wasCancelled || chunks.length === 0) return;
+
+        const audioBlob = new Blob(chunks, { type: mimeType });
+        if (audioBlob.size === 0) return;
         const reader = new FileReader();
         reader.readAsDataURL(audioBlob);
         reader.onloadend = () => {
           setStagedVoiceNote({
-            name: 'Voice Note',
+            name: recordingWithSystemRef.current ? 'Voice Note (+ System Sound)' : 'Voice Note',
             data: reader.result as string,
             type: 'audio',
             size: audioBlob.size
           });
         };
-        stream.getTracks().forEach(track => track.stop());
-        setIsRecording(false);
-        setRecordingDuration(0);
       };
 
       mediaRecorder.start();
       setIsRecording(true);
-    } catch (err) {
+    } catch (err: any) {
+      recorderCleanupRef.current?.();
+      recorderCleanupRef.current = null;
+      mediaRecorderRef.current = null;
+      setIsRecording(false);
+      setRecordingIncludesSystem(false);
       console.error("Microphone access denied or error:", err);
+      setAttachmentError(err?.message || 'Microphone access denied or unavailable.');
     }
   };
 
   const stopRecording = () => {
-    if (mediaRecorderRef.current && isRecording) {
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
       mediaRecorderRef.current.stop();
     }
   };
 
   const cancelRecording = () => {
+    recordingCancelledRef.current = true;
     if (recordingTimerRef.current) {
       clearInterval(recordingTimerRef.current);
       recordingTimerRef.current = null;
     }
     if (mediaRecorderRef.current) {
+      mediaRecorderRef.current.onstop = null;
       try {
-        mediaRecorderRef.current.stream.getTracks().forEach(track => track.stop());
+        if (mediaRecorderRef.current.state !== 'inactive') {
+          mediaRecorderRef.current.stop();
+        }
       } catch {}
       mediaRecorderRef.current = null;
     }
+    recorderCleanupRef.current?.();
+    recorderCleanupRef.current = null;
     audioChunksRef.current = [];
     setIsRecording(false);
+    setRecordingIncludesSystem(false);
     setRecordingDuration(0);
   };
 
   return (
     <div className="message-composer flex flex-col shrink-0 z-30">
+      {settings?.includeSystemAudioInVoiceNotes && systemAudioSupported && !isRecording && (
+        <div className="bg-[#f0f2f5]/90 dark:bg-[#0b1014]/90 border-t app-border px-3 py-1.5 flex items-center justify-between text-xs text-primary">
+          <div className="flex items-center gap-2 min-w-0">
+            <Volume2 size={14} className="text-[#00a884] shrink-0" />
+            <span className="truncate">System / tab audio will mix with your mic when recording a voice note</span>
+          </div>
+          {onUpdateSettings && (
+            <button
+              type="button"
+              onClick={() => onUpdateSettings({ includeSystemAudioInVoiceNotes: false })}
+              className="text-secondary hover:text-primary px-2 py-0.5 rounded hover:bg-black/5 dark:hover:bg-white/10 shrink-0"
+            >
+              Turn off
+            </button>
+          )}
+        </div>
+      )}
       {attachmentError && (
         <div role="status" className="app-panel text-primary text-sm px-4 py-2 flex items-center justify-between gap-2">
           <span>{attachmentError}</span>
@@ -936,7 +1020,9 @@ export const MessageInput: React.FC<MessageInputProps> = ({ onSendMessage, activ
                   <span>{formatAudioDuration(recordingDuration)}</span>
                 </div>
                 <span className="text-[12px] text-secondary hidden sm:inline ml-2 animate-pulse">
-                  {stagedAttachment?.type === 'image' ? 'Recording voice note for attached photo...' : 'Recording audio...'}
+                  {stagedAttachment?.type === 'image'
+                    ? 'Recording voice note for attached photo...'
+                    : (recordingIncludesSystem ? 'Recording mic + system audio...' : 'Recording audio...')}
                 </span>
               </div>
               <div className="flex items-center gap-3">
@@ -1177,6 +1263,27 @@ export const MessageInput: React.FC<MessageInputProps> = ({ onSendMessage, activ
                 </div>
                 <span className="text-[12px] font-normal text-primary text-center">AI Images</span>
               </button>
+
+              {/* System Audio for Voice Notes */}
+              {onUpdateSettings && (
+                <button
+                  type="button"
+                  disabled={!systemAudioSupported}
+                  title={systemAudioSupported ? 'Mix system or tab audio into voice notes' : 'System audio capture is only available on desktop browsers'}
+                  className="flex flex-col items-center gap-1.5 cursor-pointer group rounded-xl py-1 touch-card disabled:opacity-45"
+                  onClick={() => {
+                    onUpdateSettings({ includeSystemAudioInVoiceNotes: !settings?.includeSystemAudioInVoiceNotes });
+                    setShowAttachmentMenu(false);
+                  }}
+                >
+                  <div className={`attachment-icon flex items-center justify-center ${settings?.includeSystemAudioInVoiceNotes && systemAudioSupported ? 'ring-2 ring-[#21c063] text-[#21c063]' : ''}`}>
+                    <Volume2 size={26} strokeWidth={2} />
+                  </div>
+                  <span className="text-[12px] font-normal text-primary text-center">
+                    {settings?.includeSystemAudioInVoiceNotes && systemAudioSupported ? 'Sys Audio On' : 'Sys Audio'}
+                  </span>
+                </button>
+              )}
             </div>
           </div>
         )}

@@ -6,7 +6,7 @@
 
 ## 📌 Project Identity & Overview
 - **Project Name**: Wassap (Wassap Persona Simulation)
-- **Current Version**: `v1.9.9.5`
+- **Current Version**: `v1.9.9.9`
 - **Core Concept**: A pixel-perfect, high-fidelity WhatsApp Web replica built with React 19, Tailwind CSS v3, and Vite, repurposed as an advanced AI persona simulator powered by Google Gemini & Vertex AI.
 - **Repository / User**: `sobiswriter/Wassap`
 - **Primary Runtime**: Single-Page App (SPA) deployed on **Vercel** with Node.js Serverless Functions in `api/gemini/` and `api/giphy/`, plus Vite dev/preview middleware backed by `server/`.
@@ -14,6 +14,29 @@
 ---
 
 ## ⚡ Current State & What Was Just Worked On
+
+### Wassap v1.9.9.9: Rolling 2-Day Session Memory, Recent Retry/Edit, Instant Online Read & Voice Note Recording Upgrades (4 December 2026)
+- **Rolling 2-Day Session Memory (`utils/sessionMemory.ts`, `components/SessionMemoryEditor.tsx`, `api/gemini/diary.ts`, `server/vertexHandler.ts`, `services/geminiService.ts`)**:
+  - Global default-ON (`sessionMemoryEnabled: true`) per-persona rolling scene & activity memory (`Chat.sessionMemory`) strictly capped at **Today + Yesterday** (`yesterdayDate` + concise `yesterdaySummary`, plus `todayDate` + `todayTimeline`, `currentLocation`, `currentCompany`).
+  - Zero-cost deterministic local layer handles date rollover, older-than-yesterday pruning, `[EVENT]`/`call` logging, and `Clear chat` reset.
+  - Ultra-low-cost background micro-extractor (`kind: 'session-memory'` on existing `/api/gemini/diary` to preserve Vercel Hobby's 12-function limit, and direct Studio SDK) runs asynchronously after replies only when scene/location cues (>=2 messages), >=8 delta messages, or day rollover warrant it, using `gemini-3.8-flash` (`thinkingLevel: 'minimal'`, `maxOutputTokens: 240`, JSON output). Includes an optional `In-House Local Only (0 AI Cost)` mode.
+  - Viewable and editable per persona inside **Settings** (`SettingsPopover.tsx`) and **Contact Info → Sentience** (`ProfilePanel.tsx`). Manual user edits set `userEditedAt` + `userEditedAfterMessageId` and inject an explicit `USER AUTHORITATIVE CORRECTION` guardrail so the AI treats user corrections as ground truth and never clobbers in-flight edits.
+  - Preserved in `PersonaBackupData` (`utils/personaBackup.ts`) and cleared in `handleClearChat`.
+- **Retry & Edit Recent Chats with Optional Hint (`utils/retryTurn.ts`, `utils/offlineQueue.ts`, `components/ChatWindow.tsx`, `App.tsx`)**:
+  - Added a `RotateCcw` (**Retry / Edit & Retry**) action in the touch-and-hold selection bar (with responsive horizontal overflow on narrow mobile widths) for failed user messages, the latest user turn (stranded or answered), and the latest trailing persona reply turn.
+  - Opens a lightweight modal allowing optional editing of recent/failed user message text plus an optional creative roleplay hint/direction (`buildRetryHintContext`), alongside instant one-tap retry. Re-enqueues retried turns via `requeueTurnForRetry` for durable failure recovery.
+  - Note: Pre-read message editing/pause lock was intentionally omitted per owner preference to preserve fast speculative reply speed; Edit & Retry covers revisions cleanly.
+- **Permanent Failed-Message Deletion (`utils/offlineQueue.ts`, `App.tsx`)**:
+  - Fixed bug where deleting failed messages removed them from React state while `pending_outbox` / `synced_background` resurrected them on the 5-second `flushOfflineQueue` poll. Added atomic `removeOfflineMessages(chatId, messageIds)` and `deletedMessageIdsRef` guards, synchronous `commitChatUpdate` in `handleDeleteMessages`, and `clearOfflineDataForChat` in `handleDeleteChat`.
+- **Instant Online Read & Dynamic Online Presence Fixes (`App.tsx`, `SettingsPopover.tsx`)**:
+  - Applied instant read (`status: 'read'`) and zero-delay fast dispatch whenever the persona is online or actively busy (`isPersonaPresent`: `'online' | 'typing...' | 'recording audio...'`) across **both** Dynamic Online & Fast Chat mode and Normal mode (single and group chats).
+  - Fixed dynamic-presence issues: cleared stale persisted `'online'`/`'typing...'`/`'recording audio...'` states to `'offline'` on startup hydration, made `setChatStatus` & `sendMessageToChat` update `chatsRef.current` synchronously, reduced occupied follow-up poll from 1000ms to 150ms, and surfaced group `'online'` presence before typing.
+- **Voice Note Recording Quality Fix & System Sound Capture (`utils/audio.ts`, `components/MessageInput.tsx`, `components/SettingsPopover.tsx`, `App.tsx`)**:
+  - Isolated voice-note recording from call audio mode: suspends `App.tsx`'s idle UI sound `AudioContext` on record start (`wassap:voice-record-start`), pauses competing `<audio>`/`<video>` playback, fixes `cancelRecording` / chat-switch / unmount cleanup so mic tracks never stay open or save 0-byte blobs, and adds a **Voice Note Microphone** selector (`listAudioInputDevices`) so Bluetooth headset users can pick a built-in mic to avoid triggering headset HFP call-mode degradation.
+  - Added optional **Capture System Sound in Voice Notes** (`createVoiceNoteRecorder` mixing `getUserMedia` + `getDisplayMedia` audio via `AudioContext` `playback` latency mode, stopping unused video tracks immediately) in Settings and the composer attachment tray on supported desktop browsers (cleanly feature-detected and disabled with notice on unsupported mobile browsers).
+- **Release & Verification**:
+  - Bumped release labels, manifest, metadata, `UpdatesPanel.tsx`, and SW cache (`wassap-shell-v28`) to `v1.9.9.9`.
+  - Verified `npm test` (101/101 passing), `npm run typecheck` (`tsc --noEmit` 0 errors), `npm run build`, local production `scripts/release-smoke.mjs` (0 failures, 12 Vercel functions under `api/`), and headless Chromium regressions (`tests/v1999.browser.js`, `tests/retry-fallback.browser.js`, `tests/fast-chat.browser.js`, `tests/recording.browser.js`). Physical handset Bluetooth/mobile mic comparison and live paid-API session-memory extraction remain for owner verification after deploying.
 
 ### Cloud Save Slots, Gemini 4 Models, Diary Semantic Recollection, Video Messaging & Chat Export (24 November 2026)
 - **Three Supported Text Models**:
