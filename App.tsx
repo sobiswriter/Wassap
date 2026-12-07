@@ -323,41 +323,78 @@ const showNotification = async (title: string, options: NotificationOptions & { 
 let audioBufferCache: AudioBuffer | null = null;
 let incomingAudioBufferCache: AudioBuffer | null = null;
 let sentAudioBufferCache: AudioBuffer | null = null;
+let incomingRawAudio: ArrayBuffer | null = null;
+let sentRawAudio: ArrayBuffer | null = null;
 let audioContextInstance: AudioContext | null = null;
+let isMicCaptureActive = false;
+let micCaptureEndedAt = 0;
+
+const closeUiAudioContext = async (): Promise<void> => {
+  const ctx = audioContextInstance;
+  audioContextInstance = null;
+  audioBufferCache = null;
+  incomingAudioBufferCache = null;
+  sentAudioBufferCache = null;
+  if (ctx && ctx.state !== 'closed') {
+    try {
+      await ctx.close();
+    } catch {}
+  }
+};
+
+const canUseUiAudioContext = (): boolean => {
+  if (isMicCaptureActive) return false;
+  if (micCaptureEndedAt && Date.now() - micCaptureEndedAt < 500) return false;
+  return true;
+};
 
 const getAudioContext = () => {
-  if (typeof window === 'undefined') return null;
+  if (typeof window === 'undefined' || !canUseUiAudioContext()) return null;
+  if (audioContextInstance && audioContextInstance.state === 'closed') {
+    audioContextInstance = null;
+  }
   if (!audioContextInstance) {
     const AudioContextClass = window.AudioContext || (window as any).webkitAudioContext;
     if (AudioContextClass) {
-      audioContextInstance = new AudioContextClass();
+      audioContextInstance = new AudioContextClass({ latencyHint: 'playback' });
     }
   }
   return audioContextInstance;
 };
 
+const ensureIncomingBuffer = async (ctx: AudioContext): Promise<AudioBuffer | null> => {
+  if (incomingAudioBufferCache) return incomingAudioBufferCache;
+  if (!incomingRawAudio) {
+    const res = await fetch('/whatapp.wav', { cache: 'no-cache' });
+    incomingRawAudio = await res.arrayBuffer();
+  }
+  const decoded = await ctx.decodeAudioData(incomingRawAudio.slice(0));
+  audioBufferCache = decoded;
+  incomingAudioBufferCache = decoded;
+  return decoded;
+};
+
+const ensureSentBuffer = async (ctx: AudioContext): Promise<AudioBuffer | null> => {
+  if (sentAudioBufferCache) return sentAudioBufferCache;
+  if (!sentRawAudio) {
+    const res = await fetch('/msgsentpop.mp3', { cache: 'no-cache' });
+    sentRawAudio = await res.arrayBuffer();
+  }
+  const decoded = await ctx.decodeAudioData(sentRawAudio.slice(0));
+  sentAudioBufferCache = decoded;
+  return decoded;
+};
+
 const preloadAudioBuffers = async () => {
   try {
-    const ctx = getAudioContext();
-    if (!ctx) return;
-
-    // 1. Preload incoming message sound (/whatapp.wav)
     fetch('/whatapp.wav', { cache: 'no-cache' })
       .then(res => res.arrayBuffer())
-      .then(arrayBuffer => ctx.decodeAudioData(arrayBuffer))
-      .then(buffer => {
-        audioBufferCache = buffer;
-        incomingAudioBufferCache = buffer;
-      })
+      .then(buf => { incomingRawAudio = buf; })
       .catch(e => console.warn("Incoming audio buffer preload fallback:", e));
 
-    // 2. Preload sent message pop sound (/msgsentpop.mp3)
     fetch('/msgsentpop.mp3', { cache: 'no-cache' })
       .then(res => res.arrayBuffer())
-      .then(arrayBuffer => ctx.decodeAudioData(arrayBuffer))
-      .then(buffer => {
-        sentAudioBufferCache = buffer;
-      })
+      .then(buf => { sentRawAudio = buf; })
       .catch(e => console.warn("Sent audio buffer preload fallback:", e));
   } catch (e) {
     console.warn("Audio buffer preload fallback:", e);
@@ -365,11 +402,16 @@ const preloadAudioBuffers = async () => {
 };
 
 if (typeof window !== 'undefined') {
-  preloadAudioBuffers();
+  void preloadAudioBuffers();
+  (window as any).__wassapPrepareAudioForCapture = () => {
+    isMicCaptureActive = true;
+    return closeUiAudioContext();
+  };
   const unlockCtx = () => {
+    if (!canUseUiAudioContext()) return;
     const ctx = getAudioContext();
     if (ctx && ctx.state === 'suspended') {
-      ctx.resume();
+      void ctx.resume().catch(() => {});
     }
     window.removeEventListener('click', unlockCtx);
     window.removeEventListener('keydown', unlockCtx);
@@ -379,34 +421,67 @@ if (typeof window !== 'undefined') {
   window.addEventListener('keydown', unlockCtx);
   window.addEventListener('touchstart', unlockCtx);
   window.addEventListener('wassap:voice-record-start', () => {
-    if (audioContextInstance && audioContextInstance.state === 'running') {
-      void audioContextInstance.suspend().catch(() => {});
+    isMicCaptureActive = true;
+    void closeUiAudioContext();
+  });
+  window.addEventListener('wassap:voice-record-end', () => {
+    isMicCaptureActive = false;
+    micCaptureEndedAt = Date.now();
+    void closeUiAudioContext();
+  });
+  window.addEventListener('wassap:call-start', () => {
+    isMicCaptureActive = true;
+    void closeUiAudioContext();
+  });
+  window.addEventListener('wassap:call-end', () => {
+    isMicCaptureActive = false;
+    micCaptureEndedAt = Date.now();
+    void closeUiAudioContext();
+  });
+  window.addEventListener('pagehide', () => {
+    void closeUiAudioContext();
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') {
+      void closeUiAudioContext();
     }
   });
 }
 
 const playIncomingMessageSound = () => {
   if (typeof document !== 'undefined' && document.hidden) return; // Only play sound when actively in the app!
+  if (isMicCaptureActive) return;
 
-  // 1. Primary: Web Audio API (instant 0ms, bypasses browser element locks, mixes simultaneously)
+  // 1. Primary: Web Audio API (when outside mic-capture cooldown)
   try {
     const ctx = getAudioContext();
-    const buffer = incomingAudioBufferCache || audioBufferCache;
-    if (ctx && buffer) {
+    if (ctx) {
       if (ctx.state === 'suspended') {
-        ctx.resume();
+        void ctx.resume().catch(() => {});
       }
-      const source = ctx.createBufferSource();
-      source.buffer = buffer;
-      source.connect(ctx.destination);
-      source.start(0);
+      const buffer = incomingAudioBufferCache || audioBufferCache;
+      if (buffer) {
+        const source = ctx.createBufferSource();
+        source.buffer = buffer;
+        source.connect(ctx.destination);
+        source.start(0);
+        return;
+      }
+      void ensureIncomingBuffer(ctx).then(decoded => {
+        if (decoded && canUseUiAudioContext() && audioContextInstance === ctx && ctx.state !== 'closed') {
+          const source = ctx.createBufferSource();
+          source.buffer = decoded;
+          source.connect(ctx.destination);
+          source.start(0);
+        }
+      }).catch(() => {});
       return;
     }
   } catch (e) {
     console.warn("Web Audio API play failed, falling back to HTML5 Audio", e);
   }
 
-  // 2. Fallback: HTML5 Audio
+  // 2. Fallback: HTML5 Audio (uses standard media route cleanly during SCO settle)
   try {
     const audio = new Audio('/whatapp.wav');
     audio.volume = 1;
@@ -418,21 +493,36 @@ const playIncomingMessageSound = () => {
 
 const playSentMessageSound = () => {
   if (typeof document !== 'undefined' && document.hidden) return; // Only play sound when actively in the app!
+  if (isMicCaptureActive) return;
 
-  // 1. Primary: Web Audio API (instant 0ms, zero latency, mixes simultaneously)
+  // 1. Primary: Web Audio API (when outside mic-capture cooldown)
   try {
     const ctx = getAudioContext();
-    if (ctx && sentAudioBufferCache) {
+    if (ctx) {
       if (ctx.state === 'suspended') {
-        ctx.resume();
+        void ctx.resume().catch(() => {});
       }
-      const source = ctx.createBufferSource();
-      source.buffer = sentAudioBufferCache;
-      const gainNode = ctx.createGain();
-      gainNode.gain.value = 0.85;
-      source.connect(gainNode);
-      gainNode.connect(ctx.destination);
-      source.start(0);
+      if (sentAudioBufferCache) {
+        const source = ctx.createBufferSource();
+        source.buffer = sentAudioBufferCache;
+        const gainNode = ctx.createGain();
+        gainNode.gain.value = 0.85;
+        source.connect(gainNode);
+        gainNode.connect(ctx.destination);
+        source.start(0);
+        return;
+      }
+      void ensureSentBuffer(ctx).then(decoded => {
+        if (decoded && canUseUiAudioContext() && audioContextInstance === ctx && ctx.state !== 'closed') {
+          const source = ctx.createBufferSource();
+          source.buffer = decoded;
+          const gainNode = ctx.createGain();
+          gainNode.gain.value = 0.85;
+          source.connect(gainNode);
+          gainNode.connect(ctx.destination);
+          source.start(0);
+        }
+      }).catch(() => {});
       return;
     }
   } catch (e) {

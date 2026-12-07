@@ -403,6 +403,7 @@ export class PersonaCall {
     document.removeEventListener('visibilitychange', this.visible); window.removeEventListener('pagehide', this.pagehide);
     document.removeEventListener('play', this.otherAudio, true);
     try { this.mediaHandlers.forEach(name => navigator.mediaSession.setActionHandler(name as MediaSessionAction, null)); (navigator.mediaSession as any)?.setMicrophoneActive?.(false); } catch {}
+    try { window.dispatchEvent(new Event('wassap:call-end')); } catch {}
     const turns = [...this.snapshot.turns];
     if (this.input.trim()) turns.push({ speaker: 'me', text: this.input.trim() });
     if (this.output.trim()) turns.push({ speaker: 'other', text: this.output.trim(), interrupted: true });

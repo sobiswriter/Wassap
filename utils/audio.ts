@@ -4,13 +4,100 @@
 
 export interface MicrophoneRecorderOptions {
   deviceId?: string;
+  avoidBluetoothSco?: boolean;
 }
+
+export type VoiceCaptureRoute = 'default' | 'built-in' | 'bluetooth';
 
 export interface VoiceNoteRecorderHandle {
   recorder: MediaRecorder;
   cleanup: () => void;
   includesSystemAudio: boolean;
   systemAudioTrack?: MediaStreamTrack;
+  captureRoute?: VoiceCaptureRoute;
+  usedPhoneMicToAvoidBluetooth?: boolean;
+}
+
+const BLUETOOTH_AUDIO_LABEL_PATTERN = /\b(bluetooth|bt|hfp|sco|hands-?free|headset|earbuds?|buds|airpods|wireless|tws)\b/i;
+const PRIMARY_BUILTIN_MIC_LABEL_PATTERN = /\b(speakerphone|built-?in|internal|phone\s*mic|bottom|main|handset|back\s*mic|front\s*mic)\b/i;
+const SECONDARY_BUILTIN_MIC_LABEL_PATTERN = /\b(microphone|mic|android)\b/i;
+const EXTERNAL_NON_BT_LABEL_PATTERN = /\b(usb|wired|headphone|external|line\s*in|hdmi|cable|earpiece)\b/i;
+
+export function isBluetoothAudioLabel(label?: string | null): boolean {
+  if (!label) return false;
+  return BLUETOOTH_AUDIO_LABEL_PATTERN.test(label);
+}
+
+export function isBuiltInPhoneMicDevice(device: Pick<MediaDeviceInfo, 'deviceId' | 'label'>): boolean {
+  const label = (device.label || '').trim();
+  if (!label) return false;
+  if (device.deviceId === 'default' || device.deviceId === 'communications') return false;
+  if (isBluetoothAudioLabel(label)) return false;
+  if (EXTERNAL_NON_BT_LABEL_PATTERN.test(label)) return false;
+  return true;
+}
+
+export function findPreferredBuiltInMic(devices: Array<Pick<MediaDeviceInfo, 'deviceId' | 'kind' | 'label'>>): Pick<MediaDeviceInfo, 'deviceId' | 'kind' | 'label'> | undefined {
+  const inputs = devices.filter(d => d.kind === 'audioinput' && isBuiltInPhoneMicDevice(d));
+  if (inputs.length === 0) return undefined;
+  return (
+    inputs.find(d => PRIMARY_BUILTIN_MIC_LABEL_PATTERN.test(d.label)) ||
+    inputs.find(d => SECONDARY_BUILTIN_MIC_LABEL_PATTERN.test(d.label)) ||
+    inputs[0]
+  );
+}
+
+export function selectVoiceNoteInputDevice(
+  devices: Array<Pick<MediaDeviceInfo, 'deviceId' | 'kind' | 'label'>>,
+  options?: { preferredDeviceId?: string; avoidBluetoothSco?: boolean }
+): {
+  targetDeviceId?: string;
+  hasBluetoothDevice: boolean;
+  bluetoothRouteExpected: boolean;
+  usedPhoneMicToAvoidBluetooth: boolean;
+} {
+  const inputs = devices.filter(d => d.kind === 'audioinput');
+  const hasBluetoothDevice = inputs.some(d => isBluetoothAudioLabel(d.label));
+  const preferredId = options?.preferredDeviceId && options.preferredDeviceId !== 'default'
+    ? options.preferredDeviceId
+    : undefined;
+
+  if (preferredId) {
+    const match = inputs.find(d => d.deviceId === preferredId);
+    const bluetoothSelected = match ? isBluetoothAudioLabel(match.label) : false;
+    return {
+      targetDeviceId: preferredId,
+      hasBluetoothDevice,
+      bluetoothRouteExpected: bluetoothSelected,
+      usedPhoneMicToAvoidBluetooth: false,
+    };
+  }
+
+  const avoidBt = options?.avoidBluetoothSco !== false;
+  if (avoidBt && hasBluetoothDevice) {
+    const builtInMic = findPreferredBuiltInMic(inputs);
+    if (builtInMic?.deviceId) {
+      return {
+        targetDeviceId: builtInMic.deviceId,
+        hasBluetoothDevice: true,
+        bluetoothRouteExpected: false,
+        usedPhoneMicToAvoidBluetooth: true,
+      };
+    }
+    return {
+      targetDeviceId: undefined,
+      hasBluetoothDevice: true,
+      bluetoothRouteExpected: true,
+      usedPhoneMicToAvoidBluetooth: false,
+    };
+  }
+
+  return {
+    targetDeviceId: undefined,
+    hasBluetoothDevice,
+    bluetoothRouteExpected: hasBluetoothDevice,
+    usedPhoneMicToAvoidBluetooth: false,
+  };
 }
 
 export function supportsSystemAudioCapture(): boolean {
@@ -29,10 +116,17 @@ export async function listAudioInputDevices(): Promise<MediaDeviceInfo[]> {
   }
 }
 
-export function pauseCompetingPlaybackForRecording(): void {
-  if (typeof window !== 'undefined') {
-    window.dispatchEvent(new Event('wassap:voice-record-start'));
+function dispatchWindowEventSafe(name: string): void {
+  if (typeof window === 'undefined' || typeof window.dispatchEvent !== 'function' || typeof Event !== 'function') {
+    return;
   }
+  try {
+    window.dispatchEvent(new Event(name));
+  } catch {}
+}
+
+export function pauseCompetingPlaybackForRecording(): void {
+  dispatchWindowEventSafe('wassap:voice-record-start');
   if (typeof document !== 'undefined') {
     document.querySelectorAll<HTMLMediaElement>('audio,video').forEach(el => {
       try {
@@ -42,43 +136,141 @@ export function pauseCompetingPlaybackForRecording(): void {
   }
 }
 
-function buildMicAudioConstraints(deviceId?: string): MediaTrackConstraints {
-  const base: MediaTrackConstraints = {
-    sampleRate: { ideal: 48000 },
-    channelCount: { ideal: 1 },
-    // Voice recordings do not need the speech processing used by two-way calls.
-    echoCancellation: false,
-    noiseSuppression: false,
-    autoGainControl: false
-  };
+async function releaseAudioForRecording(): Promise<void> {
+  pauseCompetingPlaybackForRecording();
+  if (typeof window !== 'undefined') {
+    const prepare = (window as any).__wassapPrepareAudioForCapture;
+    if (typeof prepare === 'function') {
+      try {
+        await Promise.race([
+          Promise.resolve(prepare()),
+          new Promise<void>(resolve => setTimeout(resolve, 120)),
+        ]);
+      } catch {}
+    }
+  }
+}
+
+function buildMicAudioConstraints(deviceId?: string, options?: { bluetoothRouteActive?: boolean }): MediaTrackConstraints {
+  const base: MediaTrackConstraints = options?.bluetoothRouteActive
+    ? {
+        // Bluetooth HFP/SCO runs natively at 8kHz/16kHz; forcing 48kHz causes HAL resampling glitches on Android.
+        channelCount: { ideal: 1 },
+        echoCancellation: false,
+        noiseSuppression: false,
+        autoGainControl: false,
+      }
+    : {
+        sampleRate: { ideal: 48000 },
+        channelCount: { ideal: 1 },
+        // Voice recordings do not need the speech processing used by two-way calls.
+        echoCancellation: false,
+        noiseSuppression: false,
+        autoGainControl: false,
+      };
   if (deviceId && deviceId !== 'default') {
     base.deviceId = { exact: deviceId };
   }
   return base;
 }
 
-async function openMicrophoneStream(deviceId?: string): Promise<MediaStream> {
+interface OpenedMicStream {
+  stream: MediaStream;
+  route: VoiceCaptureRoute;
+  usedPhoneMicToAvoidBluetooth: boolean;
+}
+
+async function requestMicWithFallback(deviceId?: string, bluetoothRouteActive = false): Promise<MediaStream> {
   try {
     return await navigator.mediaDevices.getUserMedia({
-      audio: buildMicAudioConstraints(deviceId)
+      audio: buildMicAudioConstraints(deviceId, { bluetoothRouteActive })
     });
   } catch (err) {
     // Fallback to default microphone if a previously saved deviceId was disconnected
     if (deviceId && deviceId !== 'default') {
       return await navigator.mediaDevices.getUserMedia({
-        audio: buildMicAudioConstraints()
+        audio: buildMicAudioConstraints(undefined, { bluetoothRouteActive })
       });
     }
     throw err;
   }
 }
 
+async function openMicrophoneStreamWithDetails(options?: MicrophoneRecorderOptions): Promise<OpenedMicStream> {
+  const devices = await listAudioInputDevices();
+  const selection = selectVoiceNoteInputDevice(devices, {
+    preferredDeviceId: options?.deviceId,
+    avoidBluetoothSco: options?.avoidBluetoothSco,
+  });
+
+  const stream = await requestMicWithFallback(selection.targetDeviceId, selection.bluetoothRouteExpected);
+  const track = stream.getAudioTracks?.()[0];
+  const trackLabel = track?.label || '';
+
+  // If permission was just granted for the first time (labels were previously empty) and Android auto-routed
+  // onto a Bluetooth headset while a built-in phone mic is actually available, release SCO cleanly and switch.
+  if (
+    !options?.deviceId &&
+    options?.avoidBluetoothSco !== false &&
+    !selection.usedPhoneMicToAvoidBluetooth &&
+    isBluetoothAudioLabel(trackLabel)
+  ) {
+    const freshDevices = await listAudioInputDevices();
+    const builtInMic = findPreferredBuiltInMic(freshDevices);
+    if (builtInMic?.deviceId) {
+      try {
+        stream.getTracks().forEach(t => t.stop());
+      } catch {}
+      await new Promise<void>(resolve => setTimeout(resolve, 220));
+      const phoneStream = await requestMicWithFallback(builtInMic.deviceId, false);
+      return {
+        stream: phoneStream,
+        route: 'built-in',
+        usedPhoneMicToAvoidBluetooth: true,
+      };
+    }
+  }
+
+  const actualIsBluetooth = isBluetoothAudioLabel(trackLabel) || selection.bluetoothRouteExpected;
+  return {
+    stream,
+    route: selection.usedPhoneMicToAvoidBluetooth
+      ? 'built-in'
+      : actualIsBluetooth
+        ? 'bluetooth'
+        : 'default',
+    usedPhoneMicToAvoidBluetooth: selection.usedPhoneMicToAvoidBluetooth,
+  };
+}
+
+function createMediaRecorderForRoute(stream: MediaStream, route: VoiceCaptureRoute): MediaRecorder {
+  if (route === 'bluetooth') {
+    const supportedMime =
+      typeof MediaRecorder.isTypeSupported === 'function'
+        ? (MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
+            ? 'audio/webm;codecs=opus'
+            : MediaRecorder.isTypeSupported('audio/mp4')
+              ? 'audio/mp4'
+              : undefined)
+        : undefined;
+    try {
+      return new MediaRecorder(stream, {
+        ...(supportedMime ? { mimeType: supportedMime } : {}),
+        audioBitsPerSecond: 64000,
+      });
+    } catch {
+      return new MediaRecorder(stream);
+    }
+  }
+  return new MediaRecorder(stream, { audioBitsPerSecond: 192000 });
+}
+
 export async function createMicrophoneRecorder(options?: MicrophoneRecorderOptions): Promise<MediaRecorder> {
-  const stream = await openMicrophoneStream(options?.deviceId);
+  const opened = await openMicrophoneStreamWithDetails(options);
   try {
-    return new MediaRecorder(stream, { audioBitsPerSecond: 192000 });
+    return createMediaRecorderForRoute(opened.stream, opened.route);
   } catch (error) {
-    stream.getTracks().forEach(track => track.stop());
+    opened.stream.getTracks().forEach(track => track.stop());
     throw error;
   }
 }
@@ -86,36 +278,67 @@ export async function createMicrophoneRecorder(options?: MicrophoneRecorderOptio
 export async function createVoiceNoteRecorder(options?: {
   deviceId?: string;
   includeSystemAudio?: boolean;
+  avoidBluetoothSco?: boolean;
 }): Promise<VoiceNoteRecorderHandle> {
-  pauseCompetingPlaybackForRecording();
+  await releaseAudioForRecording();
 
   if (!options?.includeSystemAudio) {
-    const recorder = await createMicrophoneRecorder(options?.deviceId ? { deviceId: options.deviceId } : undefined);
+    const opened = await openMicrophoneStreamWithDetails({
+      deviceId: options?.deviceId,
+      avoidBluetoothSco: options?.avoidBluetoothSco,
+    });
+    let recorder: MediaRecorder;
+    try {
+      recorder = createMediaRecorderForRoute(opened.stream, opened.route);
+    } catch (error) {
+      opened.stream.getTracks().forEach(track => track.stop());
+      dispatchWindowEventSafe('wassap:voice-record-end');
+      throw error;
+    }
+
+    let cleaned = false;
     return {
       recorder,
       includesSystemAudio: false,
+      captureRoute: opened.route,
+      usedPhoneMicToAvoidBluetooth: opened.usedPhoneMicToAvoidBluetooth,
       cleanup: () => {
+        if (cleaned) return;
+        cleaned = true;
         try {
-          recorder.stream.getTracks().forEach(track => track.stop());
+          opened.stream.getTracks().forEach(track => track.stop());
         } catch {}
+        try {
+          if (typeof navigator !== 'undefined') {
+            (navigator.mediaSession as any)?.setMicrophoneActive?.(false);
+          }
+        } catch {}
+        dispatchWindowEventSafe('wassap:voice-record-end');
       }
     };
   }
 
   if (!supportsSystemAudioCapture()) {
+    dispatchWindowEventSafe('wassap:voice-record-end');
     throw new Error('System audio capture is not supported in this browser. Turn off System Audio or use a desktop Chromium browser.');
   }
 
-  const displayStream = await navigator.mediaDevices.getDisplayMedia({
-    video: true,
-    audio: {
-      echoCancellation: false,
-      noiseSuppression: false,
-      autoGainControl: false
-    } as any,
-    systemAudio: 'include',
-    suppressLocalAudioPlayback: false
-  } as any);
+  let displayStream: MediaStream;
+  try {
+    displayStream = await navigator.mediaDevices.getDisplayMedia({
+      video: true,
+      audio: {
+        echoCancellation: false,
+        noiseSuppression: false,
+        autoGainControl: false
+      } as any,
+      systemAudio: 'include',
+      suppressLocalAudioPlayback: false
+    } as any);
+  } catch (err) {
+    dispatchWindowEventSafe('wassap:voice-record-end');
+    throw err;
+  }
 
   // We only capture audio; stop the screen video track right away so no video frames are processed.
   displayStream.getVideoTracks().forEach(track => {
@@ -128,16 +351,22 @@ export async function createVoiceNoteRecorder(options?: {
   const systemAudioTrack = displayStream.getAudioTracks()[0];
   if (!systemAudioTrack) {
     displayStream.getTracks().forEach(track => track.stop());
+    dispatchWindowEventSafe('wassap:voice-record-end');
     throw new Error('No system or tab audio was shared. Check "Share audio" in the browser picker and try again.');
   }
 
-  let micStream: MediaStream;
+  let openedMic: OpenedMicStream;
   try {
-    micStream = await openMicrophoneStream(options?.deviceId);
+    openedMic = await openMicrophoneStreamWithDetails({
+      deviceId: options?.deviceId,
+      avoidBluetoothSco: options?.avoidBluetoothSco,
+    });
   } catch (err) {
     displayStream.getTracks().forEach(track => track.stop());
+    dispatchWindowEventSafe('wassap:voice-record-end');
     throw err;
   }
+  const micStream = openedMic.stream;
 
   const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
   const mixerCtx: AudioContext = new AudioCtx({ sampleRate: 48000, latencyHint: 'playback' });
@@ -156,7 +385,10 @@ export async function createVoiceNoteRecorder(options?: {
   sysGain.gain.value = 0.9;
   sysSource.connect(sysGain).connect(destination);
 
+  let cleaned = false;
   const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
     try { micSource.disconnect(); } catch {}
     try { sysSource.disconnect(); } catch {}
     try { micGain.disconnect(); } catch {}
@@ -165,14 +397,22 @@ export async function createVoiceNoteRecorder(options?: {
     try { displayStream.getTracks().forEach(track => track.stop()); } catch {}
     try { destination.stream.getTracks().forEach(track => track.stop()); } catch {}
     try { void mixerCtx.close(); } catch {}
+    try {
+      if (typeof navigator !== 'undefined') {
+        (navigator.mediaSession as any)?.setMicrophoneActive?.(false);
+      }
+    } catch {}
+    dispatchWindowEventSafe('wassap:voice-record-end');
   };
 
   try {
-    const mixedRecorder = new MediaRecorder(destination.stream, { audioBitsPerSecond: 192000 });
+    const mixedRecorder = createMediaRecorderForRoute(destination.stream, openedMic.route);
     return {
       recorder: mixedRecorder,
       includesSystemAudio: true,
       systemAudioTrack,
+      captureRoute: openedMic.route,
+      usedPhoneMicToAvoidBluetooth: openedMic.usedPhoneMicToAvoidBluetooth,
       cleanup
     };
   } catch (error) {

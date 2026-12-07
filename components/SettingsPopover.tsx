@@ -1202,13 +1202,48 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
               onChange={(e) => setDraftSettings({ ...draftSettings, voiceNoteMicDeviceId: e.target.value === 'default' ? undefined : e.target.value })}
               className="w-full text-[calc(var(--msg-font-size)-1.5px)] bg-[#f0f2f5] dark:bg-[#202c33] border app-border rounded-lg px-2.5 py-2 text-primary outline-none focus:border-[#00a884]"
             >
-              <option value="default">System Default Microphone</option>
+              <option value="default">
+                {draftSettings.avoidBluetoothScoWhenRecording !== false
+                  ? 'Auto (Prefer Phone Mic over Bluetooth)'
+                  : 'System Default Microphone'}
+              </option>
               {micDevices.filter(d => d.deviceId && d.deviceId !== 'default').map((device, idx) => (
                 <option key={device.deviceId} value={device.deviceId}>
                   {device.label || `Microphone ${idx + 1}`}
                 </option>
               ))}
             </select>
+            {micDevices.length > 0 && micDevices.every(d => !d.label) && (
+              <p className="mt-1 text-[calc(var(--msg-font-size)-3.5px)] text-secondary">
+                Record one voice note or allow mic permission, then tap Refresh to see device names.
+              </p>
+            )}
+          </div>
+
+          <div className="flex items-center justify-between pt-1">
+            <div className="flex items-center gap-3">
+              <Mic size={20} className={draftSettings.avoidBluetoothScoWhenRecording !== false && !draftSettings.voiceNoteMicDeviceId ? "text-[#00a884]" : "text-gray-400"} />
+              <div>
+                <p className="text-[length:var(--msg-font-size)] font-medium">Keep Bluetooth Audio Hi-Fi (Use Phone Mic)</p>
+                <p className="text-[calc(var(--msg-font-size)-2.5px)] text-secondary">
+                  Automatically uses your phone mic when Bluetooth earbuds are connected so media audio stays crisp and does not get stuck in call mode
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              disabled={Boolean(draftSettings.voiceNoteMicDeviceId)}
+              aria-label="Keep Bluetooth Audio Hi-Fi"
+              aria-checked={draftSettings.avoidBluetoothScoWhenRecording !== false}
+              onClick={() => setDraftSettings({
+                ...draftSettings,
+                avoidBluetoothScoWhenRecording: draftSettings.avoidBluetoothScoWhenRecording === false,
+              })}
+              className={`settings-switch w-10 h-5 rounded-full relative cursor-pointer transition-colors disabled:opacity-45 ${draftSettings.avoidBluetoothScoWhenRecording !== false ? 'bg-[#00a884]' : 'bg-gray-400'}`}
+            >
+              <div className={`absolute top-[2px] w-4 h-4 bg-white rounded-full shadow-sm transition-all ${draftSettings.avoidBluetoothScoWhenRecording !== false ? 'left-[22px]' : 'left-[2px]'}`} />
+            </button>
           </div>
 
           <div className="flex items-center justify-between pt-1">

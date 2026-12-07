@@ -4,7 +4,20 @@ async (page) => {
   await context.route('**/api/gemini/auth', route => route.fulfill({ json: { ok: true } }));
   await context.addInitScript(() => {
     localStorage.setItem('whatsapp_chats', JSON.stringify([{ id: 'maya', name: 'Maya', avatar: '/favicon.svg', messages: [], voiceSettings: { frequency: 'off' } }]));
-    Object.defineProperty(navigator.mediaDevices, 'getUserMedia', { value: async constraints => {
+    Object.defineProperty(navigator.mediaDevices, 'getUserMedia', { configurable: true, writable: true, value: async constraints => {
+      if (constraints && constraints.video) {
+        window.__lastCameraConstraints = constraints;
+        window.__videoTracks = window.__videoTracks || [];
+        const canvas = document.createElement('canvas');
+        canvas.width = 320;
+        canvas.height = 240;
+        const cctx = canvas.getContext('2d');
+        cctx.fillStyle = '#21c063';
+        cctx.fillRect(0, 0, 320, 240);
+        const stream = canvas.captureStream(15);
+        stream.getTracks().forEach(t => window.__videoTracks.push(t));
+        return stream;
+      }
       window.__micConstraints = constraints;
       const audio = new AudioContext({ sampleRate: 48000 });
       await audio.resume();
@@ -44,6 +57,32 @@ async (page) => {
     });
     if (result.constraints.sampleRate?.ideal !== 48000 || result.constraints.echoCancellation !== false || result.constraints.noiseSuppression !== false || result.constraints.autoGainControl !== false) throw new Error('Recording used speech-processing defaults');
     if (result.bitrate !== 192000 || result.mime !== result.recorderMime || result.duration < 0.3 || result.rms < 0.05 || !result.stopped) throw new Error(JSON.stringify(result));
+
+    // Verify in-chat Camera opens live camera viewfinder directly (with audio: false & image/* native fallback) instead of gallery
+    const nativeCameraAccept = await screen.locator('input[capture="environment"]').first().getAttribute('accept');
+    if (nativeCameraAccept !== 'image/*') {
+      throw new Error(`Expected native camera input accept="image/*", got ${nativeCameraAccept}`);
+    }
+
+    await screen.getByTitle('Camera', { exact: true }).click();
+    await screen.getByRole('dialog', { name: 'In-chat camera', exact: true }).waitFor();
+    await screen.waitForTimeout(200);
+    const camCheck = await screen.evaluate(() => ({
+      audio: window.__lastCameraConstraints?.audio,
+      facing: window.__lastCameraConstraints?.video?.facingMode,
+    }));
+    if (camCheck.audio !== false) {
+      throw new Error(`Camera capture must request audio: false to protect Bluetooth audio, got ${JSON.stringify(camCheck)}`);
+    }
+    await screen.getByRole('button', { name: 'Take photo', exact: true }).click();
+    await screen.getByAltText('Captured photo preview', { exact: true }).waitFor();
+    await screen.getByRole('button', { name: 'Add Caption', exact: true }).click();
+    await screen.getByText('Photo + Voice Note', { exact: true }).waitFor();
+    const camTracksStopped = await screen.evaluate(() => window.__videoTracks.length > 0 && window.__videoTracks.every(t => t.readyState === 'ended'));
+    if (!camTracksStopped) {
+      throw new Error('Camera video tracks were not stopped after capture');
+    }
+
     return result;
   } finally { await context.close(); }
 }

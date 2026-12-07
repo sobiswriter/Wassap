@@ -241,6 +241,7 @@ export interface AppSettings {
   clientTimeContext?: string;
   giphyApiKey?: string;
   voiceNoteMicDeviceId?: string;
+  avoidBluetoothScoWhenRecording?: boolean;
   includeSystemAudioInVoiceNotes?: boolean;
   sessionMemoryEnabled?: boolean;
   sessionMemoryMode?: 'auto' | 'local';

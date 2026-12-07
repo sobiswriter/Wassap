@@ -194,6 +194,11 @@ async (page) => {
     step = 'open-settings';
     await screen.getByRole('button', { name: 'Settings', exact: true }).click();
     await screen.getByRole('switch', { name: 'Session Working Memory', exact: true }).waitFor();
+    const btSwitch = screen.getByRole('switch', { name: 'Keep Bluetooth Audio Hi-Fi', exact: true });
+    await btSwitch.waitFor();
+    if (await btSwitch.getAttribute('aria-checked') !== 'true') {
+      throw new Error('Expected Keep Bluetooth Audio Hi-Fi switch to default to ON');
+    }
     const settingsEditorCount = await screen.getByPlaceholder('e.g. Cafe near college, My apartment', { exact: true }).count();
     if (settingsEditorCount !== 0) {
       throw new Error(`Expected per-persona Session Memory editor to be removed from Global Settings, found ${settingsEditorCount}`);

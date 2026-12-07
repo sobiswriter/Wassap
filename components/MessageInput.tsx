@@ -6,6 +6,7 @@ import { compressImage } from '../utils/imageCompressor';
 import { createVoiceNoteRecorder, formatAudioDuration, supportsSystemAudioCapture } from '../utils/audio';
 import { triggerHaptic } from '../utils/haptics';
 import { EmojiPickerTray } from './EmojiPickerTray';
+import { CameraCaptureModal } from './CameraCaptureModal';
 
 interface MessageInputProps {
   onSendMessage: (
@@ -57,6 +58,7 @@ export const MessageInput: React.FC<MessageInputProps> = ({ onSendMessage, activ
   const [isRecording, setIsRecording] = useState(false);
   const [recordingDuration, setRecordingDuration] = useState(0);
   const [showEventModal, setShowEventModal] = useState(false);
+  const [showCameraModal, setShowCameraModal] = useState(false);
   const [eventTitle, setEventTitle] = useState('');
   const [eventText, setEventText] = useState('');
   const [eventImage, setEventImage] = useState<FileAttachment | null>(null);
@@ -71,7 +73,9 @@ export const MessageInput: React.FC<MessageInputProps> = ({ onSendMessage, activ
   const recordingWithSystemRef = useRef<boolean>(false);
   const audioChunksRef = useRef<Blob[]>([]);
   const recordingTimerRef = useRef<number | null>(null);
+  const stopFallbackTimerRef = useRef<number | null>(null);
   const [recordingIncludesSystem, setRecordingIncludesSystem] = useState(false);
+  const [recordingBypassedBt, setRecordingBypassedBt] = useState(false);
   const systemAudioSupported = supportsSystemAudioCapture();
 
   const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -99,6 +103,7 @@ export const MessageInput: React.FC<MessageInputProps> = ({ onSendMessage, activ
     setStagedAttachment(null);
     setStagedVoiceNote(null);
     setShowEventModal(false);
+    setShowCameraModal(false);
     setEventTitle('');
     setEventText('');
     setEventImage(null);
@@ -481,21 +486,36 @@ export const MessageInput: React.FC<MessageInputProps> = ({ onSendMessage, activ
   };
 
   useEffect(() => {
-    return () => {
-      if (recordingTimerRef.current) {
-        clearInterval(recordingTimerRef.current);
-        recordingTimerRef.current = null;
+    const cleanupOnLeave = () => {
+      if (stopFallbackTimerRef.current) {
+        clearTimeout(stopFallbackTimerRef.current);
+        stopFallbackTimerRef.current = null;
       }
-      if (mediaRecorderRef.current) {
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
         recordingCancelledRef.current = true;
         mediaRecorderRef.current.onstop = null;
-        try {
-          if (mediaRecorderRef.current.state !== 'inactive') mediaRecorderRef.current.stop();
-        } catch {}
+        try { mediaRecorderRef.current.stop(); } catch {}
         mediaRecorderRef.current = null;
       }
       recorderCleanupRef.current?.();
       recorderCleanupRef.current = null;
+    };
+    const handleVisibility = () => {
+      if (document.visibilityState === 'hidden' && mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+        // Stop cleanly (keeping captured audio) when app goes to background so Android releases mic/SCO right away.
+        stopRecording();
+      }
+    };
+    window.addEventListener('pagehide', cleanupOnLeave);
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      window.removeEventListener('pagehide', cleanupOnLeave);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      if (recordingTimerRef.current) {
+        clearInterval(recordingTimerRef.current);
+        recordingTimerRef.current = null;
+      }
+      cleanupOnLeave();
     };
   }, []);
 
@@ -507,12 +527,14 @@ export const MessageInput: React.FC<MessageInputProps> = ({ onSendMessage, activ
       const handle = await createVoiceNoteRecorder({
         deviceId: settings?.voiceNoteMicDeviceId,
         includeSystemAudio,
+        avoidBluetoothSco: settings?.avoidBluetoothScoWhenRecording !== false,
       });
       const mediaRecorder = handle.recorder;
       recorderCleanupRef.current = handle.cleanup;
       recordingCancelledRef.current = false;
       recordingWithSystemRef.current = handle.includesSystemAudio;
       setRecordingIncludesSystem(handle.includesSystemAudio);
+      setRecordingBypassedBt(Boolean(handle.usedPhoneMicToAvoidBluetooth));
       mediaRecorderRef.current = mediaRecorder;
       audioChunksRef.current = [];
       setRecordingDuration(0);
@@ -537,6 +559,10 @@ export const MessageInput: React.FC<MessageInputProps> = ({ onSendMessage, activ
       };
 
       mediaRecorder.onstop = () => {
+        if (stopFallbackTimerRef.current) {
+          clearTimeout(stopFallbackTimerRef.current);
+          stopFallbackTimerRef.current = null;
+        }
         if (recordingTimerRef.current) {
           clearInterval(recordingTimerRef.current);
           recordingTimerRef.current = null;
@@ -550,6 +576,7 @@ export const MessageInput: React.FC<MessageInputProps> = ({ onSendMessage, activ
         audioChunksRef.current = [];
         setIsRecording(false);
         setRecordingIncludesSystem(false);
+        setRecordingBypassedBt(false);
         setRecordingDuration(0);
 
         if (wasCancelled || chunks.length === 0) return;
@@ -576,19 +603,41 @@ export const MessageInput: React.FC<MessageInputProps> = ({ onSendMessage, activ
       mediaRecorderRef.current = null;
       setIsRecording(false);
       setRecordingIncludesSystem(false);
+      setRecordingBypassedBt(false);
       console.error("Microphone access denied or error:", err);
       setAttachmentError(err?.message || 'Microphone access denied or unavailable.');
     }
   };
 
   const stopRecording = () => {
-    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
-      mediaRecorderRef.current.stop();
+    const recorder = mediaRecorderRef.current;
+    if (recorder && recorder.state !== 'inactive') {
+      if (stopFallbackTimerRef.current) {
+        clearTimeout(stopFallbackTimerRef.current);
+      }
+      // Guarantee OS mic/Bluetooth tracks always release even if a mobile MediaRecorder stalls onstop.
+      stopFallbackTimerRef.current = window.setTimeout(() => {
+        stopFallbackTimerRef.current = null;
+        if (mediaRecorderRef.current === recorder) {
+          mediaRecorderRef.current = null;
+          recorderCleanupRef.current?.();
+          recorderCleanupRef.current = null;
+          setIsRecording(false);
+          setRecordingIncludesSystem(false);
+          setRecordingBypassedBt(false);
+          setRecordingDuration(0);
+        }
+      }, 700);
+      recorder.stop();
     }
   };
 
   const cancelRecording = () => {
     recordingCancelledRef.current = true;
+    if (stopFallbackTimerRef.current) {
+      clearTimeout(stopFallbackTimerRef.current);
+      stopFallbackTimerRef.current = null;
+    }
     if (recordingTimerRef.current) {
       clearInterval(recordingTimerRef.current);
       recordingTimerRef.current = null;
@@ -607,6 +656,7 @@ export const MessageInput: React.FC<MessageInputProps> = ({ onSendMessage, activ
     audioChunksRef.current = [];
     setIsRecording(false);
     setRecordingIncludesSystem(false);
+    setRecordingBypassedBt(false);
     setRecordingDuration(0);
   };
 
@@ -1002,9 +1052,32 @@ export const MessageInput: React.FC<MessageInputProps> = ({ onSendMessage, activ
         </div>
       )}
 
+      {/* In-Chat Live Camera Capture Modal */}
+      {showCameraModal && (
+        <CameraCaptureModal
+          chatName={chatName}
+          onAttachPhoto={(attachment) => {
+            setStagedAttachment(attachment);
+            inputRef.current?.focus();
+          }}
+          onSendPhotoNow={(attachment) => {
+            triggerHaptic('send');
+            onSendMessage(text.trim(), attachment, replyingTo || undefined);
+            setText('');
+            setStagedAttachment(null);
+            if (onCancelReply) onCancelReply();
+            if (inputRef.current) {
+              inputRef.current.style.height = 'auto';
+            }
+          }}
+          onFallbackNativeCamera={() => cameraInputRef.current?.click()}
+          onClose={() => setShowCameraModal(false)}
+        />
+      )}
+
       {/* Main Input Bar */}
       <div className="composer-bar bg-transparent px-2 py-2 flex items-end gap-2 relative w-full z-40">
-        <input type="file" ref={cameraInputRef} className="hidden" accept="image/*,video/*" capture="environment" onChange={(e) => handleFileSelection(e, 'image')} />
+        <input type="file" ref={cameraInputRef} className="hidden" accept="image/*" capture="environment" onChange={(e) => handleFileSelection(e, 'image')} />
         <input type="file" ref={imageInputRef} className="hidden" accept="image/*,video/*" onChange={(e) => handleFileSelection(e, 'image')} />
         <input type="file" ref={docInputRef} className="hidden" accept=".pdf,.doc,.docx,.txt,.md,.xlsx,.pptx" onChange={(e) => handleFileSelection(e, 'document')} />
         <input type="file" ref={audioInputRef} className="hidden" accept="audio/*" onChange={(e) => handleFileSelection(e, 'audio')} />
@@ -1022,7 +1095,11 @@ export const MessageInput: React.FC<MessageInputProps> = ({ onSendMessage, activ
                 <span className="text-[12px] text-secondary hidden sm:inline ml-2 animate-pulse">
                   {stagedAttachment?.type === 'image'
                     ? 'Recording voice note for attached photo...'
-                    : (recordingIncludesSystem ? 'Recording mic + system audio...' : 'Recording audio...')}
+                    : recordingIncludesSystem
+                      ? 'Recording mic + system audio...'
+                      : recordingBypassedBt
+                        ? 'Recording phone mic (earbuds hi-fi)...'
+                        : 'Recording audio...'}
                 </span>
               </div>
               <div className="flex items-center gap-3">
@@ -1102,7 +1179,13 @@ export const MessageInput: React.FC<MessageInputProps> = ({ onSendMessage, activ
 
                 <button
                   type="button"
-                  onClick={() => cameraInputRef.current?.click()}
+                  onClick={() => {
+                    triggerHaptic('tap');
+                    setShowAttachmentMenu(false);
+                    setShowEmojiPicker(false);
+                    inputRef.current?.blur();
+                    setShowCameraModal(true);
+                  }}
                   className="icon-button composer-camera transition-colors active:scale-95"
                   title="Camera"
                 >
@@ -1166,7 +1249,7 @@ export const MessageInput: React.FC<MessageInputProps> = ({ onSendMessage, activ
               </button>
 
               {/* Camera */}
-              <button type="button" className="flex flex-col items-center gap-1.5 cursor-pointer group rounded-xl py-1 touch-card" onClick={() => { setShowAttachmentMenu(false); cameraInputRef.current?.click(); }}>
+              <button type="button" className="flex flex-col items-center gap-1.5 cursor-pointer group rounded-xl py-1 touch-card" onClick={() => { setShowAttachmentMenu(false); setShowCameraModal(true); }}>
                 <div className="attachment-icon flex items-center justify-center">
                   <Camera size={26} strokeWidth={2} />
                 </div>
