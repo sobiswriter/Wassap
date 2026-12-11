@@ -4,6 +4,7 @@ export { isPasscodeValid };
 import type { IncomingMessage, ServerResponse } from 'http';
 import { 
   handleVertexChat, 
+  handleVertexAudioTranscribe,
   handleVertexDiary, 
   handleVertexTTS, 
   handleVertexImageSynthesis, 
@@ -79,6 +80,16 @@ export async function handleGeminiApiMiddleware(
           error: "Built-in Cloud (Vertex AI) is locked behind password protection. Please enter the passcode in Settings.",
           code: "LOCKED"
         });
+        return;
+      }
+
+      if (payload?.action === 'transcribe') {
+        const result = await handleVertexAudioTranscribe(payload);
+        if (result.ok) {
+          sendJson(res, 200, { ok: true, transcript: result.transcript, model: result.model });
+        } else {
+          sendJson(res, 500, { ok: false, error: result.error });
+        }
         return;
       }
 

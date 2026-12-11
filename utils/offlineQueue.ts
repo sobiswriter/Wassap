@@ -18,8 +18,8 @@ export interface PendingQueueItem {
   nextAttemptAt?: number;
 }
 
-export function retryExpired(item: PendingQueueItem, now = Date.now()): boolean {
-  return (item.attempts || 0) >= 3 || (item.retryStartedAt !== undefined && now - item.retryStartedAt >= 60000);
+export function retryExpired(item: PendingQueueItem, now = Date.now(), ttlMs = 60000): boolean {
+  return (item.attempts || 0) >= 3 || (item.retryStartedAt !== undefined && now - item.retryStartedAt >= ttlMs);
 }
 
 export function pendingDeliveryTurn(items: PendingQueueItem[], stacking: boolean): PendingQueueItem[] {
@@ -34,12 +34,12 @@ export function deliveryHistory(history: Message[], messageIds: string[]): Messa
   return history.slice(0, through + 1).filter(message => message.sender !== 'me' || message.status !== 'failed');
 }
 
-export async function beginPendingAttempt(chatId: string, history: Message[], stacking = true): Promise<{ deadline: number; messageIds: string[] } | undefined> {
+export async function beginPendingAttempt(chatId: string, history: Message[], stacking = true, ttlMs = 60000): Promise<{ deadline: number; messageIds: string[] } | undefined> {
   const ids = new Set(history.map(message => message.id));
   const items = pendingDeliveryTurn((await getPendingMessages()).filter(item => item.chatId === chatId && ids.has(item.id)).sort((a, b) => a.queuedAt - b.queuedAt), stacking);
   if (!items.length) return;
   const now = Date.now();
-  const expired = items.some(item => retryExpired(item, now));
+  const expired = items.some(item => retryExpired(item, now, ttlMs));
   const startedAt = Math.min(...items.map(item => item.retryStartedAt ?? now));
   const deliveryGroupId = items[0].message.deliveryGroupId || items.at(-1)!.id;
   const db = await openOfflineDB();
@@ -48,7 +48,33 @@ export async function beginPendingAttempt(chatId: string, history: Message[], st
     items.forEach(item => tx.objectStore(PENDING_OUTBOX_STORE).put({ ...item, message: { ...item.message, deliveryGroupId }, retryStartedAt: startedAt, attempts: (item.attempts || 0) + 1, nextAttemptAt: now + 15000 }));
     await new Promise<void>((resolve, reject) => { tx.oncomplete = () => resolve(); tx.onerror = tx.onabort = () => reject(tx.error); });
   } finally { db.close(); }
-  return { deadline: expired ? now : startedAt + 60000, messageIds: items.map(item => item.id) };
+  return { deadline: expired ? now : startedAt + ttlMs, messageIds: items.map(item => item.id) };
+}
+
+export async function cacheMessageAudioTranscript(chatId: string, messageId: string, audioTranscript: string, voiceDuration?: number): Promise<void> {
+  if (!chatId || !messageId || !audioTranscript) return;
+  const db = await openOfflineDB();
+  try {
+    const tx = db.transaction(PENDING_OUTBOX_STORE, 'readwrite');
+    const store = tx.objectStore(PENDING_OUTBOX_STORE);
+    const req = store.get(messageId);
+    req.onsuccess = () => {
+      const existing = req.result as PendingQueueItem | undefined;
+      if (existing && existing.chatId === chatId) {
+        store.put({
+          ...existing,
+          message: {
+            ...existing.message,
+            audioTranscript,
+            ...(voiceDuration !== undefined ? { voiceDuration } : {}),
+          },
+        });
+      }
+    };
+    await new Promise<void>((resolve, reject) => { tx.oncomplete = () => resolve(); tx.onerror = tx.onabort = () => reject(tx.error); });
+  } catch {
+    // Non-fatal if item already cleared from pending outbox
+  } finally { db.close(); }
 }
 
 export async function setPendingDeliveryStatus(chatId: string, messageIds: string[], status: 'failed' | 'pending'): Promise<void> {

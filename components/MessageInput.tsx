@@ -4,6 +4,7 @@ import { Smile, SendHorizontal, Image as ImageIcon, FileText, X, Paperclip, Came
 import { FileAttachment, Message, AppSettings } from '../types';
 import { compressImage } from '../utils/imageCompressor';
 import { createVoiceNoteRecorder, formatAudioDuration, supportsSystemAudioCapture } from '../utils/audio';
+import { MAX_UPLOAD_AUDIO_BYTES } from '../utils/longAudio';
 import { triggerHaptic } from '../utils/haptics';
 import { EmojiPickerTray } from './EmojiPickerTray';
 import { CameraCaptureModal } from './CameraCaptureModal';
@@ -440,6 +441,12 @@ export const MessageInput: React.FC<MessageInputProps> = ({ onSendMessage, activ
   const handleFileSelection = async (e: React.ChangeEvent<HTMLInputElement>, type: 'image' | 'document' | 'audio') => {
     const file = e.target.files?.[0];
     if (file) {
+      if (type === 'audio' && file.size > MAX_UPLOAD_AUDIO_BYTES) {
+        setAttachmentError(`Audio file is too large (${Math.round(file.size / (1024 * 1024))} MB). Please keep songs and audio under 45 MB.`);
+        setShowAttachmentMenu(false);
+        e.target.value = '';
+        return;
+      }
       const isVideoFile = file.type.startsWith('video/') || file.name.toLowerCase().endsWith('.mp4') || file.name.toLowerCase().endsWith('.webm');
       if (type === 'image' && !isVideoFile) {
         try {
@@ -993,7 +1000,7 @@ export const MessageInput: React.FC<MessageInputProps> = ({ onSendMessage, activ
                 <Mic size={20} />
               </div>
               <div className="flex flex-col min-w-0 pr-2">
-                <span className="text-[12px] font-semibold text-primary truncate">Voice Note</span>
+                <span className="text-[12px] font-semibold text-primary truncate">{stagedVoiceNote.name || 'Voice Note'}</span>
                 <span className="text-[11px] text-secondary">Audio attached</span>
               </div>
             </div>
@@ -1080,7 +1087,7 @@ export const MessageInput: React.FC<MessageInputProps> = ({ onSendMessage, activ
         <input type="file" ref={cameraInputRef} className="hidden" accept="image/*" capture="environment" onChange={(e) => handleFileSelection(e, 'image')} />
         <input type="file" ref={imageInputRef} className="hidden" accept="image/*,video/*" onChange={(e) => handleFileSelection(e, 'image')} />
         <input type="file" ref={docInputRef} className="hidden" accept=".pdf,.doc,.docx,.txt,.md,.xlsx,.pptx" onChange={(e) => handleFileSelection(e, 'document')} />
-        <input type="file" ref={audioInputRef} className="hidden" accept="audio/*" onChange={(e) => handleFileSelection(e, 'audio')} />
+        <input type="file" ref={audioInputRef} className="hidden" accept="audio/*,.mp3,.m4a,.wav,.ogg,.flac,.aac,.opus,.webm" onChange={(e) => handleFileSelection(e, 'audio')} />
         <input type="file" ref={stickerInputRef} className="hidden" accept="image/*,.webp" onChange={handleStickerFileSelection} />
 
         <div className="flex-1 bg-white dark:bg-[#0b1014] rounded-[24px] flex items-end shadow-[0_1px_2px_rgba(11,20,26,.1)] overflow-hidden min-h-[48px]">

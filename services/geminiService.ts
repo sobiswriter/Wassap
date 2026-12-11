@@ -3,9 +3,10 @@ import { buildPersonaPhotoPrompt } from '../utils/photoPrompt';
 import { GoogleGenAI } from "@google/genai";
 import { UserProfile, AppSettings, HumaneSettings, MemoryBubble, PersonaVoiceSettings, SessionMemoryState } from "../types";
 import { buildSessionMemoryExtractorPrompt, type RolloverResult } from '../utils/sessionMemory';
-import { normalizeTextModel, normalizeImageModel, DEFAULT_IMAGE_MODEL, DEFAULT_VOICE_MODEL, getVoiceDescriptor, DEFAULT_VARY_MESSAGE_LENGTH_PROMPT } from "../constants";
+import { normalizeTextModel, normalizeImageModel, DEFAULT_IMAGE_MODEL, DEFAULT_VOICE_MODEL, getVoiceDescriptor, DEFAULT_VARY_MESSAGE_LENGTH_PROMPT, TRANSCRIPTION_MODEL, TRANSCRIPTION_FALLBACK_MODEL } from "../constants";
 import { getAppTimeContext } from "../utils/dates";
 import { pcmBase64ToWavDataUrl, convertToGeminiVocalTags } from "../utils/audio";
+import { AudioChunkSegment, MAX_INLINE_HISTORY_MEDIA_CHARS } from "../utils/longAudio";
 import { getSavedCustomVoices } from "../utils/customVoices";
 import { selectPersonaVoice, personaVoiceStyle, personaTtsStyle } from '../utils/voiceSelection';
 
@@ -95,7 +96,7 @@ export async function fetchWithTimeout(
  *   text prompt cues like '[IMAGE ATTACHED]' still fire accurately without sending megabytes of dead payload.
  */
 export function sanitizeHistoryForVertex(
-  messageHistory: { text: string; sender: string; senderName?: string; image?: string; audio?: string; isEvent?: boolean; eventTitle?: string; reactions?: string[] }[]
+  messageHistory: { text: string; sender: string; senderName?: string; image?: string; audio?: string; audioTranscript?: string; isEvent?: boolean; eventTitle?: string; reactions?: string[] }[]
 ) {
   if (!Array.isArray(messageHistory)) return [];
 
@@ -103,9 +104,20 @@ export function sanitizeHistoryForVertex(
   const recent = cleanHistory.slice(-30);
 
   const mediaIndices = new Set<number>();
+  let usedInlineChars = 0;
   for (let i = recent.length - 1; i >= Math.max(0, recent.length - 6); i--) {
+    const imgLen = typeof recent[i].image === 'string' && recent[i].image!.startsWith('data:') ? recent[i].image!.length : 0;
+    const audLen = typeof recent[i].audio === 'string' && recent[i].audio!.startsWith('data:') ? recent[i].audio!.length : 0;
+    const entryChars = imgLen + audLen;
     if (recent[i].image || recent[i].audio) {
-      mediaIndices.add(i);
+      // Keep at most 2 media payloads, and never exceed the cumulative byte budget unless this is the newest slot under 2.4MB.
+      if (mediaIndices.size === 0 && entryChars <= 2_400_000) {
+        mediaIndices.add(i);
+        usedInlineChars += entryChars;
+      } else if (mediaIndices.size > 0 && usedInlineChars + entryChars <= MAX_INLINE_HISTORY_MEDIA_CHARS) {
+        mediaIndices.add(i);
+        usedInlineChars += entryChars;
+      }
       if (mediaIndices.size >= 2) break;
     }
   }
@@ -119,6 +131,7 @@ export function sanitizeHistoryForVertex(
       isEvent: m.isEvent,
       eventTitle: (m as any).eventTitle,
       reactions: m.reactions,
+      audioTranscript: m.audioTranscript,
       image: keepMediaData ? m.image : (m.image ? '[ATTACHED]' : undefined),
       audio: keepMediaData ? m.audio : (m.audio ? '[ATTACHED]' : undefined),
     };
@@ -273,12 +286,18 @@ async function fetchVertexChat(payload: any, maxRetries = 1, signal?: AbortSigna
   const failure = () => { if (durable) throw new Error('REPLY_UNAVAILABLE'); return getInCharacterNetworkGlitchExcuse(payload?.responder, lastUserText); };
   const lastUserText = payload?.messageHistory?.filter((m: any) => m.sender === 'me')?.pop()?.text;
 
+  let trimmedOldMedia = false;
+  let strippedBinaryToTranscript = false;
+
   for (let attempt = 1; attempt <= maxRetries + 1; attempt++) {
     if (signal?.aborted) throw signal.reason || new DOMException('Aborted', 'AbortError');
 
     try {
-      // Allow cold starts/model latency without restarting a still-healthy request at 20s.
-      const perAttemptTimeout = attempt === 1 ? 40000 : 10000;
+      const hasAudio = Boolean(payload?.messageHistory?.some((m: any) => typeof m?.audio === 'string' && m.audio.startsWith('data:')));
+      // Give multimodal audio turns plenty of headroom on both initial and retry attempts (within Vercel 60s limit).
+      const perAttemptTimeout = hasAudio
+        ? (attempt === 1 ? 55000 : 40000)
+        : (attempt === 1 ? 40000 : 20000);
       const res = await fetchWithTimeout('/api/gemini/generate', {
         method: 'POST',
         headers: {
@@ -291,8 +310,27 @@ async function fetchVertexChat(payload: any, maxRetries = 1, signal?: AbortSigna
 
       if (res.status === 413) {
         console.error("Vercel 413 Payload Too Large encountered");
-        if (payload?.messageHistory && payload.messageHistory.length > 6) {
-          payload.messageHistory = payload.messageHistory.slice(-6);
+        if (!trimmedOldMedia && Array.isArray(payload?.messageHistory)) {
+          trimmedOldMedia = true;
+          const tail = payload.messageHistory.slice(-6);
+          const newestMediaIdx = tail.reduce((last: number, m: any, idx: number) =>
+            ((m.image && m.image !== '[ATTACHED]') || (m.audio && m.audio !== '[ATTACHED]')) ? idx : last, -1);
+          payload.messageHistory = tail.map((m: any, idx: number) => idx === newestMediaIdx ? m : {
+            ...m,
+            image: m.image ? '[ATTACHED]' : undefined,
+            audio: m.audio ? '[ATTACHED]' : undefined,
+          });
+          if (attempt > maxRetries) maxRetries++;
+          continue;
+        }
+        if (!strippedBinaryToTranscript && Array.isArray(payload?.messageHistory) && payload.messageHistory.some((m: any) => m.audioTranscript)) {
+          strippedBinaryToTranscript = true;
+          payload.messageHistory = payload.messageHistory.map((m: any) => ({
+            ...m,
+            image: m.image ? '[ATTACHED]' : undefined,
+            audio: m.audio ? '[ATTACHED]' : undefined,
+          }));
+          if (attempt > maxRetries) maxRetries++;
           continue;
         }
         return failure();
@@ -451,7 +489,7 @@ async function fetchVertexTTS(payload: {
 
 export const buildPersonaPrompt = (
   responder: { name: string; role?: string; language?: string; speechStyle?: string; about?: string; systemInstruction?: string; timeAwarenessEnabled?: boolean; humaneSettings?: HumaneSettings; memoryBubbles?: MemoryBubble[] },
-  messageHistory: { text: string; sender: string; senderName?: string; image?: string; audio?: string; isEvent?: boolean; eventTitle?: string; reactions?: string[] }[],
+  messageHistory: { text: string; sender: string; senderName?: string; image?: string; audio?: string; audioTranscript?: string; isEvent?: boolean; eventTitle?: string; reactions?: string[] }[],
   userProfile?: UserProfile,
   groupContext?: { groupName: string; otherMembers: string[] },
   settings?: AppSettings,
@@ -479,7 +517,10 @@ export const buildPersonaPrompt = (
           imgTag = "[IMAGE ATTACHED]";
         }
       }
-      const voiceTag = m.audio ? "[VOICE NOTE ATTACHED]" : "";
+      const hasTranscript = typeof (m as any).audioTranscript === 'string' && (m as any).audioTranscript.trim().length > 0;
+      const voiceTag = hasTranscript
+        ? (m as any).audioTranscript.trim()
+        : (m.audio ? "[VOICE NOTE ATTACHED]" : "");
       const reactionTag = m.reactions && m.reactions.length > 0 ? `[REACTIONS ON THIS MESSAGE: ${m.reactions.join(', ')}]` : "";
       return `${name}: ${imgTag} ${voiceTag} ${reactionTag} ${m.text || ''}`.trim();
     })
@@ -764,7 +805,7 @@ export async function resolveMediaToInlineDataBrowser(
 
 export const getGeminiResponse = async (
   responder: { name: string; role?: string; language?: string; speechStyle?: string; about?: string; systemInstruction?: string; timeAwarenessEnabled?: boolean; humaneSettings?: HumaneSettings },
-  messageHistory: { text: string; sender: string; senderName?: string; image?: string; audio?: string; reactions?: string[] }[],
+  messageHistory: { text: string; sender: string; senderName?: string; image?: string; audio?: string; audioTranscript?: string; reactions?: string[] }[],
   userProfile?: UserProfile,
   groupContext?: { groupName: string; otherMembers: string[] },
   settings?: AppSettings,
@@ -855,6 +896,7 @@ export const getGeminiResponse = async (
     }
 
     const lastUserText = messageHistory?.filter((m: any) => m.sender === 'me')?.pop()?.text;
+    const hasAudio = Boolean(messageHistory?.some(m => typeof m?.audio === 'string' && m.audio.startsWith('data:')));
     const maxRetries = 2;
 
     for (let attempt = 1; attempt <= maxRetries + 1; attempt++) {
@@ -867,10 +909,13 @@ export const getGeminiResponse = async (
           modelToUse = 'gemini-3.8-flash';
         }
 
+        const attemptTimeout = hasAudio
+          ? (attempt === 1 ? 55000 : 40000)
+          : (attempt === 1 ? 40000 : 20000);
         const response = await ai.models.generateContent({
           model: modelToUse,
           contents: [{ role: 'user', parts }],
-          config: { ...config, abortSignal, httpOptions: { timeout: attempt === 1 ? 40000 : 10000 } },
+          config: { ...config, abortSignal, httpOptions: { timeout: attemptTimeout } },
         });
 
         const replyText = response.text?.trim();
@@ -1252,6 +1297,162 @@ export interface SessionMemoryAiResult {
   error?: string;
   latencyMs: number;
   provider: string;
+}
+
+export async function transcribeAudioChunk(params: {
+  audioDataUrl: string;
+  mimeType: string;
+  fileName?: string;
+  chunkIndex: number;
+  totalChunks: number;
+  isMusic?: boolean;
+  settings?: AppSettings;
+  signal?: AbortSignal;
+}): Promise<{ ok: boolean; transcript?: string; model?: string; error?: string }> {
+  const { audioDataUrl, mimeType, fileName, chunkIndex, totalChunks, isMusic, settings, signal } = params;
+  const provider = settings?.aiProvider || 'vertex';
+
+  if (provider === 'vertex') {
+    if (!settings?.isVertexUnlocked) {
+      return { ok: false, error: 'Built-in Cloud (Vertex AI) is locked.' };
+    }
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      if (signal?.aborted) throw signal.reason || new DOMException('Aborted', 'AbortError');
+      try {
+        const res = await fetchWithTimeout('/api/gemini/generate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'transcribe',
+            audio: audioDataUrl,
+            mimeType,
+            fileName,
+            chunkIndex,
+            totalChunks,
+            isMusic,
+          }),
+          timeoutMs: 40000,
+          signal,
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data?.transcript) {
+          return { ok: true, transcript: String(data.transcript).trim(), model: data.model };
+        }
+        if ((res.status === 429 || res.status >= 500) && attempt < 2) {
+          await new Promise(r => setTimeout(r, 1000));
+          continue;
+        }
+        return { ok: false, error: data?.error || `Transcribe endpoint returned ${res.status}` };
+      } catch (err: any) {
+        if (signal?.aborted) throw err;
+        if (attempt < 2 && isTransientError(err)) {
+          await new Promise(r => setTimeout(r, 1000));
+          continue;
+        }
+        return { ok: false, error: err?.message || 'Audio transcription failed.' };
+      }
+    }
+    return { ok: false, error: 'Audio transcription unavailable.' };
+  }
+
+  const finalKey = settings?.apiKey || (import.meta as any).env?.VITE_GEMINI_API_KEY;
+  if (!finalKey) {
+    return { ok: false, error: 'Gemini AI Studio API key missing.' };
+  }
+
+  const ai = new GoogleGenAI({ apiKey: finalKey });
+  const resolved = await resolveMediaToInlineDataBrowser(audioDataUrl, mimeType || 'audio/wav');
+  if (!resolved) {
+    return { ok: false, error: 'Invalid audio data.' };
+  }
+
+  const chunkSuffix = totalChunks > 1 ? ` (Segment ${chunkIndex + 1} of ${totalChunks})` : '';
+  const prompt = isMusic
+    ? `Listen carefully to this audio${chunkSuffix}. Transcribe every audible spoken phrase and sung lyric cleanly in its original language, and briefly note music style, instruments, melody, or vocal vibe in brackets like [soft acoustic guitar, warm singing] where audible. Do not invent words or lyrics. Output only the clean transcript and brief musical notes.`
+    : `Transcribe this voice note${chunkSuffix} accurately in its original language. Preserve brief natural non-speech cues in brackets only when clearly audible (e.g. [laughs], [sighs]). Do not invent words. Output only the transcript.`;
+
+  let lastError: any = null;
+  for (const modelCandidate of [TRANSCRIPTION_MODEL, TRANSCRIPTION_FALLBACK_MODEL]) {
+    if (signal?.aborted) throw signal.reason || new DOMException('Aborted', 'AbortError');
+    try {
+      const response = await ai.models.generateContent({
+        model: modelCandidate,
+        contents: [{ role: 'user', parts: [resolved, { text: prompt }] }],
+        config: {
+          temperature: 0.1,
+          maxOutputTokens: 1024,
+          abortSignal: signal,
+          httpOptions: { timeout: 40000 },
+        },
+      });
+      const text = response?.text?.trim();
+      if (text) {
+        return { ok: true, transcript: text, model: modelCandidate };
+      }
+    } catch (err: any) {
+      lastError = err;
+      console.warn(`[Studio Audio Transcribe ${modelCandidate} Error]:`, err?.message || err);
+    }
+  }
+  return { ok: false, error: lastError?.message || 'Audio transcription failed.' };
+}
+
+export async function transcribeLongAudio(params: {
+  chunks: AudioChunkSegment[];
+  fileName?: string;
+  isMusic?: boolean;
+  settings?: AppSettings;
+  signal?: AbortSignal;
+}): Promise<{ ok: boolean; transcript?: string; model?: string; error?: string }> {
+  const { chunks, fileName, isMusic, settings, signal } = params;
+  if (!chunks.length) {
+    return { ok: false, error: 'No audio chunks to transcribe.' };
+  }
+
+  const results: Array<{ ok: boolean; transcript?: string; model?: string; error?: string }> = new Array(chunks.length);
+  let nextIdx = 0;
+  let lastError = '';
+
+  const runWorker = async () => {
+    while (nextIdx < chunks.length) {
+      if (signal?.aborted) throw signal.reason || new DOMException('Aborted', 'AbortError');
+      const idx = nextIdx++;
+      const chunk = chunks[idx];
+      const res = await transcribeAudioChunk({
+        audioDataUrl: chunk.dataUrl,
+        mimeType: chunk.mimeType,
+        fileName,
+        chunkIndex: idx,
+        totalChunks: chunks.length,
+        isMusic,
+        settings,
+        signal,
+      });
+      results[idx] = res;
+      if (!res.ok && res.error) lastError = res.error;
+    }
+  };
+
+  const concurrency = Math.min(2, chunks.length);
+  await Promise.all(Array.from({ length: concurrency }, () => runWorker()));
+
+  const combined = results
+    .map((r, idx) => {
+      if (!r?.ok || !r.transcript) return '';
+      if (chunks.length <= 1) return r.transcript;
+      const startMin = Math.floor(chunks[idx].startSec / 60);
+      const startSec = Math.floor(chunks[idx].startSec % 60).toString().padStart(2, '0');
+      return `[${startMin}:${startSec}] ${r.transcript}`;
+    })
+    .filter(Boolean)
+    .join('\n')
+    .trim();
+
+  if (!combined) {
+    return { ok: false, error: lastError || 'Failed to transcribe audio.' };
+  }
+  const usedModel = results.find(r => r?.ok && r.model)?.model || TRANSCRIPTION_MODEL;
+  return { ok: true, transcript: combined, model: usedModel };
 }
 
 export const syncSessionMemoryDetailed = async (params: {

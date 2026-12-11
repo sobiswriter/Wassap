@@ -286,6 +286,9 @@ export const AVAILABLE_VOICE_MODELS = [
 
 export const DEFAULT_VOICE_MODEL = 'gemini-3.8-flash-tts';
 
+export const TRANSCRIPTION_MODEL = 'gemini-transcribe-1';
+export const TRANSCRIPTION_FALLBACK_MODEL = 'gemini-3.8-flash';
+
 export const AVAILABLE_LIVE_MODELS = [
   { id: 'gemini-4-live', label: 'Gemini 4 Live (Recommended)' },
   { id: 'gemini-3.8-live', label: 'Gemini 3.8 Live' },

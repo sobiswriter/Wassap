@@ -159,6 +159,7 @@ interface ChatPayload {
     senderName?: string;
     image?: string;
     audio?: string;
+    audioTranscript?: string;
     isEvent?: boolean;
     eventTitle?: string;
     reactions?: string[];
@@ -526,6 +527,57 @@ async function resolveMediaToInlineData(
   return null;
 }
 
+async function handleVertexAudioTranscribe(payload: {
+  audio?: string;
+  mimeType?: string;
+  fileName?: string;
+  chunkIndex?: number;
+  totalChunks?: number;
+  isMusic?: boolean;
+}): Promise<{ ok: boolean; transcript?: string; model?: string; error?: string }> {
+  try {
+    const resolved = await resolveMediaToInlineData(payload?.audio, payload?.mimeType || 'audio/wav');
+    if (!resolved) {
+      return { ok: false, error: 'Missing or invalid audio payload.' };
+    }
+
+    const ai = getVertexClient();
+    const isMusic = Boolean(payload?.isMusic);
+    const chunkSuffix =
+      typeof payload?.chunkIndex === 'number' && typeof payload?.totalChunks === 'number' && payload.totalChunks > 1
+        ? ` (Segment ${payload.chunkIndex + 1} of ${payload.totalChunks})`
+        : '';
+    const prompt = isMusic
+      ? `Listen carefully to this audio${chunkSuffix}. Transcribe every audible spoken phrase and sung lyric cleanly in its original language, and briefly note music style, instruments, melody, or vocal vibe in brackets like [soft acoustic guitar, warm singing] where audible. Do not invent words or lyrics. Output only the clean transcript and brief musical notes.`
+      : `Transcribe this voice note${chunkSuffix} accurately in its original language. Preserve brief natural non-speech cues in brackets only when clearly audible (e.g. [laughs], [sighs]). Do not invent words. Output only the transcript.`;
+
+    let lastError: any = null;
+    for (const modelCandidate of ['gemini-transcribe-1', 'gemini-3.8-flash']) {
+      try {
+        const response = await ai.models.generateContent({
+          model: modelCandidate,
+          contents: [{ role: 'user', parts: [resolved, { text: prompt }] }],
+          config: {
+            temperature: 0.1,
+            maxOutputTokens: 1024,
+          },
+        });
+        const text = response?.text?.trim();
+        if (text) {
+          return { ok: true, transcript: text, model: modelCandidate };
+        }
+      } catch (err: any) {
+        lastError = err;
+        console.warn(`[Vertex Audio Transcribe ${modelCandidate} Failed]:`, err?.message || err);
+      }
+    }
+
+    return { ok: false, error: lastError?.message || 'Audio transcription failed.' };
+  } catch (err: any) {
+    return { ok: false, error: err?.message || 'Audio transcription error.' };
+  }
+}
+
 async function handleVertexChat(payload: ChatPayload): Promise<{ ok: boolean; text?: string; error?: string }> {
   try {
     const { responder, messageHistory, userProfile, groupContext, settings, initiationContext, clientTimeContext } = payload;
@@ -550,7 +602,10 @@ async function handleVertexChat(payload: ChatPayload): Promise<{ ok: boolean; te
             imgTag = "[IMAGE ATTACHED]";
           }
         }
-        const voiceTag = m.audio ? "[VOICE NOTE ATTACHED]" : "";
+        const hasTranscript = typeof (m as any).audioTranscript === 'string' && (m as any).audioTranscript.trim().length > 0;
+        const voiceTag = hasTranscript
+          ? (m as any).audioTranscript.trim()
+          : (m.audio ? "[VOICE NOTE ATTACHED]" : "");
         const reactionTag = m.reactions && m.reactions.length > 0 ? `[REACTIONS ON THIS MESSAGE: ${m.reactions.join(', ')}]` : "";
         return `${name}: ${imgTag} ${voiceTag} ${reactionTag} ${m.text || ''}`.trim();
       })
@@ -860,6 +915,16 @@ export default async function handler(req: IncomingMessage & { body?: any }, res
         error: "Built-in Cloud (Vertex AI) is locked behind password protection. Please enter the passcode in Settings.",
         code: "LOCKED"
       });
+      return;
+    }
+
+    if (payload?.action === 'transcribe') {
+      const result = await handleVertexAudioTranscribe(payload);
+      if (result.ok) {
+        sendJson(res, 200, { ok: true, transcript: result.transcript, model: result.model });
+      } else {
+        sendJson(res, 500, { ok: false, error: result.error });
+      }
       return;
     }
 

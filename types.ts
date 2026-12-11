@@ -27,6 +27,7 @@ export interface Message {
   voiceAttachment?: FileAttachment; // Attached voice note (when paired with image or standalone)
   voiceMediaId?: string; // ID for IndexedDB storage for attached voice note
   voiceDuration?: number; // Duration of attached voice note in seconds
+  audioTranscript?: string; // Cached transcription / lyrics & audio notes for long voice notes or shared songs
   replyToMessage?: Message;
   responseToMessageId?: string; // Durable reply receipt for interrupted outbox acknowledgement.
   deliveryGroupId?: string; // Original prompt/stack boundary, retained for manual retry.
