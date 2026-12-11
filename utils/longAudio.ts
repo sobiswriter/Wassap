@@ -1,10 +1,18 @@
-export const DIRECT_AUDIO_MAX_BASE64_CHARS = 1_100_000;
+export const DIRECT_FAST_PASS_BASE64_CHARS = 1_100_000;
+export const DIRECT_AUDIO_MAX_BASE64_CHARS = 1_950_000;
+export const DIRECT_AUDIO_MAX_SECONDS = 90; // <= 1.5 minutes stays 100% in-house ($0 transcription)
 export const MAX_INLINE_HISTORY_MEDIA_CHARS = 2_100_000;
 export const TRANSCRIBE_CHUNK_SECONDS = 35;
 export const MAX_TRANSCRIBE_CHUNKS = 24; // ~14 minutes at 35s/chunk
 export const SONG_HIGHLIGHT_SECONDS = 18;
 export const MAX_UPLOAD_AUDIO_BYTES = 45 * 1024 * 1024;
 export const TARGET_TRANSCRIBE_SAMPLE_RATE = 16000;
+
+export function selectInHouseDirectSampleRate(durationSec: number): number {
+  if (!Number.isFinite(durationSec) || durationSec <= 45) return 16000;
+  if (durationSec <= 65) return 11025;
+  return 8000;
+}
 
 export interface AudioChunkSegment {
   dataUrl: string;
@@ -220,7 +228,28 @@ export function buildCachedAudioTranscriptText(params: {
   return `[Voice Note${durTag} Transcript]: ${cleanTranscript}`;
 }
 
-async function decodeAndResampleMono(dataUrl: string, targetSampleRate = TARGET_TRANSCRIBE_SAMPLE_RATE): Promise<{ samples: Float32Array; durationSec: number } | null> {
+const NATIVE_GEMINI_AUDIO_MIMES = new Set([
+  'audio/webm',
+  'audio/mpeg',
+  'audio/mp3',
+  'audio/mp4',
+  'audio/aac',
+  'audio/ogg',
+  'audio/wav',
+  'audio/x-wav',
+]);
+
+async function decodeAndResampleForPlan(
+  dataUrl: string,
+  base64Len: number,
+  mimeType: string,
+  forceTranscribe?: boolean
+): Promise<{
+  samples: Float32Array | null;
+  durationSec: number;
+  sampleRate: number;
+  keepOriginal?: boolean;
+} | null> {
   if (typeof window === 'undefined') return null;
   const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
   const OfflineCtx = window.OfflineAudioContext || (window as any).webkitOfflineAudioContext;
@@ -234,7 +263,7 @@ async function decodeAndResampleMono(dataUrl: string, targetSampleRate = TARGET_
     // Prefer OfflineAudioContext for decodeAudioData so we never wake Bluetooth SCO or fail in timer-triggered retries.
     if (OfflineCtx) {
       try {
-        const probeOffline: OfflineAudioContext = new OfflineCtx(1, 1, targetSampleRate);
+        const probeOffline: OfflineAudioContext = new OfflineCtx(1, 1, TARGET_TRANSCRIBE_SAMPLE_RATE);
         decoded = await probeOffline.decodeAudioData(arrBuf.slice(0));
       } catch {
         decoded = null;
@@ -247,6 +276,26 @@ async function decodeAndResampleMono(dataUrl: string, targetSampleRate = TARGET_
     if (!decoded || !OfflineCtx) return null;
 
     const durationSec = decoded.duration || (decoded.length / Math.max(1, decoded.sampleRate));
+
+    // Audio <= 1.5 min: keep compact original container untouched, or downsample once in-house to fit < 1.95 MB base64.
+    if (
+      !forceTranscribe &&
+      durationSec <= DIRECT_AUDIO_MAX_SECONDS &&
+      base64Len <= DIRECT_AUDIO_MAX_BASE64_CHARS &&
+      NATIVE_GEMINI_AUDIO_MIMES.has(mimeType.toLowerCase())
+    ) {
+      return {
+        samples: null,
+        durationSec,
+        sampleRate: 0,
+        keepOriginal: true,
+      };
+    }
+
+    const targetSampleRate = (!forceTranscribe && durationSec <= DIRECT_AUDIO_MAX_SECONDS)
+      ? selectInHouseDirectSampleRate(durationSec)
+      : TARGET_TRANSCRIBE_SAMPLE_RATE;
+
     const targetLength = Math.max(1, Math.ceil(durationSec * targetSampleRate));
     const offline: OfflineAudioContext = new OfflineCtx(1, targetLength, targetSampleRate);
     const src = offline.createBufferSource();
@@ -257,6 +306,7 @@ async function decodeAndResampleMono(dataUrl: string, targetSampleRate = TARGET_
     return {
       samples: rendered.getChannelData(0),
       durationSec,
+      sampleRate: targetSampleRate,
     };
   } catch {
     return null;
@@ -279,8 +329,8 @@ export async function prepareAudioForTransmission(options: {
   const isMusic = isLikelyMusicOrSongAttachment(fileName, textHint);
   const base64Len = parsed ? parsed.base64.length : audioDataUrl.length;
 
-  // Fast native path for short voice notes (no extra decode/transcription cost needed)
-  if (!forceTranscribe && !isMusic && base64Len <= DIRECT_AUDIO_MAX_BASE64_CHARS) {
+  // Fast native zero-decode path for compact voice notes (< ~35s-60s depending on bitrate)
+  if (!forceTranscribe && !isMusic && base64Len <= DIRECT_FAST_PASS_BASE64_CHARS) {
     return {
       mode: 'direct',
       isMusic: false,
@@ -288,34 +338,44 @@ export async function prepareAudioForTransmission(options: {
     };
   }
 
-  const resampled = await decodeAndResampleMono(audioDataUrl, TARGET_TRANSCRIBE_SAMPLE_RATE);
-  if (resampled) {
-    const { samples, durationSec } = resampled;
-    const chunks = sliceMonoSamplesIntoWavChunks(samples, TARGET_TRANSCRIBE_SAMPLE_RATE);
+  const decodedPlan = await decodeAndResampleForPlan(audioDataUrl, base64Len, mimeType, forceTranscribe);
+  if (decodedPlan) {
+    const { samples, durationSec, sampleRate, keepOriginal } = decodedPlan;
 
-    // If re-encoded 16kHz single WAV is compact and <= ~35s (and not explicitly forced), send natively at zero transcription cost
-    if (
-      !forceTranscribe &&
-      chunks.length === 1 &&
-      durationSec <= 35 &&
-      chunks[0].dataUrl.length <= DIRECT_AUDIO_MAX_BASE64_CHARS
-    ) {
-      return {
-        mode: 'direct',
-        durationSec,
-        isMusic,
-        audioDataUrl: isMusic && base64Len <= DIRECT_AUDIO_MAX_BASE64_CHARS ? audioDataUrl : chunks[0].dataUrl,
-      };
+    // <= 1.5 minutes (90s): always handle completely in-house with zero transcription API calls
+    if (!forceTranscribe && durationSec <= DIRECT_AUDIO_MAX_SECONDS) {
+      if (keepOriginal) {
+        return {
+          mode: 'direct',
+          durationSec,
+          isMusic,
+          audioDataUrl,
+        };
+      }
+      if (samples) {
+        const directWavDataUrl = encodeMonoPcm16ToWavDataUrl(samples, sampleRate);
+        if (directWavDataUrl.length <= 2_100_000) {
+          return {
+            mode: 'direct',
+            durationSec,
+            isMusic,
+            audioDataUrl: directWavDataUrl,
+          };
+        }
+      }
     }
 
-    const songHighlight = isMusic ? extractSongHighlightSnippet(samples, TARGET_TRANSCRIBE_SAMPLE_RATE) : undefined;
-    return {
-      mode: 'transcribe',
-      durationSec,
-      isMusic,
-      chunks,
-      songHighlightDataUrl: songHighlight?.dataUrl,
-    };
+    if (samples) {
+      const chunks = sliceMonoSamplesIntoWavChunks(samples, sampleRate);
+      const songHighlight = isMusic ? extractSongHighlightSnippet(samples, sampleRate) : undefined;
+      return {
+        mode: 'transcribe',
+        durationSec,
+        isMusic,
+        chunks,
+        songHighlightDataUrl: songHighlight?.dataUrl,
+      };
+    }
   }
 
   // Fallback when Web Audio decoding isn't available (e.g. Node unit tests or unsupported container)

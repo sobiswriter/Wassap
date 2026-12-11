@@ -3,10 +3,12 @@ import { test, mock } from 'node:test';
 import { Models } from '@google/genai';
 import {
   buildCachedAudioTranscriptText,
+  DIRECT_AUDIO_MAX_SECONDS,
   encodeMonoPcm16ToWavDataUrl,
   extractSongHighlightSnippet,
   isLikelyMusicOrSongAttachment,
   prepareAudioForTransmission,
+  selectInHouseDirectSampleRate,
   sliceMonoSamplesIntoWavChunks,
 } from '../utils/longAudio';
 import { getGeminiResponse, sanitizeHistoryForVertex, transcribeLongAudio } from '../services/geminiService';
@@ -52,6 +54,14 @@ test('WAV encoder, chunker, and song highlight scanner slice long audio safely u
   });
   assert.match(formatted, /Shared Song "acoustic_cover\.mp3" \(1:20\)/);
   assert.match(formatted, /Running down the hill tonight/);
+
+  // Verify <= 1.5 min (90s) in-house sample-rate selector keeps compressed mono WAV safely under 2.0MB base64
+  assert.equal(DIRECT_AUDIO_MAX_SECONDS, 90);
+  assert.equal(selectInHouseDirectSampleRate(40), 16000);
+  assert.equal(selectInHouseDirectSampleRate(60), 11025);
+  assert.equal(selectInHouseDirectSampleRate(88), 8000);
+  const direct88 = encodeMonoPcm16ToWavDataUrl(new Float32Array(8000 * 88), selectInHouseDirectSampleRate(88));
+  assert.ok(direct88.length <= 1_950_000, `88s in-house WAV base64 should stay compact (<1.95MB), got ${direct88.length}`);
 });
 
 test('sanitizeHistoryForVertex enforces cumulative inline byte budget and preserves cached transcripts', () => {

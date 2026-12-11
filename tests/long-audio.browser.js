@@ -1,10 +1,11 @@
-// Isolated real-browser verification for >35s voice notes & shared songs:
-// Proves real Chromium OfflineAudioContext decoding/chunking (without opening hardware AudioContext),
-// gemini-transcribe-1 stitching, song highlight attachment, View Transcript pill, and $0-retranscribe retry.
+// Isolated real-browser verification for <= 1.5 min (90s) in-house compression vs > 90s Gemini Transcribe 1 chunking:
+// 1. 70s heavy raw WAV (~3.08 MB) is downsampled in-house via OfflineAudioContext -> 0 transcribe calls, direct fast reply.
+// 2. 105s (> 1.5 min) song invokes gemini-transcribe-1 chunking, attaches 18s highlight + View Transcript, and $0-retranscribe follow-ups.
 async (page) => {
   const origin = new URL(page.url()).origin;
   const context = await page.context().browser().newContext({ serviceWorkers: 'block', viewport: { width: 390, height: 844 } });
   const errors = [];
+  const consoleLogs = [];
   const transcribeCalls = [];
   const chatCalls = [];
 
@@ -25,9 +26,14 @@ async (page) => {
         });
       }
       chatCalls.push(body);
+      const replyNum = chatCalls.length;
       return route.fulfill({
         status: 200,
-        json: { text: 'That chorus hits so warm, love this track!' },
+        json: {
+          text: replyNum === 1
+            ? 'Heard that 70s clip straight away!'
+            : 'That chorus hits so warm, love this 105s track!',
+        },
       });
     });
 
@@ -52,83 +58,97 @@ async (page) => {
 
     const screen = await context.newPage();
     screen.on('pageerror', err => errors.push(err.message));
+    screen.on('console', msg => { if (msg.type() === 'error' || msg.type() === 'warning') consoleLogs.push(`${msg.type()}: ${msg.text()}`); });
 
     await screen.goto(origin);
     await screen.getByRole('button', { name: 'Open chat with Maya', exact: true }).click();
 
-    // Generate a real valid 42-second stereo 22.05kHz PCM16 WAV (~3.7 MB raw) with an energetic chorus near 24s
-    const wavBase64 = await screen.evaluate(() => {
-      const sr = 22050;
-      const secs = 42;
-      const total = sr * secs;
-      const pcmBytes = total * 2;
-      const buf = new ArrayBuffer(44 + pcmBytes);
-      const view = new DataView(buf);
-      const ws = (o, s) => { for (let i = 0; i < s.length; i++) view.setUint8(o + i, s.charCodeAt(i)); };
-      ws(0, 'RIFF'); view.setUint32(4, 36 + pcmBytes, true); ws(8, 'WAVE');
-      ws(12, 'fmt '); view.setUint32(16, 16, true); view.setUint16(20, 1, true);
-      view.setUint16(22, 1, true); view.setUint32(24, sr, true); view.setUint32(28, sr * 2, true);
-      view.setUint16(32, 2, true); view.setUint16(34, 16, true);
-      ws(36, 'data'); view.setUint32(40, pcmBytes, true);
-      let off = 44;
-      for (let i = 0; i < total; i++) {
-        const amp = (i > sr * 20 && i < sr * 36) ? 0.5 : 0.05;
-        const val = Math.sin((2 * Math.PI * 440 * i) / sr) * amp;
-        view.setInt16(off, val * 0x7fff, true);
-        off += 2;
-      }
-      const bytes = new Uint8Array(buf);
-      let bin = '';
-      for (let i = 0; i < bytes.length; i += 0x4000) {
-        bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x4000));
-      }
-      return btoa(bin);
-    });
+    const makeWavBase64 = (sampleRate, secs, chorusStart, chorusEnd) =>
+      screen.evaluate(({ sr, sec, cs, ce }) => {
+        const total = sr * sec;
+        const pcmBytes = total * 2;
+        const buf = new ArrayBuffer(44 + pcmBytes);
+        const view = new DataView(buf);
+        const ws = (o, s) => { for (let i = 0; i < s.length; i++) view.setUint8(o + i, s.charCodeAt(i)); };
+        ws(0, 'RIFF'); view.setUint32(4, 36 + pcmBytes, true); ws(8, 'WAVE');
+        ws(12, 'fmt '); view.setUint32(16, 16, true); view.setUint16(20, 1, true);
+        view.setUint16(22, 1, true); view.setUint32(24, sr, true); view.setUint32(28, sr * 2, true);
+        view.setUint16(32, 2, true); view.setUint16(34, 16, true);
+        ws(36, 'data'); view.setUint32(40, pcmBytes, true);
+        let off = 44;
+        for (let i = 0; i < total; i++) {
+          const amp = (i > sr * cs && i < sr * ce) ? 0.5 : 0.05;
+          const val = Math.sin((2 * Math.PI * 440 * i) / sr) * amp;
+          view.setInt16(off, val * 0x7fff, true);
+          off += 2;
+        }
+        const bytes = new Uint8Array(buf);
+        let bin = '';
+        for (let i = 0; i < bytes.length; i += 0x4000) {
+          bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x4000));
+        }
+        return btoa(bin);
+      }, { sr: sampleRate, sec: secs, cs: chorusStart, ce: chorusEnd });
 
-    // Attach via the real audio file input in MessageInput
+    // 1. Test 70s (< 1.5 min) heavy WAV (22.05kHz ~3.08 MB raw -> ~4.1MB base64): must downsample in-house with 0 transcribe calls
+    const shortWavB64 = await makeWavBase64(22050, 70, 10, 50);
     const audioInput = screen.locator('input[type="file"][accept*="audio/*"]').first();
+    await audioInput.setInputFiles({
+      name: 'voice_checkin_70s.wav',
+      mimeType: 'audio/wav',
+      buffer: Buffer.from(shortWavB64, 'base64'),
+    });
+    await screen.getByText('Audio attached', { exact: true }).waitFor({ timeout: 5000 });
+    await screen.getByTitle('Send', { exact: true }).click();
+    await screen.getByText('Heard that 70s clip straight away!', { exact: false }).last().waitFor({ timeout: 20000 });
+
+    if (transcribeCalls.length !== 0) {
+      throw new Error(`Expected 0 transcribe calls for 70s (<= 1.5 min) audio, got ${transcribeCalls.length}`);
+    }
+    const compressedClip = chatCalls[0].messageHistory.at(-1)?.audio || '';
+    if (!compressedClip.startsWith('data:audio/wav;base64,') || compressedClip.length > 1_950_000) {
+      throw new Error(`Expected in-house compressed <= 1.95MB WAV for 70s clip, got len=${compressedClip.length}`);
+    }
+
+    // 2. Test 105s (> 1.5 min) uploaded song -> chunked gemini-transcribe-1 + 18s highlight + View Transcript
+    const longSongB64 = await makeWavBase64(8000, 105, 50, 75);
     await audioInput.setInputFiles({
       name: 'midnight_chorus_song.wav',
       mimeType: 'audio/wav',
-      buffer: Buffer.from(wavBase64, 'base64'),
+      buffer: Buffer.from(longSongB64, 'base64'),
     });
-
     await screen.getByText('Audio attached', { exact: true }).waitFor({ timeout: 5000 });
     await screen.getByTitle('Send', { exact: true }).click();
 
-    await screen.getByText('That chorus hits so warm, love this track!', { exact: false }).last().waitFor({ timeout: 20000 });
+    await screen.getByText('love this 105s track!', { exact: false }).last().waitFor({ timeout: 20000 }).catch(err => {
+      throw new Error(`${err.message} | transcribeCalls=${transcribeCalls.length} | chatCalls=${chatCalls.length} | logs=${JSON.stringify(consoleLogs)} | errors=${JSON.stringify(errors)}`);
+    });
     await screen.getByText('View Transcript', { exact: false }).first().waitFor({ timeout: 10000 });
 
-    if (transcribeCalls.length < 2) {
-      throw new Error(`Expected >= 2 chunked transcribe calls for 42s song, got ${transcribeCalls.length}`);
+    if (transcribeCalls.length < 3) {
+      throw new Error(`Expected >= 3 chunked transcribe calls for 105s song, got ${transcribeCalls.length}`);
     }
     if (!transcribeCalls.every(c => c.isMusic === true && c.audio?.startsWith('data:audio/wav;base64,'))) {
       throw new Error('Expected resampled WAV song chunks marked isMusic: true');
     }
-    if (chatCalls.length !== 1) {
-      throw new Error(`Expected 1 chat call, got ${chatCalls.length}`);
+    const longSongSent = chatCalls[1].messageHistory.at(-1);
+    if (!longSongSent?.audioTranscript?.includes('Shared Song "midnight_chorus_song.wav"')) {
+      throw new Error(`Missing formatted cached song transcript: ${longSongSent?.audioTranscript}`);
     }
-    const lastSentMsg = chatCalls[0].messageHistory.at(-1);
-    if (!lastSentMsg?.audioTranscript?.includes('Shared Song "midnight_chorus_song.wav"')) {
-      throw new Error(`Missing formatted cached song transcript: ${lastSentMsg?.audioTranscript}`);
-    }
-    if (!lastSentMsg?.audio?.startsWith('data:audio/wav;base64,') || lastSentMsg.audio.length > 900_000) {
-      throw new Error(`Expected lightweight 18s WAV song highlight attached (<900KB), got len=${lastSentMsg?.audio?.length}`);
+    if (!longSongSent?.audio?.startsWith('data:audio/wav;base64,') || longSongSent.audio.length > 900_000) {
+      throw new Error(`Expected lightweight 18s WAV song highlight attached (<900KB), got len=${longSongSent?.audio?.length}`);
     }
 
-    // Verify View Transcript opens with the stitched lyrics transcript
     await screen.getByText('View Transcript', { exact: false }).first().click();
     await screen.getByText(/Part 1 lyrics/, { exact: false }).first().waitFor({ timeout: 5000 });
 
-    // Send a follow-up text message and verify 0 extra transcribe calls and binary audio replaced with [ATTACHED]
+    // 3. Follow-up turn must not re-transcribe and must replace binary with [ATTACHED]
+    const transcribeCountBeforeFollowup = transcribeCalls.length;
     const composer = screen.getByPlaceholder('Message', { exact: true });
     await composer.fill('Which part did you like best?');
     await composer.press('Enter');
-    await screen.waitForTimeout(600);
-    if (chatCalls.length < 2) {
-      await screen.waitForTimeout(1000);
-    }
-    if (transcribeCalls.length !== 2) {
+    await screen.waitForTimeout(800);
+    if (transcribeCalls.length !== transcribeCountBeforeFollowup) {
       throw new Error(`Follow-up turn re-transcribed unexpectedly: ${transcribeCalls.length}`);
     }
     const priorSongInFollowup = chatCalls.at(-1)?.messageHistory?.find(m => m.audioTranscript?.includes('midnight_chorus_song.wav'));
@@ -141,8 +161,10 @@ async (page) => {
 
     return {
       ok: true,
-      transcribeChunks: transcribeCalls.length,
-      highlightLen: lastSentMsg.audio.length,
+      inHouse70sClipLen: compressedClip.length,
+      inHouse70sTranscribeCalls: 0,
+      long105sTranscribeChunks: transcribeCalls.length,
+      highlightLen: longSongSent.audio.length,
       chatCalls: chatCalls.length,
     };
   } finally {
