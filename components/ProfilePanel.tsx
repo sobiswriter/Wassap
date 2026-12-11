@@ -8,7 +8,7 @@ import {
 import { Chat, MemoryBubble, PersonaSchedule, PersonaScheduleBlock, PersonaTemplate, AppSettings, PersonaVoiceSettings, VoiceNoteFrequency, CustomVoiceItem, PersonaBackupData, UserProfile } from '../types';
 import { ConfirmationModal } from './ConfirmationModal';
 import { formatDateRangeLabel, getDaysBetween, getLocalDateKey, normalizeDateKey, getAppNow, getAppDateKey } from '../utils/dates';
-import { DEFAULT_TEMPLATES, GEMINI_TTS_VOICES, DEFAULT_VOICE_SETTINGS, GEMINI_TTS_VOICE_DETAILS, AVAILABLE_IMAGE_MODELS, DEFAULT_IMAGE_MODEL, AVAILABLE_VOICE_MODELS, DEFAULT_VOICE_MODEL, VOICE_STYLE_PRESETS, DEFAULT_VARY_MESSAGE_LENGTH_PROMPT, VARY_MESSAGE_LENGTH_PRESETS } from '../constants';
+import { DEFAULT_TEMPLATES, GEMINI_TTS_VOICES, DEFAULT_VOICE_SETTINGS, GEMINI_TTS_VOICE_DETAILS, AVAILABLE_IMAGE_MODELS, DEFAULT_IMAGE_MODEL, normalizeImageModel, AVAILABLE_VOICE_MODELS, DEFAULT_VOICE_MODEL, VOICE_STYLE_PRESETS, DEFAULT_VARY_MESSAGE_LENGTH_PROMPT, VARY_MESSAGE_LENGTH_PRESETS } from '../constants';
 import { generateGeminiVoiceNote, getGeminiResponse } from '../services/geminiService';
 import { getSavedCustomVoices, saveCustomVoice, deleteCustomVoiceComplete, craftCustomVoice, replicateCustomVoice, VOICE_DESIGN_INSPIRATIONS, isDesignedVoice, isReplicatedVoice, getVoiceAudioPreview } from '../utils/customVoices';
 import { convertAudioTo24kMonoWav } from '../utils/audioResampler';
@@ -2989,8 +2989,8 @@ export const ProfilePanel: React.FC<ProfilePanelProps> = ({
                   <h4 className="text-[calc(var(--msg-font-size)+0.5px)] text-primary font-medium">In-Chat Photo Generation (@img)</h4>
                   <p className="text-[calc(var(--msg-font-size)-2.5px)] text-secondary">
                     {formData.imageModel
-                      ? (AVAILABLE_IMAGE_MODELS.find(m => m.id === formData.imageModel)?.label || formData.imageModel)
-                      : `App Default (${AVAILABLE_IMAGE_MODELS.find(m => m.id === (settings?.selectedImageModel || DEFAULT_IMAGE_MODEL))?.label || 'Fast'})`}
+                      ? (AVAILABLE_IMAGE_MODELS.find(m => m.id === normalizeImageModel(formData.imageModel))?.label || formData.imageModel)
+                      : `App Default (${AVAILABLE_IMAGE_MODELS.find(m => m.id === normalizeImageModel(settings?.selectedImageModel))?.label || 'Nano Banana 2 Lite'})`}
                   </p>
                 </div>
               </div>
@@ -3008,7 +3008,7 @@ export const ProfilePanel: React.FC<ProfilePanelProps> = ({
                   </div>
 
                   <select
-                    value={formData.imageModel || ''}
+                    value={formData.imageModel ? normalizeImageModel(formData.imageModel) : ''}
                     onChange={(e) => {
                       const newModel = e.target.value;
                       setFormData(p => ({ ...p, imageModel: newModel }));

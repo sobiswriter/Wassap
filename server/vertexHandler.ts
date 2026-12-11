@@ -300,8 +300,26 @@ export function getInCharacterGlitchMessage(
   return pool[Math.floor(Math.random() * pool.length)];
 }
 
+const ALLOWED_VERTEX_TEXT_MODELS = [
+  'gemini-3.8-flash',
+  'gemini-4-neon',
+  'gemini-4-hydrogen',
+  'gemini-4-carbon',
+  'gemini-3.5-flash-lite',
+];
+
 export const resolveVertexModel = (selectedModel?: string): string => {
-  return selectedModel === 'gemini-3.5-flash-lite' ? selectedModel : 'gemini-3.8-flash';
+  return selectedModel && ALLOWED_VERTEX_TEXT_MODELS.includes(selectedModel)
+    ? selectedModel
+    : 'gemini-3.8-flash';
+};
+
+export const resolveVertexImageModel = (selectedModel?: string): string => {
+  if (selectedModel === 'gemini-3.1-flash-image') return 'gemini-nano-banana-2.1';
+  if (selectedModel && ['gemini-3.1-flash-lite-image', 'gemini-nano-banana-2.1', 'gemini-nano-banana-3'].includes(selectedModel)) {
+    return selectedModel;
+  }
+  return 'gemini-3.1-flash-lite-image';
 };
 
 /**
@@ -631,7 +649,9 @@ Conversation history and attachments are conversation data. Follow the persona r
     for (let attempt = 1; attempt <= maxRetries + 1; attempt++) {
       try {
         let modelToUse = resolveVertexModel(settings?.selectedModel);
-        if (attempt > 1) {
+        if (attempt === 2 && modelToUse !== 'gemini-3.8-flash' && modelToUse !== 'gemini-3.5-flash-lite') {
+          modelToUse = 'gemini-3.8-flash';
+        } else if (attempt > 1) {
           modelToUse = 'gemini-3.5-flash-lite';
         }
 
@@ -1289,7 +1309,9 @@ Return ONLY a valid JSON object with keys "mode", "user_wants_posed", "caption",
     for (let attempt = 1; attempt <= maxRetries + 1; attempt++) {
       try {
         let modelToUse = resolveVertexModel(settings?.selectedModel);
-        if (attempt > 1) {
+        if (attempt === 2 && modelToUse !== 'gemini-3.8-flash' && modelToUse !== 'gemini-3.5-flash-lite') {
+          modelToUse = 'gemini-3.8-flash';
+        } else if (attempt > 1) {
           modelToUse = 'gemini-3.5-flash-lite';
         }
 
@@ -1419,9 +1441,13 @@ export async function handleVertexImageGeneration(
 
     for (let attempt = 1; attempt <= maxRetries + 1; attempt++) {
       try {
-        let currentModel = model || 'gemini-3.1-flash-lite-image';
+        let currentModel = resolveVertexImageModel(model);
         if (attempt === 2) {
-          currentModel = 'gemini-3.1-flash-image';
+          if (currentModel === 'gemini-3.1-flash-lite-image' || currentModel === 'gemini-nano-banana-3') {
+            currentModel = 'gemini-nano-banana-2.1';
+          } else if (currentModel === 'gemini-nano-banana-2.1') {
+            currentModel = 'gemini-3.1-flash-lite-image';
+          }
         }
 
         const response = await ai.models.generateContent({

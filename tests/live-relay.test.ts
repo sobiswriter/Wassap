@@ -33,7 +33,7 @@ test('authenticated Live relay streams PCM and closes upstream when user hangs u
     socket.send(JSON.stringify({ type: 'start', prompt: 'You are Maya.', voice: 'Fenrir' }));
     const [message] = await once(socket, 'message');
     assert.ok(JSON.parse(message.toString()).setupComplete);
-    assert.equal(config.model, 'gemini-3.8-live');
+    assert.equal(config.model, 'gemini-4-live');
     assert.equal(config.config.thinkingConfig, undefined);
     assert.equal(config.config.systemInstruction, 'You are Maya.');
     assert.deepEqual(config.config.realtimeInputConfig, { automaticActivityDetection: { disabled: false,

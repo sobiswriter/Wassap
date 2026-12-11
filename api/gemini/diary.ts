@@ -258,7 +258,7 @@ function getVertexClient() {
 }
 
 function resolveVertexModel(selectedModel?: string): string {
-  if (selectedModel && ['gemini-3.8-flash', 'gemini-4-hydrogen', 'gemini-4-carbon', 'gemini-3.5-flash-lite'].includes(selectedModel)) {
+  if (selectedModel && ['gemini-3.8-flash', 'gemini-4-neon', 'gemini-4-hydrogen', 'gemini-4-carbon', 'gemini-3.5-flash-lite'].includes(selectedModel)) {
     return selectedModel;
   }
   return 'gemini-3.8-flash';

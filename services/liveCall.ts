@@ -1,7 +1,7 @@
 import { personaLanguageInstruction } from '../utils/personaLanguage';
 import { GoogleGenAI, Modality, StartSensitivity, EndSensitivity, ActivityHandling, ThinkingLevel, type Session } from '@google/genai';
 import type { AppSettings, Chat, UserProfile } from '../types';
-import { GEMINI_TTS_VOICE_DETAILS, normalizeLiveModel } from '../constants';
+import { GEMINI_TTS_VOICE_DETAILS, normalizeLiveModel, normalizeTextModel } from '../constants';
 import { getSavedCustomVoices, getVoiceAudioPreview } from '../utils/customVoices';
 import { selectPersonaVoice, personaLiveStyle } from '../utils/voiceSelection';
 import { convertAudioTo24kMonoWav } from '../utils/audioResampler';
@@ -65,7 +65,7 @@ export async function generateCallSummary(call: CallRecord, chat: Chat, settings
   }
   if (!settings.apiKey) throw new Error('Add your Gemini key to finish this call summary.');
   const prompt = buildCallSummaryPrompt(persona, messages);
-  const result = await new GoogleGenAI({ apiKey: settings.apiKey }).models.generateContent({ model: settings.selectedModel === 'gemini-3.5-flash-lite' ? settings.selectedModel : 'gemini-3.8-flash', contents: prompt, config: { maxOutputTokens: 1024, abortSignal: signal, httpOptions: { timeout: 45000 } } });
+  const result = await new GoogleGenAI({ apiKey: settings.apiKey }).models.generateContent({ model: settings.selectedModel === 'gemini-3.5-flash-lite' ? settings.selectedModel : normalizeTextModel(settings.selectedModel), contents: prompt, config: { maxOutputTokens: 1024, abortSignal: signal, httpOptions: { timeout: 45000 } } });
   if (!result.text?.trim()) throw new Error('Call summary was empty.');
   return result.text.trim();
 }

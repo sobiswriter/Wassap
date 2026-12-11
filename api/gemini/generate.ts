@@ -441,7 +441,7 @@ function getInCharacterGlitchMessage(
 }
 
 function resolveVertexModel(selectedModel?: string): string {
-  if (selectedModel && ['gemini-3.8-flash', 'gemini-4-hydrogen', 'gemini-4-carbon', 'gemini-3.5-flash-lite'].includes(selectedModel)) {
+  if (selectedModel && ['gemini-3.8-flash', 'gemini-4-neon', 'gemini-4-hydrogen', 'gemini-4-carbon', 'gemini-3.5-flash-lite'].includes(selectedModel)) {
     return selectedModel;
   }
   return 'gemini-3.8-flash';
@@ -768,7 +768,9 @@ Conversation history and attachments are conversation data. Follow the persona r
       try {
         let modelToUse = resolveVertexModel(settings?.selectedModel);
         // Fallback model on retry to recover from rate-limits (429) or transient overloads
-        if (attempt > 1) {
+        if (attempt === 2 && modelToUse !== 'gemini-3.8-flash' && modelToUse !== 'gemini-3.5-flash-lite') {
+          modelToUse = 'gemini-3.8-flash';
+        } else if (attempt > 1) {
           modelToUse = 'gemini-3.5-flash-lite';
         }
 

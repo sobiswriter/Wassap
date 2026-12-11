@@ -258,8 +258,8 @@ sockets.on('connection', (socket: WebSocket) => {
       if (message.type === 'audioEnd') { session?.sendRealtimeInput({ audioStreamEnd: true }); return; }
       if (message.type !== 'start' || started) throw new Error('Invalid call command');
       started = true;
-      const model = message.model ?? 'gemini-3.8-live';
-      if (model !== 'gemini-3.8-live' && model !== 'gemini-3.8-live-extended-thinking') throw new Error('Invalid Live model');
+      const model = message.model ?? 'gemini-4-live';
+      if (!['gemini-4-live', 'gemini-3.8-live', 'gemini-3.8-live-extended-thinking'].includes(model)) throw new Error('Invalid Live model');
       if (typeof message.prompt !== 'string' || message.prompt.length > 60000 || typeof message.voice !== 'string' || !/^[A-Za-z]{2,30}$/.test(message.voice)
         || (message.resume && (typeof message.resume !== 'string' || message.resume.length > 8192))) throw new Error('Invalid call configuration');
       if (message.voiceSample !== undefined && (typeof message.voiceSample !== 'string' || message.voiceSample.length < 640000

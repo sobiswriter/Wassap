@@ -393,9 +393,17 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
 
     for (let attempt = 1; attempt <= maxRetries + 1; attempt++) {
       try {
-        let currentModel = model || 'gemini-3.1-flash-lite-image';
+        let currentModel = model === 'gemini-3.1-flash-image'
+          ? 'gemini-nano-banana-2.1'
+          : (model && ['gemini-3.1-flash-lite-image', 'gemini-nano-banana-2.1', 'gemini-nano-banana-3'].includes(model)
+              ? model
+              : 'gemini-3.1-flash-lite-image');
         if (attempt === 2) {
-          currentModel = 'gemini-3.1-flash-image';
+          if (currentModel === 'gemini-3.1-flash-lite-image' || currentModel === 'gemini-nano-banana-3') {
+            currentModel = 'gemini-nano-banana-2.1';
+          } else if (currentModel === 'gemini-nano-banana-2.1') {
+            currentModel = 'gemini-3.1-flash-lite-image';
+          }
         }
 
         const response = await ai.models.generateContent({

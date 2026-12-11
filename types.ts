@@ -194,7 +194,7 @@ export interface Chat {
   automation?: PersonaAutomation;
   humaneSettings?: HumaneSettings;
   voiceSettings?: PersonaVoiceSettings;
-  imageModel?: string; // e.g. 'gemini-3.1-flash-lite-image' or 'gemini-3.1-flash-image'
+  imageModel?: string; // e.g. 'gemini-3.1-flash-lite-image' | 'gemini-nano-banana-2.1' | 'gemini-nano-banana-3'
   voiceModel?: string; // e.g. 'gemini-3.8-flash-tts' or 'gemini-3.8-flash-lite-tts'
 }
 
@@ -223,9 +223,10 @@ export interface AppSettings {
   shareCalendarNotes?: boolean;
   useSearchGrounding?: boolean;
   selectedModel?: string;
-  selectedImageModel?: string; // 'gemini-3.1-flash-lite-image' | 'gemini-3.1-flash-image'
+  selectedImageModel?: string; // 'gemini-3.1-flash-lite-image' | 'gemini-nano-banana-2.1' | 'gemini-nano-banana-3'
   selectedVoiceModel?: string; // 'gemini-3.8-flash-tts' | 'gemini-3.8-flash-lite-tts' | 'gemini-3.1-flash-tts-preview'
   selectedLiveModel?: string;
+  liveModelMigratedV4?: boolean;
   calendarNotes?: string;
   enableNotifications?: boolean;
   fontSize?: number;

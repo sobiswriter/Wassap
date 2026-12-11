@@ -28,8 +28,8 @@ async (page) => {
     const screen = await context.newPage(); screen.setDefaultTimeout(15000); await screen.goto(origin);
     await screen.getByRole('button', { name: 'Settings', exact: true }).click();
     const select = screen.getByRole('combobox', { name: 'Live Call Model', exact: true });
-    if (await select.inputValue() !== 'gemini-3.8-live') throw new Error('Legacy settings lost the normal Live default');
-    if (await select.locator('option').count() !== 2) throw new Error('Expected exactly the two documented Live models');
+    if (await select.inputValue() !== 'gemini-4-live') throw new Error('Legacy settings lost the Gemini 4 Live default');
+    if (await select.locator('option').count() !== 3) throw new Error('Expected Gemini 4 Live plus legacy 3.8 Live models');
     await select.selectOption('gemini-3.8-live-extended-thinking');
     await screen.setViewportSize({ width: 320, height: 700 }); await select.scrollIntoViewIfNeeded();
     if (await screen.evaluate(() => document.documentElement.scrollWidth > innerWidth)) throw new Error('Live model selector overflows phone');
@@ -37,6 +37,10 @@ async (page) => {
     await screen.getByRole('button', { name: 'Save Settings', exact: true }).click();
     await screen.reload(); await screen.getByRole('button', { name: 'Settings', exact: true }).click();
     if (await select.inputValue() !== 'gemini-3.8-live-extended-thinking') throw new Error('Live model not preserved after reload');
+    const textSelect = screen.locator('select').filter({ has: screen.locator('option[value="gemini-4-neon"]') }).first();
+    if (await textSelect.count() !== 1) throw new Error('Gemini 4 Neon text model missing in Settings');
+    const imgSelect = screen.locator('select').filter({ has: screen.locator('option[value="gemini-nano-banana-3"]') }).first();
+    if (await imgSelect.count() !== 1) throw new Error('Nano Banana 3 image model missing in Settings');
     await screen.getByRole('button', { name: 'Save Settings', exact: true }).click();
     await screen.getByRole('button', { name: 'Open chat with Maya', exact: true }).click();
     await screen.clock.install(); await screen.getByRole('button', { name: 'Voice call', exact: true }).click();

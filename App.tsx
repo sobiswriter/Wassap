@@ -26,7 +26,7 @@ const PanelLoadingFallback: React.FC = () => (
     <div className="h-full bg-[#21c063] w-1/2 rounded-full animate-pulse" />
   </div>
 );
-import { INITIAL_CHATS, normalizeTextModel, normalizeLiveModel, DEFAULT_LIVE_MODEL, DEFAULT_IMAGE_MODEL, DEFAULT_VOICE_MODEL, GEMINI_TTS_VOICE_DETAILS } from './constants';
+import { INITIAL_CHATS, normalizeTextModel, normalizeImageModel, normalizeLiveModel, DEFAULT_LIVE_MODEL, DEFAULT_IMAGE_MODEL, DEFAULT_VOICE_MODEL, GEMINI_TTS_VOICE_DETAILS } from './constants';
 import { Chat, Message, UserProfile, AppSettings, FileAttachment, MemoryBubble, MessageStatus, PersonaVoiceSettings, SessionMemoryState } from './types';
 import { 
   getGeminiResponse, 
@@ -1157,6 +1157,9 @@ const App: React.FC = () => {
           if (!activeVoiceModel || activeVoiceModel === 'gemini-3.1-flash-tts-preview') {
             activeVoiceModel = DEFAULT_VOICE_MODEL;
           }
+          const migratedLiveModel = !parsed.liveModelMigratedV4 && (!parsed.selectedLiveModel || parsed.selectedLiveModel === 'gemini-3.8-live')
+            ? DEFAULT_LIVE_MODEL
+            : normalizeLiveModel(parsed.selectedLiveModel);
           return {
             theme: 'light',
             shareUserInfo: true,
@@ -1170,7 +1173,9 @@ const App: React.FC = () => {
             sessionMemoryMode: 'auto',
             ...parsed,
             selectedModel: normalizeTextModel(parsed.selectedModel),
-            selectedLiveModel: normalizeLiveModel(parsed.selectedLiveModel),
+            selectedImageModel: normalizeImageModel(parsed.selectedImageModel),
+            selectedLiveModel: migratedLiveModel,
+            liveModelMigratedV4: true,
             isVertexUnlocked: false,
             ...(activeVoiceModel ? { selectedVoiceModel: activeVoiceModel } : {})
           };
@@ -1187,8 +1192,10 @@ const App: React.FC = () => {
       chatWallpaper: 'default',
       chatWallpaperOpacity: 0.85,
       isVertexUnlocked: false,
+      selectedImageModel: DEFAULT_IMAGE_MODEL,
       selectedVoiceModel: DEFAULT_VOICE_MODEL,
       selectedLiveModel: DEFAULT_LIVE_MODEL,
+      liveModelMigratedV4: true,
       enableDynamicOnlinePresence: false,
       sessionMemoryEnabled: true,
       sessionMemoryMode: 'auto'
@@ -2833,7 +2840,7 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
             }
           }
 
-          const personaImageModel = chat.imageModel || settings.selectedImageModel || DEFAULT_IMAGE_MODEL;
+          const personaImageModel = normalizeImageModel(chat.imageModel || settings.selectedImageModel);
 
           // Step 2: Image Generation Call
           const imgRes = await generatePersonaImage({

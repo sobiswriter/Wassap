@@ -255,7 +255,8 @@ export const COLORS = {
 
 export const AVAILABLE_MODELS = [
   { id: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash (Default)' },
-  { id: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen (Advanced Reasoning)' },
+  { id: 'gemini-4-neon', label: 'Gemini 4 Neon (Frontier Intelligence)' },
+  { id: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen (Fast & Intelligent)' },
   { id: 'gemini-4-carbon', label: 'Gemini 4 Carbon (High Capability)' },
 ];
 
@@ -265,11 +266,17 @@ export const normalizeTextModel = (model?: string): string =>
 export const DEFAULT_MODEL = 'gemini-3.8-flash';
 
 export const AVAILABLE_IMAGE_MODELS = [
-  { id: 'gemini-3.1-flash-lite-image', label: 'Gemini 3.1 Flash Lite Image (Fast, cost-effective default)' },
-  { id: 'gemini-3.1-flash-image', label: 'Gemini 3.1 Flash Image (High-fidelity detailed mode)' },
+  { id: 'gemini-3.1-flash-lite-image', label: 'Nano Banana 2 Lite (Cost-Effective Default)' },
+  { id: 'gemini-nano-banana-2.1', label: 'Nano Banana 2.1 (Flash High-Fidelity)' },
+  { id: 'gemini-nano-banana-3', label: 'Nano Banana 3 (Next-Gen Precision)' },
 ];
 
 export const DEFAULT_IMAGE_MODEL = 'gemini-3.1-flash-lite-image';
+
+export const normalizeImageModel = (model?: string): string => {
+  if (model === 'gemini-3.1-flash-image') return 'gemini-nano-banana-2.1';
+  return AVAILABLE_IMAGE_MODELS.some(item => item.id === model) ? model! : DEFAULT_IMAGE_MODEL;
+};
 
 export const AVAILABLE_VOICE_MODELS = [
   { id: 'gemini-3.8-flash-tts', label: 'Gemini 3.8 Flash TTS (Studio Acting & Expressive Fidelity - Recommended)' },
@@ -280,10 +287,11 @@ export const AVAILABLE_VOICE_MODELS = [
 export const DEFAULT_VOICE_MODEL = 'gemini-3.8-flash-tts';
 
 export const AVAILABLE_LIVE_MODELS = [
+  { id: 'gemini-4-live', label: 'Gemini 4 Live (Recommended)' },
   { id: 'gemini-3.8-live', label: 'Gemini 3.8 Live' },
   { id: 'gemini-3.8-live-extended-thinking', label: 'Gemini 3.8 Live Extended Thinking' },
 ];
-export const DEFAULT_LIVE_MODEL = 'gemini-3.8-live';
+export const DEFAULT_LIVE_MODEL = 'gemini-4-live';
 export const normalizeLiveModel = (model?: string) => AVAILABLE_LIVE_MODELS.some(option => option.id === model) ? model! : DEFAULT_LIVE_MODEL;
 
 export const VOICE_STYLE_PRESETS = [

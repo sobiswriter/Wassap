@@ -155,6 +155,35 @@ test('blocked photos do not silently drop the identity reference or requested st
   } finally { upstream.mock.restore(); }
 });
 
+test('Nano Banana image models and Gemini 4 Neon / Hydrogen route cleanly through Vertex handlers and Studio', async () => {
+  const requests: any[] = [];
+  const upstream = mock.method(Models.prototype as any, 'generateContentInternal', async (args: any) => {
+    requests.push(args);
+    if (args.model?.includes('banana') || args.model?.includes('image')) return image;
+    return { text: 'Ok' };
+  });
+  try {
+    for (const imgModel of ['gemini-nano-banana-3', 'gemini-nano-banana-2.1', 'gemini-3.1-flash-lite-image']) {
+      const payload = { model: imgModel, mode: 'pov' as const, is_persona_subject: false, action_and_setting: 'coffee table' };
+      assert.equal((await generatePersonaImage({ ...payload, settings: { aiProvider: 'studio', apiKey: 'synthetic' } as any })).ok, true);
+      assert.equal(requests.at(-1).model, imgModel);
+      assert.equal((await handleVertexImageGeneration(payload)).ok, true);
+      assert.equal(requests.at(-1).model, imgModel);
+      await endpoint(imageGenerateHandler, payload);
+      assert.equal(requests.at(-1).model, imgModel);
+    }
+    // Legacy gemini-3.1-flash-image upgrades cleanly to Nano Banana 2.1
+    assert.equal((await generatePersonaImage({ model: 'gemini-3.1-flash-image', mode: 'pov', is_persona_subject: false, action_and_setting: 'sunset', settings: { aiProvider: 'studio', apiKey: 'synthetic' } as any })).ok, true);
+    assert.equal(requests.at(-1).model, 'gemini-nano-banana-2.1');
+
+    // Local Vertex text/synthesis handler honors gemini-4-neon and gemini-4-hydrogen
+    await handleVertexChat({ responder: { name: 'Maya' }, messageHistory: [{ sender: 'me', text: 'Hi' }], settings: { theme: 'light', shareUserInfo: true, selectedModel: 'gemini-4-neon' } });
+    assert.equal(requests.at(-1).model, 'gemini-4-neon');
+    await handleVertexChat({ responder: { name: 'Maya' }, messageHistory: [{ sender: 'me', text: 'Hi' }], settings: { theme: 'light', shareUserInfo: true, selectedModel: 'gemini-4-hydrogen' } });
+    assert.equal(requests.at(-1).model, 'gemini-4-hydrogen');
+  } finally { upstream.mock.restore(); }
+});
+
 test('persona rules and history stay separate without losing group, event, reaction or voice context', async () => {
   const requests: any[] = [];
   const upstream = mock.method(Models.prototype as any, 'generateContentInternal', async (args: any) => { requests.push(args); return { text: 'Fixture reply' }; });

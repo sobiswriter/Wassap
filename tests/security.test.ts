@@ -31,8 +31,8 @@ test('media resolver refuses loopback without contacting it', async () => {
   }
 });
 
-test('only the three requested text models are offered', () => {
-  assert.deepEqual(AVAILABLE_MODELS.map(model => model.id).sort(), ['gemini-3.8-flash', 'gemini-4-carbon', 'gemini-4-hydrogen']);
+test('supported text models include Gemini 4 Neon while preserving existing models', () => {
+  assert.deepEqual(AVAILABLE_MODELS.map(model => model.id).sort(), ['gemini-3.8-flash', 'gemini-4-carbon', 'gemini-4-hydrogen', 'gemini-4-neon']);
 });
 import { readFileSync, readdirSync } from 'node:fs';
 import { EventEmitter } from 'node:events';
@@ -281,5 +281,12 @@ test('foreground chat keeps custom-key SDK and built-in proxy routing working', 
     assert.equal(calls.at(-1)!.url, '/api/gemini/generate');
     assert.equal(calls.at(-1)!.headers.has('x-vertex-passcode'), false);
     assert.equal(calls.at(-1)!.body.settings.selectedModel, 'gemini-4-hydrogen');
+
+    calls.length = 0;
+    const neonBase = { ...base, selectedModel: 'gemini-4-neon' };
+    assert.equal(await getGeminiResponse({ name: 'Fixture' }, [{ text: 'Hello', sender: 'me' }], undefined, undefined, { ...neonBase, aiProvider: 'studio' }, undefined, undefined, undefined, controller.signal), 'Custom fixture reply');
+    assert.match(calls[0].url, /generativelanguage.googleapis.com.*gemini-4-neon/);
+    assert.equal(await getGeminiResponse({ name: 'Fixture' }, [{ text: 'Hello', sender: 'me' }], undefined, undefined, { ...neonBase, aiProvider: 'vertex' }), 'Cloud fixture reply');
+    assert.equal(calls.at(-1)!.body.settings.selectedModel, 'gemini-4-neon');
   } finally { controller.abort(); fetchMock.mock.restore(); }
 });

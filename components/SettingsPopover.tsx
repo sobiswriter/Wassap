@@ -2,7 +2,7 @@ import React, { useState, useRef, useEffect } from 'react';
 import { resolveWallpaperUrl } from '../utils/wallpaper';
 import { Moon, Sun, ShieldCheck, ShieldAlert, X, Key, Eye, EyeOff, Clock, CalendarDays, Sparkles, Globe, Bell, ALargeSmall, Cloud, Check, AlertCircle, Image as ImageIcon, Upload, RotateCcw, Lock, Unlock, HelpCircle, Smartphone, RotateCw, Camera, Mic, Zap, Film, Download, Volume2, Brain } from 'lucide-react';
 import { AppSettings, AiProvider } from '../types';
-import { AVAILABLE_MODELS, AVAILABLE_IMAGE_MODELS, AVAILABLE_VOICE_MODELS, AVAILABLE_LIVE_MODELS, DEFAULT_LIVE_MODEL, GCP_CONFIG, DEFAULT_MODEL, DEFAULT_IMAGE_MODEL, DEFAULT_VOICE_MODEL, WALLPAPER_PRESETS, VERTEX_PASSCODE_HINT } from '../constants';
+import { AVAILABLE_MODELS, AVAILABLE_IMAGE_MODELS, AVAILABLE_VOICE_MODELS, AVAILABLE_LIVE_MODELS, DEFAULT_LIVE_MODEL, GCP_CONFIG, DEFAULT_MODEL, DEFAULT_IMAGE_MODEL, DEFAULT_VOICE_MODEL, normalizeTextModel, normalizeImageModel, normalizeLiveModel, WALLPAPER_PRESETS, VERTEX_PASSCODE_HINT } from '../constants';
 import { compressWallpaperImage } from '../utils/imageCompressor';
 import { checkVertexConnectionStatus } from '../services/geminiService';
 import { parsePersonaBackup } from '../utils/personaBackup';
@@ -776,7 +776,7 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
           </div>
           <div className="ml-[32px]">
             <select
-              value={draftSettings.selectedModel || DEFAULT_MODEL}
+              value={normalizeTextModel(draftSettings.selectedModel)}
               onChange={(e) => setDraftSettings({ ...draftSettings, selectedModel: e.target.value })}
               className="w-full bg-[#f0f2f5] dark:bg-[#202c33] border app-border rounded-lg px-3 py-2 text-[calc(var(--msg-font-size)-1.5px)] outline-none focus:border-[#00a884] transition-all cursor-pointer appearance-none"
             >
@@ -796,7 +796,7 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
             </div>
           </div>
           <div className="ml-[32px]">
-            <select id="live-call-model" value={draftSettings.selectedLiveModel || DEFAULT_LIVE_MODEL}
+            <select id="live-call-model" value={normalizeLiveModel(draftSettings.selectedLiveModel)}
               onChange={event => setDraftSettings({ ...draftSettings, selectedLiveModel: event.target.value })}
               className="w-full bg-[#f0f2f5] dark:bg-[#202c33] border app-border rounded-lg px-3 py-2 text-[calc(var(--msg-font-size)-1.5px)] outline-none focus:border-[#00a884] transition-all cursor-pointer">
               {AVAILABLE_LIVE_MODELS.map(model => <option key={model.id} value={model.id}>{model.label}</option>)}
@@ -815,7 +815,7 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
           </div>
           <div className="ml-[32px]">
             <select
-              value={draftSettings.selectedImageModel || DEFAULT_IMAGE_MODEL}
+              value={normalizeImageModel(draftSettings.selectedImageModel)}
               onChange={(e) => setDraftSettings({ ...draftSettings, selectedImageModel: e.target.value })}
               className="w-full bg-[#f0f2f5] dark:bg-[#202c33] border app-border rounded-lg px-3 py-2 text-[calc(var(--msg-font-size)-1.5px)] outline-none focus:border-[#00a884] transition-all cursor-pointer appearance-none"
             >

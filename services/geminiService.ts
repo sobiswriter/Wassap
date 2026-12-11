@@ -3,7 +3,7 @@ import { buildPersonaPhotoPrompt } from '../utils/photoPrompt';
 import { GoogleGenAI } from "@google/genai";
 import { UserProfile, AppSettings, HumaneSettings, MemoryBubble, PersonaVoiceSettings, SessionMemoryState } from "../types";
 import { buildSessionMemoryExtractorPrompt, type RolloverResult } from '../utils/sessionMemory';
-import { normalizeTextModel, DEFAULT_IMAGE_MODEL, DEFAULT_VOICE_MODEL, getVoiceDescriptor, DEFAULT_VARY_MESSAGE_LENGTH_PROMPT } from "../constants";
+import { normalizeTextModel, normalizeImageModel, DEFAULT_IMAGE_MODEL, DEFAULT_VOICE_MODEL, getVoiceDescriptor, DEFAULT_VARY_MESSAGE_LENGTH_PROMPT } from "../constants";
 import { getAppTimeContext } from "../utils/dates";
 import { pcmBase64ToWavDataUrl, convertToGeminiVocalTags } from "../utils/audio";
 import { getSavedCustomVoices } from "../utils/customVoices";
@@ -1881,7 +1881,7 @@ export async function generatePersonaImage(options: {
   const mode: ImageGenerationMode = options.mode || (options.is_persona_subject ? 'selfie' : 'pov');
   const isSubject = mode === 'selfie' || mode === 'candid';
   const provider = settings?.aiProvider || 'vertex';
-  const modelToUse = model || settings?.selectedImageModel || DEFAULT_IMAGE_MODEL;
+  const modelToUse = normalizeImageModel(model || settings?.selectedImageModel);
 
   // Option A: Vertex AI
   if (provider === 'vertex') {
@@ -1978,8 +1978,12 @@ export async function generatePersonaImage(options: {
     for (let attempt = 1; attempt <= maxRetries + 1; attempt++) {
       try {
         let currentModel = modelToUse;
-        if (attempt === 2 && currentModel === 'gemini-3.1-flash-lite-image') {
-          currentModel = 'gemini-3.1-flash-image';
+        if (attempt === 2) {
+          if (currentModel === 'gemini-3.1-flash-lite-image' || currentModel === 'gemini-nano-banana-3') {
+            currentModel = 'gemini-nano-banana-2.1';
+          } else if (currentModel === 'gemini-nano-banana-2.1') {
+            currentModel = 'gemini-3.1-flash-lite-image';
+          }
         }
 
         const response = await ai.models.generateContent({

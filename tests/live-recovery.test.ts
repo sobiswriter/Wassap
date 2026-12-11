@@ -40,9 +40,9 @@ test('Live model and voice remain fixed across resumption; Thinking keeps receiv
     first.callbacks.onmessage({ serverContent: { outputTranscription: { text: 'Old connection audio' }, turnComplete: true } });
     assert.equal(call.snapshot.turns.length, 2, 'An old connection must never contribute a second voice stream');
     const normal = fixture(); normal.settings.aiProvider = 'studio'; normal.settings.apiKey = 'synthetic';
-    try { await normal.connect(); assert.equal(requests.at(-1).config.thinkingConfig, undefined); }
+    try { await normal.connect(); assert.equal(requests.at(-1).model, 'gemini-4-live'); assert.equal(requests.at(-1).config.thinkingConfig, undefined); }
     finally { clearTimeout(normal.setupTimer); }
-    assert.equal(normalizeLiveModel('unknown'), 'gemini-3.8-live');
+    assert.equal(normalizeLiveModel('unknown'), 'gemini-4-live');
   } finally { clearTimeout(call.setupTimer); upstream.mock.restore(); }
 });
 
