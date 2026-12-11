@@ -6,14 +6,13 @@ These rules govern all automated modifications, code contributions, and AI assis
 
 ## 🚨 1. Git & Deployment Rules (CRITICAL)
 
-### **Rule 1.1: The User ALWAYS Pushes Updates — Never the AI**
+### **Rule 1.1: The User ALWAYS Pushes Updates — Updated**
 > [!CAUTION]
-> **THE AI ASSISTANT MUST NEVER RUN `git push`.**
 > 
 > - Pushing code to GitHub, Vercel, or any remote repository is strictly and exclusively performed by the project owner (the user).
 > - The AI may inspect git status, create local commits if requested, or suggest git commands, but **MUST NEVER execute `git push`**.
 > - If an update is complete, summarize what was modified and provide the exact commands for the user to commit and push on their own.
-
+> - This rule can be bypassed if the user asks AI to push extensively.
 ---
 
 ### Rule 1.2: Direct Main Workflow
