@@ -3,7 +3,8 @@ async (page) => {
   const context = await page.context().browser().newContext({ serviceWorkers: 'block', viewport: { width: 390, height: 844 } });
   await context.route('**/api/gemini/auth', route => route.fulfill({ json: { ok: true } }));
   await context.addInitScript(() => {
-    localStorage.setItem('whatsapp_chats', JSON.stringify([{ id: 'maya', name: 'Maya', avatar: '/favicon.svg', messages: [], voiceSettings: { frequency: 'off' } }]));
+    localStorage.setItem('whatsapp_settings', JSON.stringify({ aiProvider: 'vertex', isVertexUnlocked: true, theme: 'light', enableTextStacking: false, sessionMemoryEnabled: false }));
+    localStorage.setItem('whatsapp_chats', JSON.stringify([{ id: 'maya', name: 'Maya', avatar: '/favicon.svg', status: 'online', messages: [], voiceSettings: { frequency: 'off' } }]));
     Object.defineProperty(navigator.mediaDevices, 'getUserMedia', { configurable: true, writable: true, value: async constraints => {
       if (constraints && constraints.video) {
         window.__lastCameraConstraints = constraints;
@@ -43,7 +44,7 @@ async (page) => {
     await screen.getByRole('button', { name: 'Open chat with Maya', exact: true }).click();
     await screen.getByTitle('Record voice note', { exact: true }).click();
     await screen.getByTitle('Attach voice note', { exact: true }).waitFor();
-    await screen.waitForTimeout(650);
+    await screen.waitForTimeout(1200);
     await screen.getByTitle('Attach voice note', { exact: true }).click();
     await screen.getByText('Audio attached', { exact: true }).waitFor();
     const result = await screen.evaluate(async () => {
@@ -81,6 +82,74 @@ async (page) => {
     const camTracksStopped = await screen.evaluate(() => window.__videoTracks.length > 0 && window.__videoTracks.every(t => t.readyState === 'ended'));
     if (!camTracksStopped) {
       throw new Error('Camera video tracks were not stopped after capture');
+    }
+
+    // Send the recorded Photo + Voice Note and verify finite duration (!= 0:00) + interactive waveform scrubbing
+    await context.route('**/api/gemini/generate', route => route.fulfill({ status: 200, json: { text: 'Heard your voice note!' } }));
+    await screen.getByTitle('Send', { exact: true }).click();
+    const vnSeekBar = screen.getByTitle('Click or drag to seek', { exact: true }).first();
+    await vnSeekBar.waitFor({ timeout: 5000 });
+    const timeLabel = vnSeekBar.locator('xpath=following-sibling::div/span[1]');
+    await screen.waitForFunction(el => {
+      const txt = el?.textContent?.trim() || '';
+      return /^\d+:\d{2}$/.test(txt) && txt !== '0:00';
+    }, await timeLabel.elementHandle(), { timeout: 5000 }).catch(async e => {
+      throw new Error(`First bubble duration fail (text="${await timeLabel.textContent()}" audioDur=${await screen.evaluate(() => document.querySelectorAll('audio')[0]?.duration)}): ${e.message}`);
+    });
+    const box = await vnSeekBar.boundingBox();
+    if (!box || box.width < 20) throw new Error('Missing waveform scrubber bounds');
+    await screen.mouse.click(box.x + box.width * 0.6, box.y + box.height / 2);
+    const seekTime = await screen.evaluate(() => {
+      const a = document.querySelector('audio');
+      return a ? a.currentTime : 0;
+    });
+    if (!(seekTime > 0.2)) {
+      throw new Error(`Expected interactive timeline click to seek >0.2s, got ${seekTime}`);
+    }
+
+    // Also attach a multi-chunk Infinity-duration WebM (start(400), no voiceDuration preset) and verify player resolves & seeks cleanly
+    const infWebmB64 = await screen.evaluate(async () => {
+      const ctx = new AudioContext({ sampleRate: 48000 });
+      await ctx.resume();
+      const osc = ctx.createOscillator();
+      const dst = ctx.createMediaStreamDestination();
+      osc.connect(dst); osc.start();
+      const rec = new MediaRecorder(dst.stream, { mimeType: 'audio/webm;codecs=opus', audioBitsPerSecond: 192000 });
+      const parts = [];
+      rec.ondataavailable = e => { if (e.data.size) parts.push(e.data); };
+      await new Promise(r => { rec.onstop = r; rec.start(500); setTimeout(() => rec.stop(), 2100); });
+      dst.stream.getTracks().forEach(t => t.stop());
+      await ctx.close();
+      const dataUrl = await new Promise(r => {
+        const fr = new FileReader(); fr.onloadend = () => r(fr.result);
+        fr.readAsDataURL(new Blob(parts, { type: rec.mimeType }));
+      });
+      return String(dataUrl).split(',')[1];
+    });
+    await screen.locator('input[type="file"][accept*="audio/*"]').first().setInputFiles({
+      name: 'Voice Note',
+      mimeType: 'audio/webm',
+      buffer: Buffer.from(infWebmB64, 'base64'),
+    });
+    await screen.getByText('Audio attached', { exact: true }).waitFor({ timeout: 5000 });
+    await screen.getByTitle('Send', { exact: true }).click();
+    const secondSeekBar = screen.getByTitle('Click or drag to seek', { exact: true }).nth(1);
+    await secondSeekBar.waitFor({ timeout: 5000 });
+    const secondTimeLabel = secondSeekBar.locator('xpath=following-sibling::div/span[1]');
+    await screen.waitForFunction(el => {
+      const txt = el?.textContent?.trim() || '';
+      return /^\d+:\d{2}$/.test(txt) && txt !== '0:00';
+    }, await secondTimeLabel.elementHandle(), { timeout: 5000 }).catch(async e => {
+      throw new Error(`Second Infinity-WebM bubble duration fail (text="${await secondTimeLabel.textContent()}" audioDur=${await screen.evaluate(() => document.querySelectorAll('audio')[1]?.duration)}): ${e.message}`);
+    });
+    const box2 = await secondSeekBar.boundingBox();
+    await screen.mouse.click(box2.x + box2.width * 0.6, box2.y + box2.height / 2);
+    const seekTime2 = await screen.evaluate(() => {
+      const audios = document.querySelectorAll('audio');
+      return audios[1] ? audios[1].currentTime : 0;
+    });
+    if (!(seekTime2 > 0.2)) {
+      throw new Error(`Expected Infinity-WebM timeline click to seek >0.2s, got ${seekTime2}`);
     }
 
     return result;

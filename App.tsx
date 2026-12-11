@@ -2420,6 +2420,7 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
         mediaId: voiceMediaId
       } : undefined,
       voiceMediaId: voiceMediaId || undefined,
+      voiceDuration: voiceAttachment?.duration || (attachment?.type === 'audio' ? attachment.duration : undefined),
       image: undefined, // No longer storing full Base64 in message object
       mediaId,
       sender: 'me',

@@ -1016,6 +1016,7 @@ const MessageBubble = React.memo<{
                   <VoiceNotePlayer
                     src={voiceSrc!}
                     seedId={`${message.id}-attached-voice`}
+                    initialDuration={message.voiceDuration}
                     transcript={message.audioTranscript}
                     isMe={isMe}
                     avatar={isMe ? undefined : chatAvatar}
@@ -1071,6 +1072,7 @@ const MessageBubble = React.memo<{
                   <VoiceNotePlayer
                     src={voiceSrc || mediaSrc || message.attachment?.data || ''}
                     seedId={message.id}
+                    initialDuration={message.voiceDuration}
                     transcript={message.text || message.audioTranscript}
                     isMe={isMe}
                     avatar={isMe ? undefined : chatAvatar}

@@ -6,6 +6,7 @@ export interface FileAttachment {
   data: string; // Base64 (original or preview)
   type: 'image' | 'document' | 'audio' | 'video';
   size?: number;
+  duration?: number;
   mediaId?: string; // ID for IndexedDB storage
   isGif?: boolean;
 }

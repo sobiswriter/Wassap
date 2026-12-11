@@ -15,6 +15,10 @@
 
 ## ⚡ Current State & What Was Just Worked On
 
+- **Voice Note Duration (`0:00`) & Timeline Scrubbing Fix (11 December 2026)**:
+  - Restored single-flush `mediaRecorder.start()` in [`components/MessageInput.tsx`](file:///c:/Users/soura/OneDrive/Desktop/Completed%20Projects/Wassap/components/MessageInput.tsx) (`1500 ms` `onstop` release fallback) and persisted exact elapsed `duration` onto `FileAttachment` / `Message.voiceDuration` (`types.ts`, `App.tsx`, `ChatWindow.tsx`) so newly recorded voice notes always write finite WebM duration headers and display accurate seconds immediately.
+  - Hardened [`components/VoiceNotePlayer.tsx`](file:///c:/Users/soura/OneDrive/Desktop/Completed%20Projects/Wassap/components/VoiceNotePlayer.tsx) for any existing or streamed `Infinity`-duration WebM files by listening to `durationchange` / `canplay` / `loadeddata`, running a guarded `currentTime = 1e101` cluster probe with an `OfflineAudioContext.decodeAudioData` fallback + `initialDuration` fallback, preventing parent bubble gesture hijacking with `touch-none` + `stopPropagation`, and seeding `desiredSeekTimeRef` across pre-play seeks.
+
 - **Long Voice Notes (>30s), Shared Songs & Gemini Transcribe 1 Pipeline (11 December 2026)**:
   - **Root Causes Resolved**: Multi-minute/30s+ voice notes and uploaded songs hit Vercel's `4.5 MB` payload limit (`413`) from `192 kbps` raw base64 across 2 inline history media slots, timed out on `10 s` retry HTTP windows or `60 s` queue deadlines, and re-failed on manual retries without transcript caching.
   - **Native Chunking + `gemini-transcribe-1` Hybrid (`utils/longAudio.ts`, `services/geminiService.ts`, `server/vertexHandler.ts`, `api/gemini/generate.ts`, `server/api.ts`, `App.tsx`)**:

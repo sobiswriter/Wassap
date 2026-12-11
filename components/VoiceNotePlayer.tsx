@@ -14,6 +14,7 @@ const WhatsAppMicIcon = ({ size = 13, className = '' }) => (
 interface VoiceNotePlayerProps {
   src: string;
   seedId?: string;
+  initialDuration?: number;
   transcript?: string;
   isMe?: boolean;
   avatar?: string;
@@ -26,6 +27,7 @@ let currentPlayingAudio: HTMLAudioElement | null = null;
 export const VoiceNotePlayer: React.FC<VoiceNotePlayerProps> = ({
   src,
   seedId = 'voice',
+  initialDuration,
   transcript,
   isMe = false,
   avatar,
@@ -34,32 +36,147 @@ export const VoiceNotePlayer: React.FC<VoiceNotePlayerProps> = ({
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const waveformRef = useRef<HTMLDivElement | null>(null);
   const isDraggingRef = useRef(false);
+  const probingInfinityRef = useRef(false);
+  const probedSrcRef = useRef<string>('');
+  const desiredSeekTimeRef = useRef<number | null>(null);
+
+  const validInitialDuration =
+    typeof initialDuration === 'number' && Number.isFinite(initialDuration) && initialDuration > 0
+      ? initialDuration
+      : 0;
 
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
-  const [duration, setDuration] = useState(0);
+  const [duration, setDuration] = useState(validInitialDuration);
   const [playbackRate, setPlaybackRate] = useState<number>(1);
   const [showTranscript, setShowTranscript] = useState(false);
   const [waveform] = useState(() => generateWaveformBars(seedId, 38));
 
-  // Sync audio duration once loaded
+  useEffect(() => {
+    if (validInitialDuration > 0) {
+      setDuration(prev => (prev > 0 ? prev : validInitialDuration));
+    }
+  }, [validInitialDuration]);
+
+  // Sync audio duration once loaded (including Infinity-duration WebM streams from MediaRecorder)
   useEffect(() => {
     const audio = audioRef.current;
     if (!audio) return;
 
-    const handleLoadedMetadata = () => {
-      if (audio.duration && !isNaN(audio.duration) && isFinite(audio.duration)) {
+    let disposed = false;
+    let probeTimeout: number | null = null;
+    probingInfinityRef.current = false;
+    desiredSeekTimeRef.current = null;
+    setCurrentTime(0);
+
+    const resolveOfflineDuration = async () => {
+      if (disposed || !src || (!src.startsWith('data:') && !src.startsWith('blob:'))) return;
+      try {
+        const OfflineCtx = window.OfflineAudioContext || (window as any).webkitOfflineAudioContext;
+        if (!OfflineCtx) return;
+        const response = await fetch(src);
+        const buffer = await response.arrayBuffer();
+        const offline = new OfflineCtx(1, 1, 16000);
+        const decoded = await offline.decodeAudioData(buffer);
+        if (!disposed && decoded.duration > 0 && Number.isFinite(decoded.duration)) {
+          setDuration(decoded.duration);
+        }
+      } catch {
+        // Ignore decode errors on partial/unsupported streams
+      }
+    };
+
+    const syncDurationState = () => {
+      if (audio.duration && Number.isFinite(audio.duration) && audio.duration > 0) {
         setDuration(audio.duration);
+        return true;
+      }
+      if (audio.seekable && audio.seekable.length > 0) {
+        const end = audio.seekable.end(audio.seekable.length - 1);
+        if (Number.isFinite(end) && end > 0) {
+          setDuration(end);
+          return true;
+        }
+      }
+      return false;
+    };
+
+    const runInfinityDurationProbe = () => {
+      if (probedSrcRef.current === src || !audio.paused) return;
+      probedSrcRef.current = src;
+      probingInfinityRef.current = true;
+
+      const finishProbe = () => {
+        if (!probingInfinityRef.current) return;
+        probingInfinityRef.current = false;
+        if (probeTimeout !== null) {
+          clearTimeout(probeTimeout);
+          probeTimeout = null;
+        }
+        audio.removeEventListener('timeupdate', finishProbe);
+        audio.removeEventListener('seeked', finishProbe);
+        const resolved = syncDurationState();
+        const target = desiredSeekTimeRef.current;
+        desiredSeekTimeRef.current = null;
+        if (target !== null) {
+          audio.currentTime = target;
+          setCurrentTime(target);
+        } else {
+          audio.currentTime = 0;
+          setCurrentTime(0);
+        }
+        if (!resolved) {
+          void resolveOfflineDuration();
+        }
+      };
+
+      audio.addEventListener('timeupdate', finishProbe);
+      audio.addEventListener('seeked', finishProbe);
+      probeTimeout = window.setTimeout(finishProbe, 450);
+      try {
+        audio.currentTime = 1e101;
+      } catch {
+        finishProbe();
+      }
+    };
+
+    const handleLoadedMetadata = () => {
+      if (syncDurationState()) return;
+      if (audio.duration === Infinity) {
+        runInfinityDurationProbe();
+      }
+    };
+
+    const handleDurationChange = () => {
+      if (syncDurationState()) {
+        if (probingInfinityRef.current) {
+          probingInfinityRef.current = false;
+          if (probeTimeout !== null) {
+            clearTimeout(probeTimeout);
+            probeTimeout = null;
+          }
+          const target = desiredSeekTimeRef.current;
+          desiredSeekTimeRef.current = null;
+          if (target !== null) {
+            audio.currentTime = target;
+            setCurrentTime(target);
+          } else {
+            audio.currentTime = 0;
+            setCurrentTime(0);
+          }
+        }
       }
     };
 
     const handleTimeUpdate = () => {
-      if (!isDraggingRef.current) {
+      if (!isDraggingRef.current && !probingInfinityRef.current) {
         setCurrentTime(audio.currentTime);
+        syncDurationState();
       }
     };
 
     const handleEnded = () => {
+      probingInfinityRef.current = false;
       setIsPlaying(false);
       setCurrentTime(0);
     };
@@ -73,18 +190,27 @@ export const VoiceNotePlayer: React.FC<VoiceNotePlayerProps> = ({
     };
 
     audio.addEventListener('loadedmetadata', handleLoadedMetadata);
+    audio.addEventListener('durationchange', handleDurationChange);
+    audio.addEventListener('canplay', handleLoadedMetadata);
+    audio.addEventListener('loadeddata', handleLoadedMetadata);
     audio.addEventListener('timeupdate', handleTimeUpdate);
     audio.addEventListener('ended', handleEnded);
     audio.addEventListener('pause', handlePause);
     audio.addEventListener('play', handlePlay);
 
     // Initial check if already loaded
-    if (audio.readyState >= 1 && audio.duration) {
-      setDuration(audio.duration);
+    if (audio.readyState >= 1) {
+      handleLoadedMetadata();
     }
 
     return () => {
+      disposed = true;
+      probingInfinityRef.current = false;
+      if (probeTimeout !== null) clearTimeout(probeTimeout);
       audio.removeEventListener('loadedmetadata', handleLoadedMetadata);
+      audio.removeEventListener('durationchange', handleDurationChange);
+      audio.removeEventListener('canplay', handleLoadedMetadata);
+      audio.removeEventListener('loadeddata', handleLoadedMetadata);
       audio.removeEventListener('timeupdate', handleTimeUpdate);
       audio.removeEventListener('ended', handleEnded);
       audio.removeEventListener('pause', handlePause);
@@ -100,6 +226,13 @@ export const VoiceNotePlayer: React.FC<VoiceNotePlayerProps> = ({
     if (isPlaying) {
       audio.pause();
     } else {
+      if (probingInfinityRef.current) {
+        probingInfinityRef.current = false;
+        audio.currentTime = desiredSeekTimeRef.current ?? 0;
+        desiredSeekTimeRef.current = null;
+      } else if (audio.currentTime > 1e6) {
+        audio.currentTime = 0;
+      }
       if (currentPlayingAudio && currentPlayingAudio !== audio) {
         currentPlayingAudio.pause();
       }
@@ -123,18 +256,33 @@ export const VoiceNotePlayer: React.FC<VoiceNotePlayerProps> = ({
   const seekToPosition = useCallback((clientX: number) => {
     const barContainer = waveformRef.current;
     const audio = audioRef.current;
-    if (!barContainer || !audio || !duration) return;
+    if (!barContainer || !audio) return;
+
+    const effectiveDuration =
+      audio.duration && Number.isFinite(audio.duration) && audio.duration > 0
+        ? audio.duration
+        : (duration > 0 ? duration : validInitialDuration);
+    if (!effectiveDuration) return;
 
     const rect = barContainer.getBoundingClientRect();
+    if (rect.width <= 0) return;
+
     const clickX = Math.max(0, Math.min(clientX - rect.left, rect.width));
     const percentage = clickX / rect.width;
-    const targetTime = percentage * duration;
+    const targetTime = Math.max(0, Math.min(percentage * effectiveDuration, effectiveDuration));
+
+    if (probingInfinityRef.current) {
+      desiredSeekTimeRef.current = targetTime;
+      setCurrentTime(targetTime);
+      return;
+    }
 
     audio.currentTime = targetTime;
     setCurrentTime(targetTime);
-  }, [duration]);
+  }, [duration, validInitialDuration]);
 
   const handleMouseDown = (e: React.MouseEvent) => {
+    e.stopPropagation();
     isDraggingRef.current = true;
     seekToPosition(e.clientX);
 
@@ -174,7 +322,10 @@ export const VoiceNotePlayer: React.FC<VoiceNotePlayerProps> = ({
     isDraggingRef.current = false;
   };
 
-  const progressPercent = duration > 0 ? (currentTime / duration) : 0;
+  const effectiveDisplayDuration = duration > 0 ? duration : validInitialDuration;
+  const progressPercent = effectiveDisplayDuration > 0
+    ? Math.max(0, Math.min(1, currentTime / effectiveDisplayDuration))
+    : 0;
   const currentBarIndex = Math.floor(progressPercent * waveform.length);
 
   return (
@@ -229,7 +380,8 @@ export const VoiceNotePlayer: React.FC<VoiceNotePlayerProps> = ({
             onTouchStart={handleTouchStart}
             onTouchMove={handleTouchMove}
             onTouchEnd={handleTouchEnd}
-            className="flex items-center justify-between h-7 cursor-pointer group py-1 relative w-full px-1"
+            onTouchCancel={handleTouchEnd}
+            className="flex items-center justify-between h-7 cursor-pointer group py-1 relative w-full px-1 touch-none select-none"
             title="Click or drag to seek"
           >
             {waveform.map((barHeight, idx) => {
@@ -263,8 +415,8 @@ export const VoiceNotePlayer: React.FC<VoiceNotePlayerProps> = ({
           <div className="flex items-center justify-between text-[11px] text-secondary font-medium tracking-tight mt-0.5 px-0.5">
             <span>
               {isPlaying || currentTime > 0
-                ? `${formatAudioDuration(currentTime)} / ${formatAudioDuration(duration || 0)}`
-                : formatAudioDuration(duration || 0)}
+                ? `${formatAudioDuration(currentTime)} / ${formatAudioDuration(effectiveDisplayDuration > 0 ? Math.max(1, Math.round(effectiveDisplayDuration)) : 0)}`
+                : formatAudioDuration(effectiveDisplayDuration > 0 ? Math.max(1, Math.round(effectiveDisplayDuration)) : 0)}
             </span>
 
             <div className="flex items-center gap-1.5">

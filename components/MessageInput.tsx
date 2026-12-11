@@ -74,6 +74,7 @@ export const MessageInput: React.FC<MessageInputProps> = ({ onSendMessage, activ
   const recordingWithSystemRef = useRef<boolean>(false);
   const audioChunksRef = useRef<Blob[]>([]);
   const recordingTimerRef = useRef<number | null>(null);
+  const recordingStartedAtRef = useRef<number>(0);
   const stopFallbackTimerRef = useRef<number | null>(null);
   const [recordingIncludesSystem, setRecordingIncludesSystem] = useState(false);
   const [recordingBypassedBt, setRecordingBypassedBt] = useState(false);
@@ -577,6 +578,10 @@ export const MessageInput: React.FC<MessageInputProps> = ({ onSendMessage, activ
         const wasCancelled = recordingCancelledRef.current;
         const chunks = audioChunksRef.current;
         const mimeType = mediaRecorder.mimeType || chunks[0]?.type;
+        const recordedDurationSec = recordingStartedAtRef.current > 0
+          ? Math.max(1, Math.round((Date.now() - recordingStartedAtRef.current) / 1000))
+          : undefined;
+        recordingStartedAtRef.current = 0;
         mediaRecorderRef.current = null;
         recorderCleanupRef.current?.();
         recorderCleanupRef.current = null;
@@ -597,13 +602,14 @@ export const MessageInput: React.FC<MessageInputProps> = ({ onSendMessage, activ
             name: recordingWithSystemRef.current ? 'Voice Note (+ System Sound)' : 'Voice Note',
             data: reader.result as string,
             type: 'audio',
-            size: audioBlob.size
+            size: audioBlob.size,
+            duration: recordedDurationSec,
           });
         };
       };
 
-      // Collect 1s chunks incrementally so multi-minute voice notes flush cleanly on stop without mobile memory spikes.
-      mediaRecorder.start(1000);
+      recordingStartedAtRef.current = Date.now();
+      mediaRecorder.start();
       setIsRecording(true);
     } catch (err: any) {
       recorderCleanupRef.current?.();
@@ -635,7 +641,7 @@ export const MessageInput: React.FC<MessageInputProps> = ({ onSendMessage, activ
           setRecordingBypassedBt(false);
           setRecordingDuration(0);
         }
-      }, 700);
+      }, 1500);
       recorder.stop();
     }
   };
