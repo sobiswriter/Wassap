@@ -1683,8 +1683,9 @@ CRITICAL RULE: Use this as SUBTLE background context only to influence your mood
     for (let i = recentMessages.length - 1; i >= 0; i--) {
       const m = recentMessages[i];
       const hasImageRef = Boolean(m.attachment?.type === 'image' || m.attachment?.type === 'video' || m.image);
-      const hasRawAudioRef = Boolean((m.voiceMediaId || m.voiceAttachment?.mediaId || m.attachment?.type === 'audio') && !m.audioTranscript);
-      if (hasImageRef || hasRawAudioRef || m.mediaId) {
+      const hasAudioRef = Boolean(m.voiceMediaId || m.voiceAttachment?.mediaId || m.attachment?.type === 'audio');
+      const hasRawAudioRef = Boolean(hasAudioRef && !m.audioTranscript);
+      if (hasImageRef || hasRawAudioRef || (!hasAudioRef && m.mediaId)) {
         mediaIndicesToHydrate.add(i);
         if (mediaIndicesToHydrate.size >= 2) break;
       }
@@ -1743,24 +1744,26 @@ CRITICAL RULE: Use this as SUBTLE background context only to influence your mood
     hydratedHistory: Array<any>,
     chatId: string,
     settings: AppSettings,
-    signal?: AbortSignal
-  ): Promise<void> => {
+    signal?: AbortSignal,
+    forceTranscribe = false
+  ): Promise<boolean> => {
     const activeAudioTarget = [...hydratedHistory]
       .reverse()
       .find(m => m.sender === 'me' && typeof m.audio === 'string' && m.audio.startsWith('data:') && !m.audioTranscript);
-    if (!activeAudioTarget || !activeAudioTarget.audio) return;
+    if (!activeAudioTarget || !activeAudioTarget.audio) return false;
 
     const plan = await prepareAudioForTransmission({
       audioDataUrl: activeAudioTarget.audio,
       fileName: activeAudioTarget.audioName,
       textHint: activeAudioTarget.text,
+      forceTranscribe,
     });
     if (plan.mode === 'too-large') {
       throw new Error(plan.error || 'REPLY_UNAVAILABLE');
     }
     if (plan.mode === 'direct' && plan.audioDataUrl) {
       activeAudioTarget.audio = plan.audioDataUrl;
-      return;
+      return false;
     }
     if (plan.mode === 'transcribe' && plan.chunks?.length) {
       const transcribed = await transcribeLongAudio({
@@ -1778,8 +1781,8 @@ CRITICAL RULE: Use this as SUBTLE background context only to influence your mood
           isMusic: plan.isMusic,
         });
         activeAudioTarget.audioTranscript = formattedTranscript;
-        // Keep one lightweight 18s musical clip alongside the full lyrics transcript for songs so the companion hears the beat/melody too.
-        activeAudioTarget.audio = plan.isMusic && plan.songHighlightDataUrl ? plan.songHighlightDataUrl : '[ATTACHED]';
+        // Keep one lightweight 18s musical clip alongside the full lyrics transcript for songs unless already retrying a failed send.
+        activeAudioTarget.audio = (plan.isMusic && plan.songHighlightDataUrl && !forceTranscribe) ? plan.songHighlightDataUrl : '[ATTACHED]';
 
         if (activeAudioTarget.messageId) {
           const durRounded = plan.durationSec !== undefined ? Math.round(plan.durationSec) : undefined;
@@ -1793,12 +1796,58 @@ CRITICAL RULE: Use this as SUBTLE background context only to influence your mood
           }));
           void cacheMessageAudioTranscript(chatId, activeAudioTarget.messageId, formattedTranscript, durRounded);
         }
-      } else if (plan.isMusic && plan.songHighlightDataUrl) {
+        return true;
+      } else if (plan.isMusic && plan.songHighlightDataUrl && !forceTranscribe) {
         activeAudioTarget.audio = plan.songHighlightDataUrl;
+        return true;
       } else {
         throw new Error('REPLY_UNAVAILABLE');
       }
     }
+    return false;
+  };
+
+  /**
+   * Executes a chat generation turn and automatically falls back from raw direct audio (or heavy song highlight)
+   * to full Gemini Transcribe 1 text transcript if the multimodal turn fails transiently/due to codec or size.
+   */
+  const executeGeminiTurnWithAudioRecovery = async (
+    chatId: string,
+    hydratedHistory: Array<any>,
+    settings: AppSettings,
+    signal: AbortSignal | undefined,
+    invokeChat: () => Promise<string>
+  ): Promise<string> => {
+    try {
+      const text = await invokeChat();
+      if (text && !isRawErrorMessage(text)) return text;
+    } catch (err: any) {
+      if (signal?.aborted || err?.message === 'CLOUD_LOCKED' || err?.message === 'API_KEY_MISSING' || err?.status === 401 || err?.status === 403) {
+        throw err;
+      }
+    }
+
+    const latestRawUserAudio = [...hydratedHistory]
+      .reverse()
+      .find(m => m.sender === 'me' && typeof m.audio === 'string' && m.audio.startsWith('data:'));
+    if (!latestRawUserAudio) {
+      throw new Error('REPLY_UNAVAILABLE');
+    }
+
+    if (!latestRawUserAudio.audioTranscript) {
+      const recovered = await prepareLatestUserAudioInHistory(hydratedHistory, chatId, settings, signal, true);
+      if (!recovered && typeof latestRawUserAudio.audio === 'string' && latestRawUserAudio.audio.startsWith('data:')) {
+        throw new Error('REPLY_UNAVAILABLE');
+      }
+    } else {
+      latestRawUserAudio.audio = '[ATTACHED]';
+    }
+
+    const retryText = await invokeChat();
+    if (!retryText || isRawErrorMessage(retryText)) {
+      throw new Error('REPLY_UNAVAILABLE');
+    }
+    return retryText;
   };
 
   const handleAutomationTrigger = async (
@@ -2757,7 +2806,7 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
       const hasPendingAudio = updatedHistory.slice(-6).some(
         m => m.sender === 'me' && !m.audioTranscript && (m.attachment?.type === 'audio' || Boolean(m.voiceAttachment) || Boolean(m.voiceMediaId))
       );
-      const attempt = await beginPendingAttempt(chatId, updatedHistory, settings.enableTextStacking !== false, hasPendingAudio ? 150000 : 60000);
+      const attempt = await beginPendingAttempt(chatId, updatedHistory, settings.enableTextStacking !== false, hasPendingAudio ? 180000 : 60000);
       turnIds = attempt?.messageIds || [];
       deadline = attempt?.deadline;
       if (attempt) {
@@ -2796,17 +2845,23 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
         ? (async () => {
             await prepareLatestUserAudioInHistory(hydratedHistory, chatId, settings, abortController.signal);
 
-            let resText = await getGeminiResponse(
-              { ...chat },
+            let resText = await executeGeminiTurnWithAudioRecovery(
+              chatId,
               hydratedHistory,
-              settings.shareUserInfo ? user : undefined,
-              undefined,
               settings,
-              memoryContext,
-              isVoiceNote,
-              chat.voiceSettings,
               abortController.signal,
-              true
+              () => getGeminiResponse(
+                { ...chat },
+                hydratedHistory,
+                settings.shareUserInfo ? user : undefined,
+                undefined,
+                settings,
+                memoryContext,
+                isVoiceNote,
+                chat.voiceSettings,
+                abortController.signal,
+                true
+              )
             );
 
             if (!resText || isRawErrorMessage(resText)) {
@@ -3239,7 +3294,7 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
     const hasPendingGroupAudio = updatedHistory.slice(-6).some(
       m => m.sender === 'me' && !m.audioTranscript && (m.attachment?.type === 'audio' || Boolean(m.voiceAttachment) || Boolean(m.voiceMediaId))
     );
-    const attempt = await beginPendingAttempt(group.id, updatedHistory, settings.enableTextStacking !== false, hasPendingGroupAudio ? 150000 : 60000);
+    const attempt = await beginPendingAttempt(group.id, updatedHistory, settings.enableTextStacking !== false, hasPendingGroupAudio ? 180000 : 60000);
     const deadline = attempt?.deadline;
     const turnIds = attempt?.messageIds || [];
     if (attempt) updatedHistory = deliveryHistory(updatedHistory, turnIds);
@@ -3330,7 +3385,12 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
 
         await prepareLatestUserAudioInHistory(hydratedGroupHistory, group.id, settings, abortController.signal);
 
-        let responseText = await getGeminiResponse(
+        let responseText = await executeGeminiTurnWithAudioRecovery(
+          group.id,
+          hydratedGroupHistory,
+          settings,
+          abortController.signal,
+          () => getGeminiResponse(
             { ...persona },
             hydratedGroupHistory,
             settings.shareUserInfo ? user : undefined,
@@ -3344,7 +3404,8 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
             persona.voiceSettings,
             abortController.signal,
             true
-          );
+          )
+        );
 
         if (personaStatusWatchdogTimersRef.current[group.id]) {
           clearTimeout(personaStatusWatchdogTimersRef.current[group.id]);
@@ -3687,7 +3748,10 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
         }
         if (!items.length) continue;
         if (items.some(item => (item.leaseUntil || 0) > Date.now())) continue;
-        if (items.some(item => retryExpired(item))) {
+        const queueAudioTtl = items.some(item =>
+          !item.message.audioTranscript && (item.message.attachment?.type === 'audio' || Boolean(item.message.voiceAttachment) || Boolean(item.message.voiceMediaId))
+        ) ? 180000 : 60000;
+        if (items.some(item => retryExpired(item, Date.now(), queueAudioTtl))) {
           await failQueuedTurn(targetChat, items.map(item => item.id));
           continue;
         }

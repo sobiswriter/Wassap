@@ -125,7 +125,19 @@ test('transcribeLongAudio uses gemini-transcribe-1 first, stitches chunks, and f
     assert.equal(JSON.parse(bodyOut).ok, true);
     assert.equal(JSON.parse(bodyOut).model, 'gemini-transcribe-1');
 
-    // 4. Studio SDK multi-chunk stitching via transcribeLongAudio
+    // 4. Studio SDK multi-chunk stitching + transient retry recovery via transcribeLongAudio
+    let studioTransient = 0;
+    upstream.mock.restore();
+    const studioUpstream = mock.method(Models.prototype as any, 'generateContentInternal', async (args: any) => {
+      usedModels.push(args.model);
+      if (studioTransient === 0) {
+        studioTransient++;
+        const err: any = new Error('429 RESOURCE_EXHAUSTED transient rate limit');
+        err.status = 429;
+        throw err;
+      }
+      return { text: `Chunk line from ${args.model}` };
+    });
     const stitched = await transcribeLongAudio({
       chunks: [
         { dataUrl: 'data:audio/wav;base64,UklGRgAA', mimeType: 'audio/wav', startSec: 0, endSec: 35 },
@@ -134,11 +146,18 @@ test('transcribeLongAudio uses gemini-transcribe-1 first, stitches chunks, and f
       isMusic: true,
       settings: { aiProvider: 'studio', apiKey: 'synthetic-key', theme: 'light', shareUserInfo: true },
     });
+    studioUpstream.mock.restore();
     assert.equal(stitched.ok, true);
     assert.match(stitched.transcript || '', /\[0:00\]/);
     assert.match(stitched.transcript || '', /\[0:35\]/);
+
+    // 5. Long 20-minute chunk cap keeps each WAV chunk strictly under 45s (< 2MB base64)
+    const twentyMinSamples = new Float32Array(16000 * 1200);
+    const twentyMinChunks = sliceMonoSamplesIntoWavChunks(twentyMinSamples, 16000);
+    assert.equal(twentyMinChunks.length, 24);
+    assert.ok(twentyMinChunks.every(c => (c.endSec - c.startSec) <= 45 && c.dataUrl.length < 2_000_000));
   } finally {
-    upstream.mock.restore();
+    try { upstream.mock.restore(); } catch {}
     if (prevCred === undefined) delete process.env.GCP_CLIENT_EMAIL; else process.env.GCP_CLIENT_EMAIL = prevCred;
     if (prevKey === undefined) delete process.env.GCP_PRIVATE_KEY; else process.env.GCP_PRIVATE_KEY = prevKey;
     if (prevPass === undefined) delete process.env.VERTEX_PASSCODE; else process.env.VERTEX_PASSCODE = prevPass;

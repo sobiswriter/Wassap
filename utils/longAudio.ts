@@ -67,7 +67,7 @@ function uint8ToBase64(bytes: Uint8Array): string {
   if (typeof Buffer !== 'undefined') {
     return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64');
   }
-  const chunkSize = 0x8000;
+  const chunkSize = 0x4000;
   const parts: string[] = [];
   for (let i = 0; i < bytes.length; i += chunkSize) {
     parts.push(String.fromCharCode.apply(null, bytes.subarray(i, i + chunkSize) as unknown as number[]));
@@ -136,8 +136,8 @@ export function sliceMonoSamplesIntoWavChunks(
   const minSamplesPerChunk = Math.max(1, Math.floor(chunkSeconds * sampleRate));
   const rawTotalChunks = Math.ceil(totalSamples / minSamplesPerChunk);
 
-  // If audio exceeds maxChunks * chunkSeconds, expand chunk window proportionally up to maxChunks (capped safely under ~55s/chunk so WAV < 2.4MB).
-  const safeMaxSecondsPerChunk = 55;
+  // If audio exceeds maxChunks * chunkSeconds, expand chunk window proportionally up to maxChunks (capped at 45s/chunk so WAV base64 stays < 2.0MB).
+  const safeMaxSecondsPerChunk = 45;
   const effectiveChunkSec = rawTotalChunks > maxChunks
     ? Math.min(safeMaxSecondsPerChunk, Math.ceil(totalSamples / sampleRate / maxChunks))
     : chunkSeconds;
@@ -224,12 +224,28 @@ async function decodeAndResampleMono(dataUrl: string, targetSampleRate = TARGET_
   if (typeof window === 'undefined') return null;
   const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
   const OfflineCtx = window.OfflineAudioContext || (window as any).webkitOfflineAudioContext;
-  if (!AudioCtx || !OfflineCtx) return null;
+  if (!OfflineCtx && !AudioCtx) return null;
 
-  const ctx: AudioContext = new AudioCtx();
+  let hardwareCtx: AudioContext | null = null;
   try {
     const arrBuf = dataUrlToArrayBuffer(dataUrl);
-    const decoded: AudioBuffer = await ctx.decodeAudioData(arrBuf);
+    let decoded: AudioBuffer | null = null;
+
+    // Prefer OfflineAudioContext for decodeAudioData so we never wake Bluetooth SCO or fail in timer-triggered retries.
+    if (OfflineCtx) {
+      try {
+        const probeOffline: OfflineAudioContext = new OfflineCtx(1, 1, targetSampleRate);
+        decoded = await probeOffline.decodeAudioData(arrBuf.slice(0));
+      } catch {
+        decoded = null;
+      }
+    }
+    if (!decoded && AudioCtx) {
+      hardwareCtx = new AudioCtx();
+      decoded = await hardwareCtx.decodeAudioData(arrBuf);
+    }
+    if (!decoded || !OfflineCtx) return null;
+
     const durationSec = decoded.duration || (decoded.length / Math.max(1, decoded.sampleRate));
     const targetLength = Math.max(1, Math.ceil(durationSec * targetSampleRate));
     const offline: OfflineAudioContext = new OfflineCtx(1, targetLength, targetSampleRate);
@@ -245,7 +261,9 @@ async function decodeAndResampleMono(dataUrl: string, targetSampleRate = TARGET_
   } catch {
     return null;
   } finally {
-    try { await ctx.close(); } catch {}
+    if (hardwareCtx) {
+      try { await hardwareCtx.close(); } catch {}
+    }
   }
 }
 

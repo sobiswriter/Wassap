@@ -559,7 +559,7 @@ async function handleVertexAudioTranscribe(payload: {
           contents: [{ role: 'user', parts: [resolved, { text: prompt }] }],
           config: {
             temperature: 0.1,
-            maxOutputTokens: 1024,
+            maxOutputTokens: 2048,
           },
         });
         const text = response?.text?.trim();

@@ -1331,7 +1331,7 @@ export async function transcribeAudioChunk(params: {
             totalChunks,
             isMusic,
           }),
-          timeoutMs: 40000,
+          timeoutMs: 45000,
           signal,
         });
         const data = await res.json().catch(() => ({}));
@@ -1373,25 +1373,33 @@ export async function transcribeAudioChunk(params: {
 
   let lastError: any = null;
   for (const modelCandidate of [TRANSCRIPTION_MODEL, TRANSCRIPTION_FALLBACK_MODEL]) {
-    if (signal?.aborted) throw signal.reason || new DOMException('Aborted', 'AbortError');
-    try {
-      const response = await ai.models.generateContent({
-        model: modelCandidate,
-        contents: [{ role: 'user', parts: [resolved, { text: prompt }] }],
-        config: {
-          temperature: 0.1,
-          maxOutputTokens: 1024,
-          abortSignal: signal,
-          httpOptions: { timeout: 40000 },
-        },
-      });
-      const text = response?.text?.trim();
-      if (text) {
-        return { ok: true, transcript: text, model: modelCandidate };
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      if (signal?.aborted) throw signal.reason || new DOMException('Aborted', 'AbortError');
+      try {
+        const response = await ai.models.generateContent({
+          model: modelCandidate,
+          contents: [{ role: 'user', parts: [resolved, { text: prompt }] }],
+          config: {
+            temperature: 0.1,
+            maxOutputTokens: 2048,
+            abortSignal: signal,
+            httpOptions: { timeout: 45000 },
+          },
+        });
+        const text = response?.text?.trim();
+        if (text) {
+          return { ok: true, transcript: text, model: modelCandidate };
+        }
+        break;
+      } catch (err: any) {
+        lastError = err;
+        console.warn(`[Studio Audio Transcribe ${modelCandidate} Attempt ${attempt} Error]:`, err?.message || err);
+        if (attempt < 2 && isTransientError(err)) {
+          await new Promise(r => setTimeout(r, 1000));
+          continue;
+        }
+        break;
       }
-    } catch (err: any) {
-      lastError = err;
-      console.warn(`[Studio Audio Transcribe ${modelCandidate} Error]:`, err?.message || err);
     }
   }
   return { ok: false, error: lastError?.message || 'Audio transcription failed.' };

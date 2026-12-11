@@ -602,7 +602,8 @@ export const MessageInput: React.FC<MessageInputProps> = ({ onSendMessage, activ
         };
       };
 
-      mediaRecorder.start();
+      // Collect 1s chunks incrementally so multi-minute voice notes flush cleanly on stop without mobile memory spikes.
+      mediaRecorder.start(1000);
       setIsRecording(true);
     } catch (err: any) {
       recorderCleanupRef.current?.();
