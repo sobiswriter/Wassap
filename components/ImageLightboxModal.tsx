@@ -77,7 +77,7 @@ export const ImageLightboxModal: React.FC<ImageLightboxModalProps> = ({
 
       {/* Main Stage */}
       <div
-        className="flex-1 flex items-center justify-center p-2 min-h-0 overflow-hidden"
+        className="flex-1 w-full flex items-center justify-center px-0 sm:p-4 min-h-0 overflow-hidden"
         onClick={onClose}
       >
         {isVideo ? (
@@ -86,14 +86,14 @@ export const ImageLightboxModal: React.FC<ImageLightboxModalProps> = ({
             controls
             autoPlay
             playsInline
-            className="max-w-full max-h-full object-contain rounded-xl shadow-2xl cursor-default"
+            className="w-full max-w-[min(100%,760px)] max-h-full h-auto object-contain sm:rounded-xl cursor-default"
             onClick={(e) => e.stopPropagation()}
           />
         ) : (
           <img
             src={src}
             alt={caption || 'Full screen view'}
-            className="max-w-full max-h-full object-contain rounded-xl shadow-2xl cursor-default transition-all duration-300"
+            className="w-full max-w-[min(100%,760px)] max-h-full h-auto object-contain sm:rounded-xl cursor-default transition-all duration-300"
             onClick={(e) => e.stopPropagation()}
           />
         )}

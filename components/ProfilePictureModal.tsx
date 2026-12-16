@@ -182,7 +182,7 @@ export const ProfilePictureModal: React.FC<ProfilePictureModalProps> = ({
       </div>
 
       {/* Main Close-up Photo Canvas */}
-      <div className="flex-1 flex items-center justify-center p-2 sm:p-6 min-h-0 overflow-hidden pb-[max(env(safe-area-inset-bottom),8px)]">
+      <div className="flex-1 w-full flex items-center justify-center px-0 sm:p-6 min-h-0 overflow-hidden">
         <img
           src={imageSrc || buildDefaultAvatarDataUrl(subjectName)}
           alt={`${subjectName} profile picture`}
@@ -193,7 +193,7 @@ export const ProfilePictureModal: React.FC<ProfilePictureModalProps> = ({
               setShowUrlForm(false);
             }
           }}
-          className="max-w-full max-h-full w-auto h-auto object-contain shadow-2xl cursor-default"
+          className="w-full max-w-[min(100%,560px)] max-h-full h-auto object-contain cursor-default sm:rounded-sm"
         />
       </div>
 
