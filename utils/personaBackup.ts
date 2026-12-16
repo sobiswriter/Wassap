@@ -62,13 +62,27 @@ export function parsePersonaBackup(raw: unknown): PersonaBackupData['persona'] {
     if (!object(sm) || typeof sm.todayDate !== 'string' || typeof sm.currentLocation !== 'string' || typeof sm.currentCompany !== 'string' || !Array.isArray(sm.todayTimeline) || sm.todayTimeline.some((s: unknown) => typeof s !== 'string')) {
       return fail();
     }
-    fields(sm, ['yesterdayDate', 'yesterdaySummary', 'lastProcessedMessageId', 'lastAiSyncedMessageId', 'lastSyncedAt', 'lastSyncSource', 'userEditedAt', 'userEditedAfterMessageId', 'userCorrectionNote', 'updatedAt'], 'string');
+    fields(sm, ['yesterdayDate', 'yesterdaySummary', 'yesterdayReviewDate', 'yesterdayReviewSource', 'lastProcessedMessageId', 'lastAiSyncedMessageId', 'lastSyncedAt', 'lastSyncSource', 'userEditedAt', 'userEditedAfterMessageId', 'userCorrectionNote', 'updatedAt'], 'string');
+    if (sm.yesterdayPendingPlans !== undefined && (!Array.isArray(sm.yesterdayPendingPlans) || sm.yesterdayPendingPlans.some((s: unknown) => typeof s !== 'string'))) return fail();
     if (sm.messagesSinceAiSync !== undefined && !Number.isFinite(sm.messagesSinceAiSync)) return fail();
     if (sm.pendingTransition !== undefined) {
       if (!object(sm.pendingTransition) || typeof sm.pendingTransition.destination !== 'string' || !['me', 'other'].includes(sm.pendingTransition.proposedBy) || !Number.isFinite(sm.pendingTransition.turnsObserved)) {
         return fail();
       }
     }
+  }
+  if (data.permaMemories !== undefined) {
+    if (!Array.isArray(data.permaMemories)) return fail();
+    for (const item of data.permaMemories) {
+      if (!object(item) || typeof item.id !== 'string' || typeof item.text !== 'string' || typeof item.category !== 'string' || typeof item.createdAt !== 'string') return fail();
+      if (!['date', 'promise', 'fact', 'preference', 'milestone'].includes(item.category)) return fail();
+      fields(item, ['eventDate', 'recurrence', 'source', 'sourceMessageId', 'updatedAt'], 'string');
+      if (item.recurrence !== undefined && !['none', 'yearly', 'monthly'].includes(item.recurrence)) return fail();
+      fields(item, ['pinned'], 'boolean');
+    }
+  }
+  if (data.dismissedPermaKeys !== undefined) {
+    if (!Array.isArray(data.dismissedPermaKeys) || data.dismissedPermaKeys.some((k: unknown) => typeof k !== 'string')) return fail();
   }
   if (data.lastGeneratedImageContext !== undefined) {
     const lg = data.lastGeneratedImageContext;

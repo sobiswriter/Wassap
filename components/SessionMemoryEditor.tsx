@@ -28,11 +28,15 @@ import {
   appendTimelineStep,
   applyLocalSessionUpdate,
   createEmptySessionMemory,
+  extractPermaCandidatesFromAiJson,
   getChatSessionMemoryAnchorId,
+  getYesterdayMessagesForReview,
   mergeAiSessionMemoryResult,
+  mergeYesterdayReviewResult,
   rolloverSessionMemory,
 } from '../utils/sessionMemory';
-import { syncSessionMemoryDetailed } from '../services/geminiService';
+import type { PermaMemoryCandidate } from '../utils/permaMemory';
+import { runYesterdayMemoryReviewDetailed, syncSessionMemoryDetailed } from '../services/geminiService';
 
 interface SessionMemoryEditorProps {
   chat: Chat;
@@ -42,6 +46,7 @@ interface SessionMemoryEditorProps {
   userProfile?: UserProfile;
   onSaveSessionMemory: (chatId: string, memory: SessionMemoryState) => void;
   onResetSessionMemory: (chatId: string) => void;
+  onMergePermaCandidates?: (candidates: PermaMemoryCandidate[]) => void;
 }
 
 interface SessionMemoryTestReport {
@@ -63,6 +68,7 @@ export const SessionMemoryEditor: React.FC<SessionMemoryEditorProps> = ({
   userProfile,
   onSaveSessionMemory,
   onResetSessionMemory,
+  onMergePermaCandidates,
 }) => {
   const rolled = rolloverSessionMemory(chat.sessionMemory, todayDate).memory;
   const activeGlobalMode = settings?.sessionMemoryMode || 'auto';
@@ -79,10 +85,13 @@ export const SessionMemoryEditor: React.FC<SessionMemoryEditorProps> = ({
   const [showTester, setShowTester] = useState(false);
   const [samplePrompt, setSamplePrompt] = useState('');
   const [isTestingMode, setIsTestingMode] = useState<'local' | 'auto' | null>(null);
+  const [isRunningYesterdayDigest, setIsRunningYesterdayDigest] = useState(false);
+  const [yesterdayDigestStatus, setYesterdayDigestStatus] = useState<{ ok: boolean; text: string } | null>(null);
   const [testReport, setTestReport] = useState<SessionMemoryTestReport | null>(null);
 
   useEffect(() => {
     setTestReport(null);
+    setYesterdayDigestStatus(null);
   }, [chat.id]);
 
   useEffect(() => {
@@ -232,7 +241,7 @@ export const SessionMemoryEditor: React.FC<SessionMemoryEditorProps> = ({
           about: chat.about,
         },
         memory: localRes.memory,
-        deltaMessages: messagesToEvaluate.slice(-35).map(m => ({
+        deltaMessages: messagesToEvaluate.slice(-20).map(m => ({
           sender: m.sender,
           senderName: m.senderName,
           text: m.text,
@@ -241,6 +250,7 @@ export const SessionMemoryEditor: React.FC<SessionMemoryEditorProps> = ({
           eventTitle: m.eventTitle,
         })),
         rolledOverFrom: localRes.rolledOverFrom,
+        existingPermaMemories: chat.permaMemories,
         userProfile,
         settings,
       });
@@ -266,17 +276,95 @@ export const SessionMemoryEditor: React.FC<SessionMemoryEditorProps> = ({
       );
 
       applyAutoFill(merged);
+      const extracted = extractPermaCandidatesFromAiJson(aiRes.text, 'auto-acute');
+      if (extracted.length > 0 && onMergePermaCandidates) {
+        onMergePermaCandidates(extracted);
+      }
       setTestReport({
         modeTested: 'auto',
         ok: true,
         providerLabel: `${aiRes.provider === 'studio' ? 'Gemini AI Studio' : 'Built-in Vertex AI'} (gemini-3.8-flash) — fields filled & saved`,
         latencyMs: aiRes.latencyMs,
-        messageCountEvaluated: messagesToEvaluate.length,
+        messageCountEvaluated: Math.min(20, messagesToEvaluate.length),
         autoGateReason: gateSummary,
         previewMemory: merged,
       });
     } finally {
       setIsTestingMode(null);
+    }
+  };
+
+  const derivedYesterdayDate = (() => {
+    if (rolled.yesterdayDate) return rolled.yesterdayDate;
+    const d = new Date(`${todayDate}T00:00:00`);
+    if (Number.isNaN(d.getTime())) return undefined;
+    d.setDate(d.getDate() - 1);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  })();
+  const yesterdayReviewMessages = derivedYesterdayDate
+    ? getYesterdayMessagesForReview(chat.messages || [], derivedYesterdayDate)
+    : [];
+
+  const handleRunYesterdayDigest = async () => {
+    if (!derivedYesterdayDate || yesterdayReviewMessages.length === 0) return;
+    setIsRunningYesterdayDigest(true);
+    setYesterdayDigestStatus(null);
+    try {
+      const res = await runYesterdayMemoryReviewDetailed({
+        persona: {
+          name: chat.name,
+          role: chat.role,
+          language: chat.language,
+          speechStyle: chat.speechStyle,
+          about: chat.about,
+        },
+        yesterdayDate: derivedYesterdayDate,
+        todayDate,
+        yesterdayMessages: yesterdayReviewMessages.map(m => ({
+          sender: m.sender,
+          senderName: m.senderName,
+          text: m.text,
+          timestamp: m.timestamp,
+          isEvent: m.isEvent,
+          eventTitle: m.eventTitle,
+        })),
+        existingPermaMemories: chat.permaMemories,
+        userProfile,
+        settings,
+      });
+      if (!res.ok || !res.text) {
+        setYesterdayDigestStatus({
+          ok: false,
+          text: res.error || 'Yesterday AI digest failed.',
+        });
+        return;
+      }
+      const reviewed = mergeYesterdayReviewResult(
+        rolled,
+        res.text,
+        derivedYesterdayDate,
+        'ai-hydrogen'
+      );
+      if (reviewed.yesterdaySummary) setYesterdaySummary(reviewed.yesterdaySummary);
+      if (reviewed.currentLocation && !location) setLocation(reviewed.currentLocation);
+      if (reviewed.currentCompany && !company) setCompany(reviewed.currentCompany);
+      onSaveSessionMemory(chat.id, reviewed);
+
+      const candidates = extractPermaCandidatesFromAiJson(res.text, 'auto-rollover');
+      if (candidates.length > 0 && onMergePermaCandidates) {
+        onMergePermaCandidates(candidates);
+      }
+      setYesterdayDigestStatus({
+        ok: true,
+        text: `Reviewed ${yesterdayReviewMessages.length} msgs (gemini-4-hydrogen)${candidates.length > 0 ? ` · +${candidates.length} perma fact(s)` : ''}`,
+      });
+    } catch (err: any) {
+      setYesterdayDigestStatus({
+        ok: false,
+        text: err?.message || 'Yesterday AI digest failed.',
+      });
+    } finally {
+      setIsRunningYesterdayDigest(false);
     }
   };
 
@@ -434,9 +522,29 @@ export const SessionMemoryEditor: React.FC<SessionMemoryEditorProps> = ({
       </div>
 
       <div>
-        <label className="text-[11px] font-semibold uppercase tracking-wider text-secondary block mb-1">
-          Yesterday Recap{rolled.yesterdayDate ? ` (${rolled.yesterdayDate})` : ''}
-        </label>
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <label className="text-[11px] font-semibold uppercase tracking-wider text-secondary">
+              Yesterday Recap{rolled.yesterdayDate ? ` (${rolled.yesterdayDate})` : ''}
+            </label>
+            {rolled.yesterdayReviewSource === 'ai-hydrogen' && (
+              <span className="px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-[#00a884]/15 text-[#00a884]">
+                Hydrogen Digest
+              </span>
+            )}
+          </div>
+          {yesterdayReviewMessages.length > 0 && (
+            <button
+              type="button"
+              disabled={isRunningYesterdayDigest}
+              onClick={() => void handleRunYesterdayDigest()}
+              className="inline-flex items-center gap-1 min-h-[32px] px-2.5 py-1 rounded-lg border app-border bg-white/80 dark:bg-[#111b21]/80 hover:border-[#00a884] text-[11px] font-semibold text-[#00a884] disabled:opacity-50 transition-colors"
+            >
+              {isRunningYesterdayDigest ? <Loader2 size={12} className="animate-spin" /> : <Sparkles size={12} />}
+              <span>{isRunningYesterdayDigest ? 'Reviewing...' : 'Run Yesterday Digest'}</span>
+            </button>
+          )}
+        </div>
         <textarea
           value={yesterdaySummary}
           onChange={(e) => setYesterdaySummary(e.target.value)}
@@ -444,6 +552,23 @@ export const SessionMemoryEditor: React.FC<SessionMemoryEditorProps> = ({
           placeholder="Automatic end-of-day summary appears here after a day rolls over (or enter manually)."
           className="w-full bg-white dark:bg-[#111b21] border app-border focus:border-[#00a884] rounded-lg p-2 text-[calc(var(--msg-font-size)-1.5px)] text-primary outline-none resize-none"
         />
+        {yesterdayDigestStatus && (
+          <p className={`text-[11px] mt-1 ${yesterdayDigestStatus.ok ? 'text-[#00a884]' : 'text-red-500'}`}>
+            {yesterdayDigestStatus.text}
+          </p>
+        )}
+        {rolled.yesterdayPendingPlans && rolled.yesterdayPendingPlans.length > 0 && (
+          <div className="mt-2 p-2 rounded-lg bg-white/70 dark:bg-[#111b21]/70 border app-border space-y-1">
+            <div className="text-[10px] font-semibold uppercase tracking-wider text-secondary">
+              Carried-Over Plans / Reminders for Today
+            </div>
+            <ul className="text-[11px] text-primary space-y-0.5 list-disc list-inside">
+              {rolled.yesterdayPendingPlans.map((plan, idx) => (
+                <li key={idx} className="break-words">{plan}</li>
+              ))}
+            </ul>
+          </div>
+        )}
       </div>
 
       <p className="text-[11px] text-secondary leading-snug">

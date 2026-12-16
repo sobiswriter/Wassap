@@ -2,10 +2,12 @@ import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { 
   X, ArrowLeft, Camera, Link as LinkIcon, Save, Info, Globe, Check, 
   Users, Trash2, Eraser, Settings, ChevronDown, ChevronRight, 
-  Plus, Clock, RefreshCw, UserX, Brain, Edit3, CalendarDays, Smile, Download, Upload,
+  Plus, Clock, RefreshCw, UserX, Brain, BookmarkCheck, Edit3, CalendarDays, Smile, Download, Upload,
   Mic, Volume2, Loader2, Play, Sparkles, Wand2, Square, HelpCircle, AlertCircle, Copy
 } from 'lucide-react';
-import { Chat, MemoryBubble, PersonaSchedule, PersonaScheduleBlock, PersonaTemplate, AppSettings, PersonaVoiceSettings, VoiceNoteFrequency, CustomVoiceItem, PersonaBackupData, UserProfile } from '../types';
+import { Chat, MemoryBubble, PermaMemoryItem, PersonaSchedule, PersonaScheduleBlock, PersonaTemplate, AppSettings, PersonaVoiceSettings, VoiceNoteFrequency, CustomVoiceItem, PersonaBackupData, UserProfile } from '../types';
+import { PermaMemoryPanel } from './PermaMemoryPanel';
+import { mergePermaMemories, type PermaMemoryCandidate } from '../utils/permaMemory';
 import { ConfirmationModal } from './ConfirmationModal';
 import { formatDateRangeLabel, getDaysBetween, getLocalDateKey, normalizeDateKey, getAppNow, getAppDateKey } from '../utils/dates';
 import { DEFAULT_TEMPLATES, GEMINI_TTS_VOICES, DEFAULT_VOICE_SETTINGS, GEMINI_TTS_VOICE_DETAILS, AVAILABLE_IMAGE_MODELS, DEFAULT_IMAGE_MODEL, normalizeImageModel, AVAILABLE_VOICE_MODELS, DEFAULT_VOICE_MODEL, VOICE_STYLE_PRESETS, DEFAULT_VARY_MESSAGE_LENGTH_PROMPT, VARY_MESSAGE_LENGTH_PRESETS } from '../constants';
@@ -97,6 +99,7 @@ export const ProfilePanel: React.FC<ProfilePanelProps> = ({
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [showSentience, setShowSentience] = useState(false);
   const [showSessionMemory, setShowSessionMemory] = useState(false);
+  const [showPermaMemory, setShowPermaMemory] = useState(false);
   const [showHumane, setShowHumane] = useState(false);
   const [showVaryLengthPromptDropdown, setShowVaryLengthPromptDropdown] = useState(false);
   const [showVoiceSettings, setShowVoiceSettings] = useState(false);
@@ -666,6 +669,8 @@ export const ProfilePanel: React.FC<ProfilePanelProps> = ({
         timeAwarenessEnabled: formData.timeAwarenessEnabled,
         memoryBubbles: formData.memoryBubbles,
         sessionMemory: chat.sessionMemory,
+        permaMemories: chat.permaMemories,
+        dismissedPermaKeys: chat.dismissedPermaKeys,
         imageModel: formData.imageModel,
         voiceModel: formData.voiceModel,
       }
@@ -909,7 +914,7 @@ export const ProfilePanel: React.FC<ProfilePanelProps> = ({
             setShowClearModal(false);
           }}
         >
-          {chat.memoryBubbles && chat.memoryBubbles.length > 0 && (
+          {((chat.memoryBubbles && chat.memoryBubbles.length > 0) || (chat.permaMemories && chat.permaMemories.length > 0)) && (
             <label className="flex items-center gap-2.5 text-[calc(var(--msg-font-size)-1px)] text-secondary cursor-pointer select-none mt-2 p-2.5 rounded bg-black/5 dark:bg-white/5 border app-border">
               <input
                 type="checkbox"
@@ -917,7 +922,7 @@ export const ProfilePanel: React.FC<ProfilePanelProps> = ({
                 onChange={(e) => setClearMemoriesAlso(e.target.checked)}
                 className="rounded border-gray-400 text-[#00a884] focus:ring-[#00a884] w-4 h-4 cursor-pointer"
               />
-              <span>Also clear persona's saved memory bubbles & diary entries ({chat.memoryBubbles.length})</span>
+              <span>Also clear persona&apos;s saved memories, diaries &amp; permanent facts ({(chat.memoryBubbles?.length || 0) + (chat.permaMemories?.length || 0)})</span>
             </label>
           )}
         </ConfirmationModal>
@@ -1422,10 +1427,59 @@ export const ProfilePanel: React.FC<ProfilePanelProps> = ({
                 userProfile={userProfile}
                 onSaveSessionMemory={(_id, memory) => onUpdate({ sessionMemory: memory })}
                 onResetSessionMemory={() => onUpdate({ sessionMemory: undefined })}
+                onMergePermaCandidates={(candidates: PermaMemoryCandidate[]) => {
+                  if (!candidates.length || chat.isGroup) return;
+                  onUpdate({
+                    permaMemories: mergePermaMemories(chat.permaMemories, candidates, {
+                      dismissedKeys: chat.dismissedPermaKeys,
+                      defaultSource: 'auto-rollover',
+                    }),
+                  });
+                }}
               />
             </div>
           )}
         </div>
+
+        {/* Dedicated Persona Perma-Remembrance (Dates, Promises, Core Facts, Milestones) */}
+        {!chat.isGroup && (
+          <div className="mt-2 app-panel shadow-sm border-b app-border">
+            <div
+              className="px-6 py-4 flex items-center justify-between cursor-pointer hover:bg-black/5 transition-colors"
+              onClick={() => setShowPermaMemory(!showPermaMemory)}
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <BookmarkCheck size={20} className="text-[#00a884] shrink-0" />
+                <div className="flex items-center gap-2 min-w-0">
+                  <h4 className="text-[calc(var(--msg-font-size)+0.5px)] text-primary font-medium truncate">
+                    Sentience: Perma-Remembrance
+                  </h4>
+                  {(chat.permaMemories?.length || 0) > 0 && (
+                    <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-[#00a884]/15 text-[#00a884] shrink-0">
+                      {chat.permaMemories!.length}
+                    </span>
+                  )}
+                </div>
+              </div>
+              {showPermaMemory ? <ChevronDown size={20} className="text-secondary shrink-0" /> : <ChevronRight size={20} className="text-secondary shrink-0" />}
+            </div>
+
+            {showPermaMemory && (
+              <div className="px-4 sm:px-6 py-5 border-t app-border bg-gray-50/50 dark:bg-black/10">
+                <PermaMemoryPanel
+                  chat={chat}
+                  todayDate={getAppDateKey(settings)}
+                  onUpdatePermaMemories={(items, dismissedKeys) =>
+                    onUpdate({
+                      permaMemories: items,
+                      ...(dismissedKeys !== undefined ? { dismissedPermaKeys: dismissedKeys } : {}),
+                    })
+                  }
+                />
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Sentience / Memory Section */}
         {!chat.isGroup && (

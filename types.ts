@@ -72,6 +72,9 @@ export interface SessionMemoryState {
   pendingTransition?: PendingLocationTransition;
   yesterdayDate?: string;
   yesterdaySummary?: string;
+  yesterdayReviewDate?: string;
+  yesterdayReviewSource?: 'ai-hydrogen' | 'local';
+  yesterdayPendingPlans?: string[];
   lastProcessedMessageId?: string;
   lastAiSyncedMessageId?: string;
   messagesSinceAiSync?: number;
@@ -195,6 +198,8 @@ export interface Chat {
   timeAwarenessEnabled?: boolean;
   memoryBubbles?: MemoryBubble[];
   sessionMemory?: SessionMemoryState;
+  permaMemories?: PermaMemoryItem[];
+  dismissedPermaKeys?: string[];
   lastGeneratedImageMediaId?: string;
   lastGeneratedImageContext?: LastGeneratedImageContext;
   pendingAtcReference?: PendingAtcReference;
@@ -278,6 +283,8 @@ export interface PersonaBackupData {
     timeAwarenessEnabled?: boolean;
     memoryBubbles?: MemoryBubble[];
     sessionMemory?: SessionMemoryState;
+    permaMemories?: PermaMemoryItem[];
+    dismissedPermaKeys?: string[];
     lastGeneratedImageMediaId?: string;
     lastGeneratedImageContext?: LastGeneratedImageContext;
     pendingAtcReference?: PendingAtcReference;
@@ -305,4 +312,20 @@ export interface PendingAtcReference {
   caption?: string;
   messageId?: string;
   createdAt: string;
+}
+
+export type PermaMemoryCategory = 'date' | 'promise' | 'fact' | 'preference' | 'milestone';
+export type PermaMemoryRecurrence = 'none' | 'yearly' | 'monthly';
+
+export interface PermaMemoryItem {
+  id: string;
+  text: string;
+  category: PermaMemoryCategory;
+  eventDate?: string;
+  recurrence?: PermaMemoryRecurrence;
+  source?: 'auto-rollover' | 'auto-acute' | 'pin' | 'manual';
+  sourceMessageId?: string;
+  pinned?: boolean;
+  createdAt: string;
+  updatedAt?: string;
 }

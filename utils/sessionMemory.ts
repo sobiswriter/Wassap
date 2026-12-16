@@ -1,9 +1,16 @@
-import type { Chat, Message, PendingLocationTransition, SessionMemoryState } from '../types';
+import type { Chat, Message, PendingLocationTransition, PermaMemoryItem, SessionMemoryState } from '../types';
 import { getDaysBetween, getLocalDateKey, normalizeDateKey } from './dates';
+import {
+  sanitizePermaCategory,
+  sanitizePermaRecurrence,
+  type PermaMemoryCandidate,
+} from './permaMemory';
 
 const MAX_TIMELINE_STEPS = 12;
+const ACUTE_WINDOW_MESSAGES = 20;
 const TRANSITION_VERDICT_TURNS = 3;
 const SCENE_SHIFT_CUE_PATTERN = /\b(went|going|go to|headed|heading|arrived|reached|came|coming|left|leaving|staying|stay|meet|met|meeting|sitting|walked|walking|drove|driving|cafe|coffee|college|university|school|class|campus|library|gym|apartment|flat|house|home|room|kitchen|bedroom|living\s+room|balcony|rooftop|hostel|dorm|office|mall|park|restaurant|market|store|supermarket|shop|theater|cinema|movie|hospital|clinic|beach|station|airport|club|bar|party|studio|dinner|lunch|breakfast|bed|sleep|sleeping|wake|woke|study|studying|cook|cooking|eat|eating|watch|watching|play|playing|work|working|chill|chilling|hang\s+out|hanging\s+out|stopped\s+by|picked\s+up|alone|with you|with me|beside|next to|together|outside|indoors|train|bus|car|uber|cab)\b/i;
+const PERMA_CUE_PATTERN = /\b(birthday|bday|anniversary|exam|test|interview|flight|appointment|wedding|concert|deadline|promise|swear|remember\s+this|don'?t\s+forget|always\s+remember|favorite|favourite|allergic|allergy|born\s+on|tomorrow|next\s+(?:week|month|year|mon|tue|wed|thu|fri|sat|sun|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|on\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)|202\d-\d{2}-\d{2})\b/i;
 const TRIVIAL_GREETING_PATTERN = /^(?:h+e+y+|h+i+|h+e+l+o+|y+o+|o+k+a*y*|l+o+l+|h+a+h+a+|h+m+|n+i+c+e+|c+o+o+l+|y+e+a+h*|y+e+p+|n+o+p+e*|n+a+h+|g+[mn]+|bye+|gn|gm|kk+|w+d+y+d+)[!.?\s]*$/i;
 
 const PLACE_BOUNDARY = String.raw`(?=\s+(?:now|right\s+now|today|tonight|already|earlier|tomorrow|to\s+\w|for\s+\w|with\s+\w|because|since|while|before|after|until|and\s|but\s|so\s|waiting|studying|working|having|grabbing|eating|drinking)\b|[.,!?\n;:]|$)`;
@@ -486,8 +493,36 @@ function extractLocalSceneCues(
 export interface LocalSessionUpdateResult {
   memory: SessionMemoryState;
   unprocessedMessages: Message[];
+  acuteMessages: Message[];
+  yesterdayMessages: Message[];
   shouldAiSync: boolean;
+  needsYesterdayAiReview: boolean;
   rolledOverFrom?: RolloverResult['rolledOverFrom'];
+}
+
+export function getAcuteWindowMessages(
+  messages: Message[],
+  memory?: SessionMemoryState
+): Message[] {
+  const active = (messages || []).filter(m => !m.isDeleted);
+  const editIdx = memory?.userEditedAfterMessageId
+    ? active.findIndex(m => m.id === memory.userEditedAfterMessageId)
+    : -1;
+  const scoped = editIdx >= 0 ? active.slice(editIdx + 1) : active;
+  return scoped.slice(-ACUTE_WINDOW_MESSAGES);
+}
+
+export function getYesterdayMessagesForReview(
+  messages: Message[],
+  yesterdayDate?: string
+): Message[] {
+  if (!yesterdayDate) return [];
+  const normY = normalizeDateKey(yesterdayDate, '');
+  if (!normY) return [];
+  return (messages || []).filter(m => {
+    if (!m || m.isDeleted || !m.date) return false;
+    return normalizeDateKey(m.date, '') === normY;
+  });
 }
 
 export function getUnprocessedSessionMessages(
@@ -532,9 +567,24 @@ export function applyLocalSessionUpdate(
   const mode = options.mode || 'auto';
   const localUnprocessed = getUnprocessedSessionMessages(messages, memory, 'local');
   const aiUnprocessed = mode === 'auto' ? getUnprocessedSessionMessages(messages, memory, 'ai') : localUnprocessed;
+  const acuteMessages = getAcuteWindowMessages(messages, memory);
+  const yesterdayMessages = memory.yesterdayDate ? getYesterdayMessagesForReview(messages, memory.yesterdayDate) : [];
+  const needsYesterdayAiReview = Boolean(
+    mode === 'auto' &&
+    memory.yesterdayDate &&
+    memory.yesterdayReviewDate !== memory.yesterdayDate &&
+    yesterdayMessages.length >= 2
+  );
 
-  if (localUnprocessed.length === 0 && aiUnprocessed.length === 0 && !rollover.rolledOver) {
-    return { memory, unprocessedMessages: [], shouldAiSync: false };
+  if (localUnprocessed.length === 0 && aiUnprocessed.length === 0 && !rollover.rolledOver && !needsYesterdayAiReview) {
+    return {
+      memory,
+      unprocessedMessages: [],
+      acuteMessages,
+      yesterdayMessages,
+      shouldAiSync: false,
+      needsYesterdayAiReview: false,
+    };
   }
 
   const nowIso = new Date().toISOString();
@@ -594,16 +644,26 @@ export function applyLocalSessionUpdate(
         messagesSinceAiSync: 0,
       },
       unprocessedMessages: localUnprocessed,
+      acuteMessages,
+      yesterdayMessages,
       shouldAiSync: false,
+      needsYesterdayAiReview: false,
       rolledOverFrom: rollover.rolledOverFrom,
     };
   }
 
   const aiDelta = aiUnprocessed.length > 0 ? aiUnprocessed : localUnprocessed;
   const aiNonEventCount = aiDelta.filter(m => !m.call).length;
-  const hasCue = aiDelta.some(m => m.isEvent || SCENE_SHIFT_CUE_PATTERN.test(m.text || ''));
+  const hasCue = aiDelta.some(
+    m =>
+      m.isEvent ||
+      SCENE_SHIFT_CUE_PATTERN.test(m.text || '') ||
+      PERMA_CUE_PATTERN.test(m.text || '')
+  );
   const rolloverNeedsSummary = Boolean(rollover.rolledOver && rollover.rolledOverFrom && rollover.rolledOverFrom.timeline.length >= 2);
 
+  // Hybrid Acute Trigger: every 2–4 messages (or >=2 whenever scene, plan, promise or date cues occur),
+  // while reading the full last-20 conversation window cleanly on every sync.
   const shouldAiSync =
     rolloverNeedsSummary ||
     aiNonEventCount >= 4 ||
@@ -617,7 +677,10 @@ export function applyLocalSessionUpdate(
       updatedAt: nowIso,
     },
     unprocessedMessages: aiDelta,
+    acuteMessages,
+    yesterdayMessages,
     shouldAiSync,
+    needsYesterdayAiReview,
     rolledOverFrom: rollover.rolledOverFrom,
   };
 }
@@ -626,10 +689,11 @@ export function buildSessionMemoryExtractorPrompt(args: {
   personaName: string;
   companionName: string;
   memory: SessionMemoryState;
-  deltaMessages: Array<{ sender: string; senderName?: string; text: string; timestamp?: string; isEvent?: boolean; eventTitle?: string }>;
+  deltaMessages: Array<{ sender: string; senderName?: string; text: string; timestamp?: string; date?: string; isEvent?: boolean; eventTitle?: string }>;
   rolledOverFrom?: RolloverResult['rolledOverFrom'];
+  existingPermaMemories?: Array<{ text: string; category?: string; eventDate?: string }>;
 }): string {
-  const { personaName, companionName, memory, deltaMessages, rolledOverFrom } = args;
+  const { personaName, companionName, memory, deltaMessages, rolledOverFrom, existingPermaMemories } = args;
 
   const userCorrectionBlock = memory.userEditedAt
     ? `
@@ -641,7 +705,7 @@ Confirmed state from user:
 - todayTimeline: ${JSON.stringify(memory.todayTimeline)}
 - pendingTransition: ${JSON.stringify(memory.pendingTransition || null)}
 - yesterdaySummary: ${JSON.stringify(memory.yesterdaySummary || '')}
-CRITICAL GUARDRAIL: Accept the user's edited state as ground truth. Only incorporate NEW events/movements that occur inside DELTA MESSAGES below, strictly consistent with the user's correction. NEVER revert or contradict the user's edited fields.`
+CRITICAL GUARDRAIL: Accept the user's edited state as ground truth. Only incorporate NEW events/movements that occur inside RECENT MESSAGES below, strictly consistent with the user's correction. NEVER revert or contradict the user's edited fields.`
     : '';
 
   const rolloverBlock = rolledOverFrom
@@ -651,16 +715,23 @@ Yesterday (${rolledOverFrom.date}) just ended. Yesterday's timeline was: ${JSON.
 Write a concise 1-2 sentence "yesterdaySummary" capturing what happened yesterday and where/with whom the day ended.`
     : '';
 
+  const existingPermaBlock = (existingPermaMemories && existingPermaMemories.length > 0)
+    ? `
+ALREADY KNOWN PERMANENT FACTS & DATES (do NOT repeat these unless adding a missing concrete date):
+${existingPermaMemories.slice(0, 20).map(p => `- ${p.text}${p.eventDate ? ` (${p.eventDate})` : ''}`).join('\n')}`
+    : '';
+
   const formattedDelta = deltaMessages.slice(-20).map(m => {
     const who = m.isEvent ? `[EVENT${m.eventTitle ? `: ${m.eventTitle}` : ''}]` : (m.sender === 'me' ? `${companionName} (USER)` : `${m.senderName || personaName} (PERSONA)`);
     const time = m.timestamp ? ` (${m.timestamp})` : '';
-    return `${who}${time}: ${(m.text || '').slice(0, 240)}`;
+    return `${who}${time}: ${(m.text || '').slice(0, 260)}`;
   }).join('\n');
 
-  return `You are a tiny, ultra-concise session memory tracker for an ongoing roleplay/chat between "${personaName}" and "${companionName}".
-Maintain ONLY the rolling 2-day state (Today: ${memory.todayDate}${memory.yesterdayDate ? `, Yesterday: ${memory.yesterdayDate}` : ''}).
+  return `You are an acute human-memory tracker maintaining realistic working continuity AND long-term remembrance for "${personaName}" & "${companionName}".
+Maintain the rolling 2-day state (Today: ${memory.todayDate}${memory.yesterdayDate ? `, Yesterday: ${memory.yesterdayDate}` : ''}).
 ${userCorrectionBlock}
 ${rolloverBlock}
+${existingPermaBlock}
 
 CURRENT TRACKED STATE:
 ${JSON.stringify({
@@ -671,20 +742,162 @@ ${JSON.stringify({
   yesterdaySummary: memory.yesterdaySummary || '',
 })}
 
-NEW DELTA MESSAGES (chronological):
+RECENT CONVERSATION WINDOW (UP TO LAST 20 MESSAGES — chronological):
 ${formattedDelta || '(No new text)'}
 
-EVIDENCE PRIORITY & LOCATION VERDICT RULES:
+EVIDENCE PRIORITY, SCENE & PASSIVE PERMANENT MEMORY RULES:
 1. STRICT EVIDENCE PRIORITY: Determine scene updates first from (1) ${companionName} (USER) messages and [EVENT] entries; if still undetermined, check (2) ${personaName} (PERSONA) messages; otherwise rely on (3) existing tracked state/history.
 2. TWO-STAGE LOCATION VERDICT (DO NOT TELEPORT ON MERE PROPOSALS):
    - If someone only PROPOSES or mentions heading to a place (e.g. "let's go to my place", "wanna go to X?") and has NOT arrived yet, keep "currentLocation" as the CURRENT place and set "pendingTransition": {"destination":"...","proposedBy":"me","turnsObserved":1}.
    - If "pendingTransition" was already set: clear it (null) if rejected/postponed; promote it to "currentLocation" (and set pendingTransition: null) ONLY if arrival is confirmed ("we're here", "walked in", [EVENT]) OR 2-3 turns have passed smoothly with no objection (otherwise increment turnsObserved).
    - If arrival/presence at a new place is explicitly stated right now ("we're at X", "just got to X"), update "currentLocation" immediately and set "pendingTransition": null.
-   - Infer "currentLocation" (e.g. "Home / Indoors", "Cafe", "College") and "currentCompany" (e.g. "With Alex (together)", "Alone (texting)") from natural conversational cues whenever present rather than leaving them blank.
-3. Keep "todayTimeline" as short chronological event title chips (3-7 words each, e.g. "Checked in via text", "Staying in indoors", "Went to cafe", max 10 items). Never copy raw chat prefixes or truncated quotes.
+   - Infer "currentLocation" (e.g. "Home / Indoors", "Cafe", "College") and "currentCompany" (e.g. "With ${companionName} (together)", "Alone (texting)") from natural conversational cues whenever present rather than leaving them blank.
+3. Keep "todayTimeline" as short chronological event title chips (3-7 words each, e.g. "Checked in via text", "Studying at cafe together", max 10 items). Never copy raw chat prefixes or truncated quotes.
 4. Keep "yesterdaySummary" unchanged unless DAY ROLLOVER EVENT is shown above.
-5. Return STRICT valid JSON only, no markdown fences:
-{"currentLocation":"...","currentCompany":"...","pendingTransition":null,"todayTimeline":["..."],"yesterdaySummary":"..."}`;
+5. PASSIVE PERMA-MEMORY CAPTURE ("permaMemories"): ONLY extract genuinely lasting facts worth remembering weeks/months later — birthdays, anniversaries, upcoming exams/trips/appointments (resolve relative dates like "tomorrow" relative to Today ${memory.todayDate} into YYYY-MM-DD when possible!), explicit promises/commitments, allergies, core likes/dislikes, or life milestones. Return [] when none appear (ignore temporary moods, outfits, or casual meals).
+6. Return STRICT valid JSON only, no markdown fences:
+{"currentLocation":"...","currentCompany":"...","pendingTransition":null,"todayTimeline":["..."],"yesterdaySummary":"...","permaMemories":[{"text":"...","category":"date|promise|fact|preference|milestone","eventDate":"YYYY-MM-DD|null","recurrence":"none|yearly|monthly"}]}`;
+}
+
+export function buildYesterdayReviewPrompt(args: {
+  personaName: string;
+  companionName: string;
+  yesterdayDate: string;
+  todayDate: string;
+  yesterdayMessages: Array<{ sender: string; senderName?: string; text: string; timestamp?: string; isEvent?: boolean; eventTitle?: string }>;
+  rolledOverFrom?: RolloverResult['rolledOverFrom'];
+  existingPermaMemories?: Array<{ text: string; category?: string; eventDate?: string }>;
+}): string {
+  const { personaName, companionName, yesterdayDate, todayDate, yesterdayMessages, rolledOverFrom, existingPermaMemories } = args;
+  const maxTotalChars = 26000;
+  const formattedLines = (yesterdayMessages || []).map(m => {
+    const who = m.isEvent ? `[EVENT${m.eventTitle ? `: ${m.eventTitle}` : ''}]` : (m.sender === 'me' ? `${companionName} (USER)` : `${m.senderName || personaName} (PERSONA)`);
+    const time = m.timestamp ? ` [${m.timestamp}]` : '';
+    return `${who}${time}: ${(m.text || '').slice(0, 420)}`;
+  });
+
+  // Preserve beginning, middle highlight, and late evening within Vercel payload budget
+  let transcriptText = formattedLines.join('\n');
+  if (transcriptText.length > maxTotalChars && formattedLines.length > 30) {
+    const head = formattedLines.slice(0, Math.floor(formattedLines.length * 0.28));
+    const tail = formattedLines.slice(-Math.floor(formattedLines.length * 0.52));
+    transcriptText = [...head, '... (earlier afternoon trimmed for compactness) ...', ...tail].join('\n').slice(0, maxTotalChars);
+  }
+
+  const timelineHint = rolledOverFrom
+    ? `\nQuick timeline tracked yesterday: ${JSON.stringify(rolledOverFrom.timeline)} (Ending location=${JSON.stringify(rolledOverFrom.location)}, company=${JSON.stringify(rolledOverFrom.company)})`
+    : '';
+  const knownPerma = (existingPermaMemories && existingPermaMemories.length > 0)
+    ? `\nALREADY STORED PERMANENT MEMORIES (do NOT duplicate):\n${existingPermaMemories.slice(0, 25).map(p => `- ${p.text}${p.eventDate ? ` (${p.eventDate})` : ''}`).join('\n')}`
+    : '';
+
+  return `You are conducting a morning Start-of-Day Memory Consolidation for "${personaName}" reflecting on ALL of Yesterday (${yesterdayDate}, before Today ${todayDate}).
+Read Yesterday's full conversation cleanly and distill human-like long-term continuity.${timelineHint}${knownPerma}
+
+YESTERDAY'S CONVERSATION (${yesterdayDate}):
+${transcriptText || '(Quiet day with minimal text)'}
+
+INSTRUCTIONS:
+1. "yesterdaySummary": Write 2-3 clear, natural, plain sentences summarizing ONLY the key things that happened yesterday, how it felt, any promises/plans or upcoming dates agreed for later, and specifically where & with whom the day ended.
+2. "endingLocation": Short label of the physical location where Yesterday ended (e.g. "${companionName}'s apartment", "Home / Indoors", "Cafe") — prioritize User's explicit cues first.
+3. "endingCompany": Short label (e.g. "With ${companionName} (together)", "Alone (texting)").
+4. "pendingPlans": 0-4 ultra-brief reminders/unresolved plans carried from Yesterday into Today (e.g. "Math exam today morning", "Promised to watch movie tonight").
+5. "permaMemories": Extract genuinely permanent facts, recurring dates/birthdays/anniversaries, scheduled upcoming events (resolve into YYYY-MM-DD from Yesterday ${yesterdayDate}), core preferences, or serious promises mentioned yesterday. Omit trivial everyday fluff.
+
+Return STRICT valid JSON only, no markdown fences:
+{"yesterdaySummary":"...","endingLocation":"...","endingCompany":"...","pendingPlans":["..."],"permaMemories":[{"text":"...","category":"date|promise|fact|preference|milestone","eventDate":"YYYY-MM-DD|null","recurrence":"none|yearly|monthly"}]}`;
+}
+
+export function extractPermaCandidatesFromAiJson(
+  rawJsonText: string,
+  defaultSource: PermaMemoryItem['source'] = 'auto-acute'
+): PermaMemoryCandidate[] {
+  const trimmed = (rawJsonText || '').trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '').trim();
+  let parsed: any = null;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    const match = trimmed.match(/\{[\s\S]*\}/);
+    if (match) {
+      try {
+        parsed = JSON.parse(match[0]);
+      } catch {}
+    }
+  }
+  if (!parsed || !Array.isArray(parsed.permaMemories)) return [];
+  const results: PermaMemoryCandidate[] = [];
+  for (const raw of parsed.permaMemories) {
+    if (!raw || typeof raw !== 'object' || typeof raw.text !== 'string') continue;
+    const text = compactTimelineText(raw.text, 180);
+    if (text.length < 4) continue;
+    const rawDate = typeof raw.eventDate === 'string' ? raw.eventDate.trim() : '';
+    const eventDate = /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? rawDate : undefined;
+    results.push({
+      text,
+      category: sanitizePermaCategory(typeof raw.category === 'string' ? raw.category : undefined),
+      eventDate,
+      recurrence: sanitizePermaRecurrence(typeof raw.recurrence === 'string' ? raw.recurrence : undefined),
+      source: defaultSource,
+    });
+  }
+  return results;
+}
+
+export function mergeYesterdayReviewResult(
+  current: SessionMemoryState,
+  rawJsonText: string,
+  reviewedDate: string,
+  reviewSource: 'ai-hydrogen' | 'local' = 'ai-hydrogen'
+): SessionMemoryState {
+  const trimmed = (rawJsonText || '').trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '').trim();
+  let parsed: any = null;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    const match = trimmed.match(/\{[\s\S]*\}/);
+    if (match) {
+      try {
+        parsed = JSON.parse(match[0]);
+      } catch {}
+    }
+  }
+  const nowIso = new Date().toISOString();
+  if (!parsed || typeof parsed !== 'object') {
+    return {
+      ...current,
+      yesterdayReviewDate: reviewedDate,
+      yesterdayReviewSource: reviewSource,
+      updatedAt: nowIso,
+    };
+  }
+  const summary = typeof parsed.yesterdaySummary === 'string' && parsed.yesterdaySummary.trim()
+    ? compactTimelineText(parsed.yesterdaySummary, 380)
+    : current.yesterdaySummary;
+  const endingLoc = typeof parsed.endingLocation === 'string' && parsed.endingLocation.trim()
+    ? compactTimelineText(parsed.endingLocation, 60)
+    : '';
+  const endingComp = typeof parsed.endingCompany === 'string' && parsed.endingCompany.trim()
+    ? compactTimelineText(parsed.endingCompany, 60)
+    : '';
+  const pendingPlans = Array.isArray(parsed.pendingPlans)
+    ? parsed.pendingPlans
+        .filter((s: unknown): s is string => typeof s === 'string' && s.trim().length > 0)
+        .map(s => compactTimelineText(s, 80))
+        .slice(0, 5)
+    : current.yesterdayPendingPlans;
+
+  return {
+    ...current,
+    yesterdayDate: reviewedDate,
+    yesterdaySummary: summary,
+    yesterdayReviewDate: reviewedDate,
+    yesterdayReviewSource: reviewSource,
+    yesterdayPendingPlans: pendingPlans,
+    currentLocation: current.currentLocation || endingLoc,
+    currentCompany: current.currentCompany || endingComp,
+    lastSyncedAt: nowIso,
+    updatedAt: nowIso,
+  };
 }
 
 export function mergeAiSessionMemoryResult(
@@ -779,8 +992,9 @@ export function buildSessionMemoryContextBlock(
   const hasPending = Boolean(rolled.pendingTransition?.destination?.trim());
   const hasToday = rolled.todayTimeline.length > 0;
   const hasYesterday = Boolean(rolled.yesterdayDate && rolled.yesterdaySummary?.trim());
+  const hasYesterdayPlans = Array.isArray(rolled.yesterdayPendingPlans) && rolled.yesterdayPendingPlans.length > 0;
 
-  if (!hasLocation && !hasCompany && !hasPending && !hasToday && !hasYesterday) return undefined;
+  if (!hasLocation && !hasCompany && !hasPending && !hasToday && !hasYesterday && !hasYesterdayPlans) return undefined;
 
   const lines: string[] = [`[SESSION WORKING MEMORY — LAST 2 DAYS]`];
   if (hasLocation || hasCompany || hasPending) {
@@ -794,6 +1008,9 @@ export function buildSessionMemoryContextBlock(
   }
   if (hasYesterday) {
     lines.push(`Yesterday (${rolled.yesterdayDate}): ${rolled.yesterdaySummary}`);
+  }
+  if (hasYesterdayPlans) {
+    lines.push(`Carried over from Yesterday: ${rolled.yesterdayPendingPlans!.join(' | ')}`);
   }
   if (rolled.userEditedAt) {
     lines.push(`(User verified/edited scene state at ${rolled.userEditedAt} — treat these facts as authoritative.)`);

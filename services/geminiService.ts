@@ -1,13 +1,13 @@
 import { personaLanguageInstruction } from '../utils/personaLanguage';
 import { GoogleGenAI } from "@google/genai";
-import { UserProfile, AppSettings, HumaneSettings, MemoryBubble, PersonaVoiceSettings, SessionMemoryState, LastGeneratedImageContext } from "../types";
+import { UserProfile, AppSettings, HumaneSettings, MemoryBubble, PersonaVoiceSettings, SessionMemoryState, LastGeneratedImageContext, PermaMemoryItem } from "../types";
 import {
   downscaleReferenceImageDataUrl,
   formatLastSceneContextPrompt,
   buildImageSynthesisContinuityBlock,
   assemblePersonaImageParts,
 } from '../utils/imageContinuity';
-import { buildSessionMemoryExtractorPrompt, type RolloverResult } from '../utils/sessionMemory';
+import { buildSessionMemoryExtractorPrompt, buildYesterdayReviewPrompt, type RolloverResult } from '../utils/sessionMemory';
 import { normalizeTextModel, normalizeImageModel, DEFAULT_DIARY_MODEL, DEFAULT_IMAGE_MODEL, DEFAULT_VOICE_MODEL, getVoiceDescriptor, DEFAULT_VARY_MESSAGE_LENGTH_PROMPT, TRANSCRIPTION_MODEL, TRANSCRIPTION_FALLBACK_MODEL } from "../constants";
 import { getAppTimeContext } from "../utils/dates";
 import { pcmBase64ToWavDataUrl, convertToGeminiVocalTags } from "../utils/audio";
@@ -1631,12 +1631,13 @@ export async function transcribeLongAudio(params: {
 export const syncSessionMemoryDetailed = async (params: {
   persona: { name: string; role?: string; language?: string; speechStyle?: string; about?: string };
   memory: SessionMemoryState;
-  deltaMessages: Array<{ sender: string; senderName?: string; text: string; timestamp?: string; isEvent?: boolean; eventTitle?: string }>;
+  deltaMessages: Array<{ sender: string; senderName?: string; text: string; timestamp?: string; date?: string; isEvent?: boolean; eventTitle?: string }>;
   rolledOverFrom?: RolloverResult['rolledOverFrom'];
+  existingPermaMemories?: PermaMemoryItem[];
   userProfile?: UserProfile;
   settings?: AppSettings;
 }): Promise<SessionMemoryAiResult> => {
-  const { persona, memory, deltaMessages, rolledOverFrom, userProfile, settings } = params;
+  const { persona, memory, deltaMessages, rolledOverFrom, existingPermaMemories, userProfile, settings } = params;
   const provider = settings?.aiProvider || 'vertex';
   const startedAt = Date.now();
 
@@ -1656,15 +1657,20 @@ export const syncSessionMemoryDetailed = async (params: {
         body: JSON.stringify({
           kind: 'session-memory',
           persona,
-          messageHistory: deltaMessages.slice(-35),
+          messageHistory: deltaMessages.slice(-20),
           startDate: memory.todayDate,
           endDate: memory.todayDate,
           sessionMemory: memory,
           rolledOverFrom,
+          existingPermaMemories: (existingPermaMemories || []).slice(0, 25).map(p => ({
+            text: p.text,
+            category: p.category,
+            eventDate: p.eventDate,
+          })),
           userProfile,
           settings: { selectedModel: 'gemini-3.8-flash' },
         }),
-        timeoutMs: 15000,
+        timeoutMs: 20000,
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
@@ -1701,17 +1707,18 @@ export const syncSessionMemoryDetailed = async (params: {
       personaName: persona.name,
       companionName,
       memory,
-      deltaMessages,
+      deltaMessages: deltaMessages.slice(-20),
       rolledOverFrom,
+      existingPermaMemories,
     });
     const response = await ai.models.generateContent({
       model: 'gemini-3.8-flash',
       contents: [{ role: 'user', parts: [{ text: prompt }] }],
       config: {
-        maxOutputTokens: 512,
+        maxOutputTokens: 768,
         temperature: 0.2,
         responseMimeType: 'application/json',
-        httpOptions: { timeout: 15000 },
+        httpOptions: { timeout: 20000 },
       },
     });
     const text = response?.text?.trim() || '';
@@ -1726,6 +1733,121 @@ export const syncSessionMemoryDetailed = async (params: {
       provider,
     };
   }
+};
+
+export const runYesterdayMemoryReviewDetailed = async (params: {
+  persona: { name: string; role?: string; language?: string; speechStyle?: string; about?: string };
+  yesterdayDate: string;
+  todayDate: string;
+  yesterdayMessages: Array<{ sender: string; senderName?: string; text: string; timestamp?: string; date?: string; isEvent?: boolean; eventTitle?: string }>;
+  rolledOverFrom?: RolloverResult['rolledOverFrom'];
+  existingPermaMemories?: PermaMemoryItem[];
+  userProfile?: UserProfile;
+  settings?: AppSettings;
+}): Promise<SessionMemoryAiResult> => {
+  const { persona, yesterdayDate, todayDate, yesterdayMessages, rolledOverFrom, existingPermaMemories, userProfile, settings } = params;
+  const provider = settings?.aiProvider || 'vertex';
+  const startedAt = Date.now();
+
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return { ok: false, error: 'Device is offline.', latencyMs: 0, provider };
+  }
+
+  if (provider === 'vertex') {
+    if (!settings?.isVertexUnlocked) {
+      return { ok: false, error: 'Built-in Cloud (Vertex AI) is locked. Enter your member passkey in Settings.', latencyMs: 0, provider };
+    }
+    try {
+      const res = await fetchWithTimeout('/api/gemini/diary', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          kind: 'yesterday-review',
+          persona,
+          messageHistory: yesterdayMessages.slice(-260),
+          startDate: yesterdayDate,
+          endDate: todayDate,
+          rolledOverFrom,
+          existingPermaMemories: (existingPermaMemories || []).slice(0, 25).map(p => ({
+            text: p.text,
+            category: p.category,
+            eventDate: p.eventDate,
+          })),
+          userProfile,
+          settings: { selectedModel: DEFAULT_DIARY_MODEL },
+        }),
+        timeoutMs: 58000,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        return {
+          ok: false,
+          error: data?.error || `Yesterday review failed (HTTP ${res.status}).`,
+          latencyMs: Date.now() - startedAt,
+          provider,
+        };
+      }
+      const text = typeof data?.text === 'string' && data.text.trim() ? data.text.trim() : '';
+      return text
+        ? { ok: true, text, latencyMs: Date.now() - startedAt, provider }
+        : { ok: false, error: 'Empty yesterday review returned from Vertex AI.', latencyMs: Date.now() - startedAt, provider };
+    } catch (err: any) {
+      return {
+        ok: false,
+        error: err?.message || 'Network/timeout error contacting Vertex AI yesterday-review endpoint.',
+        latencyMs: Date.now() - startedAt,
+        provider,
+      };
+    }
+  }
+
+  const finalKey = settings?.apiKey || (import.meta as any).env?.VITE_GEMINI_API_KEY;
+  if (!finalKey) {
+    return { ok: false, error: 'No Gemini AI Studio API key set in Settings.', latencyMs: 0, provider };
+  }
+
+  const companionName = userProfile?.name && userProfile.name !== 'You' ? userProfile.name : 'the user';
+  const prompt = buildYesterdayReviewPrompt({
+    personaName: persona.name,
+    companionName,
+    yesterdayDate,
+    todayDate,
+    yesterdayMessages,
+    rolledOverFrom,
+    existingPermaMemories,
+  });
+
+  const modelsToTry = [DEFAULT_DIARY_MODEL, 'gemini-3.8-flash'];
+  let lastError = 'Gemini AI Studio yesterday review failed.';
+  for (const modelToUse of modelsToTry) {
+    try {
+      const ai = new GoogleGenAI({ apiKey: finalKey });
+      const response = await ai.models.generateContent({
+        model: modelToUse,
+        contents: [{ role: 'user', parts: [{ text: prompt }] }],
+        config: {
+          maxOutputTokens: 2048,
+          temperature: 0.25,
+          responseMimeType: 'application/json',
+          httpOptions: { timeout: 60000 },
+        },
+      });
+      const text = response?.text?.trim() || '';
+      if (text) {
+        return { ok: true, text, latencyMs: Date.now() - startedAt, provider };
+      }
+    } catch (err: any) {
+      lastError = err?.message || lastError;
+    }
+  }
+
+  return {
+    ok: false,
+    error: lastError,
+    latencyMs: Date.now() - startedAt,
+    provider,
+  };
 };
 
 export const syncSessionMemoryWithAI = async (params: {

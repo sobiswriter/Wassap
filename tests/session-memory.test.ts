@@ -170,7 +170,7 @@ test('Studio and local Vertex session-memory endpoints use gemini-3.8-flash with
     });
     assert.ok(studioText);
     assert.equal(captured[0].model, 'gemini-3.8-flash');
-    assert.equal(captured[0].config.maxOutputTokens, 512);
+    assert.equal(captured[0].config.maxOutputTokens, 768);
     assert.equal(captured[0].config.thinkingConfig, undefined);
 
     const prevCred = process.env.GCP_CLIENT_EMAIL;
@@ -189,7 +189,7 @@ test('Studio and local Vertex session-memory endpoints use gemini-3.8-flash with
       });
       assert.equal(vertexRes.ok, true);
       assert.equal(captured[1].model, 'gemini-3.8-flash');
-      assert.equal(captured[1].config.maxOutputTokens, 512);
+      assert.equal(captured[1].config.maxOutputTokens, 768);
       assert.equal(captured[1].config.thinkingConfig, undefined);
     } finally {
       if (prevCred === undefined) delete process.env.GCP_CLIENT_EMAIL;
@@ -205,7 +205,7 @@ test('Studio and local Vertex session-memory endpoints use gemini-3.8-flash with
   const standaloneDiary = readFileSync('api/gemini/diary.ts', 'utf8');
   assert.match(standaloneDiary, /kind === 'session-memory'/);
   assert.match(standaloneDiary, /USER AUTHORITATIVE CORRECTION/);
-  assert.match(standaloneDiary, /EVIDENCE PRIORITY & LOCATION VERDICT RULES/);
+  assert.match(standaloneDiary, /EVIDENCE PRIORITY, SCENE & PASSIVE PERMANENT MEMORY RULES/);
   assert.match(standaloneDiary, /pendingTransition/);
 
   // Persona backup preserves valid sessionMemory (including pendingTransition) and rejects invalid shapes

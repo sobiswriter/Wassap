@@ -1,5 +1,5 @@
 import { personaLanguageInstruction } from '../utils/personaLanguage';
-import { buildSessionMemoryExtractorPrompt } from '../utils/sessionMemory';
+import { buildSessionMemoryExtractorPrompt, buildYesterdayReviewPrompt } from '../utils/sessionMemory';
 import { fetchRemoteMedia } from './remoteMedia';
 import { GoogleGenAI } from '@google/genai';
 import { HumaneSettings, UserProfile, AppSettings, PersonaVoiceSettings, LastGeneratedImageContext } from '../types';
@@ -59,7 +59,7 @@ export interface ChatPayload {
 }
 
 export interface DiaryPayload {
-  kind?: 'call-summary' | 'session-memory';
+  kind?: 'call-summary' | 'session-memory' | 'yesterday-review';
   persona: {
     name: string;
     role?: string;
@@ -87,6 +87,11 @@ export interface DiaryPayload {
     currentLocation: string;
     currentCompany: string;
     todayTimeline: string[];
+    pendingTransition?: {
+      destination: string;
+      proposedBy: 'me' | 'other';
+      turnsObserved: number;
+    };
     yesterdayDate?: string;
     yesterdaySummary?: string;
     userEditedAt?: string;
@@ -98,6 +103,11 @@ export interface DiaryPayload {
     location: string;
     company: string;
   };
+  existingPermaMemories?: Array<{
+    text: string;
+    category?: string;
+    eventDate?: string;
+  }>;
 }
 
 const cachedVertexClients = new Map<string, GoogleGenAI>();
@@ -828,7 +838,7 @@ ${JSON.stringify(messageHistory)}`;
 }
 
 export async function handleVertexDiary(payload: DiaryPayload): Promise<{ ok: boolean; text?: string; error?: string }> {
-  const { persona, messageHistory, startDate, endDate, settings, userProfile, kind, sessionMemory, rolledOverFrom } = payload;
+  const { persona, messageHistory, startDate, endDate, settings, userProfile, kind, sessionMemory, rolledOverFrom, existingPermaMemories } = payload;
   const ai = getVertexClient();
   const companionName = userProfile?.name && userProfile.name !== 'You' ? userProfile.name : 'the user';
 
@@ -839,13 +849,14 @@ export async function handleVertexDiary(payload: DiaryPayload): Promise<{ ok: bo
       memory: sessionMemory,
       deltaMessages: messageHistory || [],
       rolledOverFrom,
+      existingPermaMemories,
     });
     try {
       const response = await ai.models.generateContent({
         model: 'gemini-3.8-flash',
         contents: [{ role: 'user', parts: [{ text: prompt }] }],
         config: {
-          maxOutputTokens: 512,
+          maxOutputTokens: 768,
           temperature: 0.2,
           responseMimeType: 'application/json',
         },
@@ -857,6 +868,52 @@ export async function handleVertexDiary(payload: DiaryPayload): Promise<{ ok: bo
     } catch (err: any) {
       return { ok: false, error: err?.message || 'Session memory update failed.' };
     }
+  }
+
+  if (kind === 'yesterday-review') {
+    const prompt = buildYesterdayReviewPrompt({
+      personaName: persona.name,
+      companionName,
+      yesterdayDate: startDate,
+      todayDate: endDate || startDate,
+      yesterdayMessages: messageHistory || [],
+      rolledOverFrom,
+      existingPermaMemories,
+    });
+    const reviewModels = ['gemini-4-hydrogen', 'gemini-3.8-flash'];
+    const isVercelRuntime = Boolean(process.env.VERCEL);
+    const attemptTimeout = isVercelRuntime ? 50000 : 90000;
+    let reviewError: any = null;
+    for (const modelToUse of reviewModels) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const timeoutPromise = new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error(`Yesterday review (${modelToUse}) timed out`)), attemptTimeout);
+        });
+        const response = await Promise.race([
+          ai.models.generateContent({
+            model: modelToUse,
+            contents: [{ role: 'user', parts: [{ text: prompt }] }],
+            config: {
+              maxOutputTokens: 2048,
+              temperature: 0.25,
+              responseMimeType: 'application/json',
+              httpOptions: { timeout: attemptTimeout },
+            },
+          }),
+          timeoutPromise,
+        ]);
+        if (response && response.text) {
+          return { ok: true, text: response.text.trim() };
+        }
+      } catch (err: any) {
+        reviewError = err;
+        console.warn(`[Vertex Yesterday Review] Attempt with ${modelToUse} failed:`, err?.message || err);
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    }
+    return { ok: false, error: reviewError?.message || 'Yesterday review failed.' };
   }
 
   const isSingleDay = startDate === endDate;

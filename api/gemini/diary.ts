@@ -23,7 +23,7 @@ const DEFAULT_GCP_PROJECT = 'gen-lang-client-0100408368';
 const DEFAULT_GCP_REGION = 'global';
 
 interface DiaryPayload {
-  kind?: 'call-summary' | 'session-memory';
+  kind?: 'call-summary' | 'session-memory' | 'yesterday-review';
   persona: {
     name: string;
     role?: string;
@@ -67,6 +67,11 @@ interface DiaryPayload {
     location: string;
     company: string;
   };
+  existingPermaMemories?: Array<{
+    text: string;
+    category?: string;
+    eventDate?: string;
+  }>;
 }
 
 async function parseJsonBody<T = any>(req: IncomingMessage & { body?: any }): Promise<T> {
@@ -324,8 +329,9 @@ function buildSessionMemoryExtractorPrompt(args: {
   memory: NonNullable<DiaryPayload['sessionMemory']>;
   deltaMessages: DiaryPayload['messageHistory'];
   rolledOverFrom?: DiaryPayload['rolledOverFrom'];
+  existingPermaMemories?: DiaryPayload['existingPermaMemories'];
 }): string {
-  const { personaName, companionName, memory, deltaMessages, rolledOverFrom } = args;
+  const { personaName, companionName, memory, deltaMessages, rolledOverFrom, existingPermaMemories } = args;
   const userCorrectionBlock = memory.userEditedAt
     ? `
 USER AUTHORITATIVE CORRECTION (HIGHEST PRIORITY — DO NOT OVERRIDE):
@@ -336,7 +342,7 @@ Confirmed state from user:
 - todayTimeline: ${JSON.stringify(memory.todayTimeline)}
 - pendingTransition: ${JSON.stringify(memory.pendingTransition || null)}
 - yesterdaySummary: ${JSON.stringify(memory.yesterdaySummary || '')}
-CRITICAL GUARDRAIL: Accept the user's edited state as ground truth. Only incorporate NEW events/movements that occur inside DELTA MESSAGES below, strictly consistent with the user's correction. NEVER revert or contradict the user's edited fields.`
+CRITICAL GUARDRAIL: Accept the user's edited state as ground truth. Only incorporate NEW events/movements that occur inside RECENT MESSAGES below, strictly consistent with the user's correction. NEVER revert or contradict the user's edited fields.`
     : '';
   const rolloverBlock = rolledOverFrom
     ? `
@@ -344,16 +350,22 @@ DAY ROLLOVER EVENT:
 Yesterday (${rolledOverFrom.date}) just ended. Yesterday's timeline was: ${JSON.stringify(rolledOverFrom.timeline)}. Ending scene was location=${JSON.stringify(rolledOverFrom.location)}, company=${JSON.stringify(rolledOverFrom.company)}.
 Write a concise 1-2 sentence "yesterdaySummary" capturing what happened yesterday and where/with whom the day ended.`
     : '';
-  const formattedDelta = (deltaMessages || []).slice(-35).map(m => {
+  const existingPermaBlock = (existingPermaMemories && existingPermaMemories.length > 0)
+    ? `
+ALREADY KNOWN PERMANENT FACTS & DATES (do NOT repeat these unless adding a missing concrete date):
+${existingPermaMemories.slice(0, 20).map(p => `- ${p.text}${p.eventDate ? ` (${p.eventDate})` : ''}`).join('\n')}`
+    : '';
+  const formattedDelta = (deltaMessages || []).slice(-20).map(m => {
     const who = m.isEvent ? `[EVENT${m.eventTitle ? `: ${m.eventTitle}` : ''}]` : (m.sender === 'me' ? `${companionName} (USER)` : `${m.senderName || personaName} (PERSONA)`);
     const time = m.timestamp ? ` (${m.timestamp})` : '';
-    return `${who}${time}: ${(m.text || '').slice(0, 240)}`;
+    return `${who}${time}: ${(m.text || '').slice(0, 260)}`;
   }).join('\n');
 
-  return `You are a tiny, ultra-concise session memory tracker for an ongoing roleplay/chat between "${personaName}" and "${companionName}".
-Maintain ONLY the rolling 2-day state (Today: ${memory.todayDate}${memory.yesterdayDate ? `, Yesterday: ${memory.yesterdayDate}` : ''}).
+  return `You are an acute human-memory tracker maintaining realistic working continuity AND long-term remembrance for "${personaName}" & "${companionName}".
+Maintain the rolling 2-day state (Today: ${memory.todayDate}${memory.yesterdayDate ? `, Yesterday: ${memory.yesterdayDate}` : ''}).
 ${userCorrectionBlock}
 ${rolloverBlock}
+${existingPermaBlock}
 
 CURRENT TRACKED STATE:
 ${JSON.stringify({
@@ -364,10 +376,10 @@ ${JSON.stringify({
   yesterdaySummary: memory.yesterdaySummary || '',
 })}
 
-NEW DELTA MESSAGES (chronological):
+RECENT CONVERSATION WINDOW (UP TO LAST 20 MESSAGES — chronological):
 ${formattedDelta || '(No new text)'}
 
-EVIDENCE PRIORITY & LOCATION VERDICT RULES:
+EVIDENCE PRIORITY, SCENE & PASSIVE PERMANENT MEMORY RULES:
 1. STRICT EVIDENCE PRIORITY: Determine scene updates first from (1) ${companionName} (USER) messages and [EVENT] entries; if still undetermined, check (2) ${personaName} (PERSONA) messages; otherwise rely on (3) existing tracked state/history.
 2. TWO-STAGE LOCATION VERDICT (DO NOT TELEPORT ON MERE PROPOSALS):
    - If someone only PROPOSES or mentions heading to a place (e.g. "let's go to my place", "wanna go to X?") and has NOT arrived yet, keep "currentLocation" as the CURRENT place and set "pendingTransition": {"destination":"...","proposedBy":"me","turnsObserved":1}.
@@ -375,12 +387,59 @@ EVIDENCE PRIORITY & LOCATION VERDICT RULES:
    - If arrival/presence at a new place is explicitly stated right now ("we're at X", "just got to X"), update "currentLocation" immediately and set "pendingTransition": null.
 3. Keep "todayTimeline" as short chronological event chips (3-8 words each, max 10 items). Merge small talk; never copy full paragraphs.
 4. Keep "yesterdaySummary" unchanged unless DAY ROLLOVER EVENT is shown above.
-5. Return STRICT valid JSON only, no markdown fences:
-{"currentLocation":"...","currentCompany":"...","pendingTransition":null,"todayTimeline":["..."],"yesterdaySummary":"..."}`;
+5. PASSIVE PERMA-MEMORY CAPTURE ("permaMemories"): ONLY extract genuinely lasting facts worth remembering weeks/months later — birthdays, anniversaries, upcoming exams/trips/appointments (resolve relative dates like "tomorrow" relative to Today ${memory.todayDate} into YYYY-MM-DD when possible!), explicit promises/commitments, allergies, core likes/dislikes, or life milestones. Return [] when none appear (ignore temporary moods, outfits, or casual meals).
+6. Return STRICT valid JSON only, no markdown fences:
+{"currentLocation":"...","currentCompany":"...","pendingTransition":null,"todayTimeline":["..."],"yesterdaySummary":"...","permaMemories":[{"text":"...","category":"date|promise|fact|preference|milestone","eventDate":"YYYY-MM-DD|null","recurrence":"none|yearly|monthly"}]}`;
+}
+
+function buildYesterdayReviewPrompt(args: {
+  personaName: string;
+  companionName: string;
+  yesterdayDate: string;
+  todayDate: string;
+  yesterdayMessages: DiaryPayload['messageHistory'];
+  rolledOverFrom?: DiaryPayload['rolledOverFrom'];
+  existingPermaMemories?: DiaryPayload['existingPermaMemories'];
+}): string {
+  const { personaName, companionName, yesterdayDate, todayDate, yesterdayMessages, rolledOverFrom, existingPermaMemories } = args;
+  const maxTotalChars = 26000;
+  const formattedLines = (yesterdayMessages || []).map(m => {
+    const who = m.isEvent ? `[EVENT${m.eventTitle ? `: ${m.eventTitle}` : ''}]` : (m.sender === 'me' ? `${companionName} (USER)` : `${m.senderName || personaName} (PERSONA)`);
+    const time = m.timestamp ? ` [${m.timestamp}]` : '';
+    return `${who}${time}: ${(m.text || '').slice(0, 420)}`;
+  });
+  let transcriptText = formattedLines.join('\n');
+  if (transcriptText.length > maxTotalChars && formattedLines.length > 30) {
+    const head = formattedLines.slice(0, Math.floor(formattedLines.length * 0.28));
+    const tail = formattedLines.slice(-Math.floor(formattedLines.length * 0.52));
+    transcriptText = [...head, '... (earlier afternoon trimmed for compactness) ...', ...tail].join('\n').slice(0, maxTotalChars);
+  }
+  const timelineHint = rolledOverFrom
+    ? `\nQuick timeline tracked yesterday: ${JSON.stringify(rolledOverFrom.timeline)} (Ending location=${JSON.stringify(rolledOverFrom.location)}, company=${JSON.stringify(rolledOverFrom.company)})`
+    : '';
+  const knownPerma = (existingPermaMemories && existingPermaMemories.length > 0)
+    ? `\nALREADY STORED PERMANENT MEMORIES (do NOT duplicate):\n${existingPermaMemories.slice(0, 25).map(p => `- ${p.text}${p.eventDate ? ` (${p.eventDate})` : ''}`).join('\n')}`
+    : '';
+
+  return `You are conducting a morning Start-of-Day Memory Consolidation for "${personaName}" reflecting on ALL of Yesterday (${yesterdayDate}, before Today ${todayDate}).
+Read Yesterday's full conversation cleanly and distill human-like long-term continuity.${timelineHint}${knownPerma}
+
+YESTERDAY'S CONVERSATION (${yesterdayDate}):
+${transcriptText || '(Quiet day with minimal text)'}
+
+INSTRUCTIONS:
+1. "yesterdaySummary": Write 2-3 clear, natural, plain sentences summarizing ONLY the key things that happened yesterday, how it felt, any promises/plans or upcoming dates agreed for later, and specifically where & with whom the day ended.
+2. "endingLocation": Short label of the physical location where Yesterday ended.
+3. "endingCompany": Short label (e.g. "With ${companionName} (together)", "Alone (texting)").
+4. "pendingPlans": 0-4 ultra-brief reminders/unresolved plans carried from Yesterday into Today.
+5. "permaMemories": Extract genuinely permanent facts, recurring dates/birthdays/anniversaries, scheduled upcoming events (resolve into YYYY-MM-DD from Yesterday ${yesterdayDate}), core preferences, or serious promises mentioned yesterday. Omit trivial everyday fluff.
+
+Return STRICT valid JSON only, no markdown fences:
+{"yesterdaySummary":"...","endingLocation":"...","endingCompany":"...","pendingPlans":["..."],"permaMemories":[{"text":"...","category":"date|promise|fact|preference|milestone","eventDate":"YYYY-MM-DD|null","recurrence":"none|yearly|monthly"}]}`;
 }
 
 async function handleVertexDiary(payload: DiaryPayload): Promise<{ ok: boolean; text?: string; error?: string }> {
-  const { persona, messageHistory, startDate, endDate, settings, userProfile, kind, sessionMemory, rolledOverFrom } = payload;
+  const { persona, messageHistory, startDate, endDate, settings, userProfile, kind, sessionMemory, rolledOverFrom, existingPermaMemories } = payload;
   const ai = getVertexClient();
   const companionName = userProfile?.name && userProfile.name !== 'You' ? userProfile.name : 'the user';
 
@@ -391,13 +450,14 @@ async function handleVertexDiary(payload: DiaryPayload): Promise<{ ok: boolean; 
       memory: sessionMemory,
       deltaMessages: messageHistory || [],
       rolledOverFrom,
+      existingPermaMemories,
     });
     try {
       const response = await ai.models.generateContent({
         model: 'gemini-3.8-flash',
         contents: [{ role: 'user', parts: [{ text: prompt }] }],
         config: {
-          maxOutputTokens: 512,
+          maxOutputTokens: 768,
           temperature: 0.2,
           responseMimeType: 'application/json',
         },
@@ -409,6 +469,52 @@ async function handleVertexDiary(payload: DiaryPayload): Promise<{ ok: boolean; 
     } catch (err: any) {
       return { ok: false, error: err?.message || 'Session memory update failed.' };
     }
+  }
+
+  if (kind === 'yesterday-review') {
+    const prompt = buildYesterdayReviewPrompt({
+      personaName: persona.name,
+      companionName,
+      yesterdayDate: startDate,
+      todayDate: endDate || startDate,
+      yesterdayMessages: messageHistory || [],
+      rolledOverFrom,
+      existingPermaMemories,
+    });
+    const reviewModels = ['gemini-4-hydrogen', 'gemini-3.8-flash'];
+    const isVercelRuntime = Boolean(process.env.VERCEL);
+    const attemptTimeout = isVercelRuntime ? 50000 : 90000;
+    let reviewError: any = null;
+    for (const modelToUse of reviewModels) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const timeoutPromise = new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error(`Yesterday review (${modelToUse}) timed out`)), attemptTimeout);
+        });
+        const response = await Promise.race([
+          ai.models.generateContent({
+            model: modelToUse,
+            contents: [{ role: 'user', parts: [{ text: prompt }] }],
+            config: {
+              maxOutputTokens: 2048,
+              temperature: 0.25,
+              responseMimeType: 'application/json',
+              httpOptions: { timeout: attemptTimeout },
+            },
+          }),
+          timeoutPromise,
+        ]);
+        if (response && response.text) {
+          return { ok: true, text: response.text.trim() };
+        }
+      } catch (err: any) {
+        reviewError = err;
+        console.warn(`[Vertex Yesterday Review] Attempt with ${modelToUse} failed:`, err?.message || err);
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    }
+    return { ok: false, error: reviewError?.message || 'Yesterday review failed.' };
   }
 
   const isSingleDay = startDate === endDate;

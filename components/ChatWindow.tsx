@@ -1,12 +1,13 @@
 import React, { useRef, useEffect, useState, useMemo } from 'react';
-import { Search, MoreVertical, CheckCheck, Check, Clock, CircleAlert, Upload, Lock, X, Trash2, Info, Eraser, FileText, UserPlus, File, Download, ArrowLeft, User, CornerDownLeft, Copy, Save, Camera, Mic, ChevronDown, ChevronUp, Calendar, Star, Share2, Phone, Archive, ArchiveRestore, Maximize2, RotateCcw } from 'lucide-react';
-import { Chat, MemoryBubble, Message, AppSettings, UserProfile } from '../types';
+import { Search, MoreVertical, CheckCheck, Check, Clock, CircleAlert, Upload, Lock, X, Trash2, Info, Eraser, FileText, UserPlus, File, Download, ArrowLeft, User, CornerDownLeft, Copy, Save, Camera, Mic, ChevronDown, ChevronUp, Calendar, Star, Share2, Phone, Archive, ArchiveRestore, Maximize2, RotateCcw, BookmarkPlus } from 'lucide-react';
+import { Chat, MemoryBubble, Message, AppSettings, UserProfile, PermaMemoryCategory, PermaMemoryItem, PermaMemoryRecurrence } from '../types';
 import { ConfirmationModal } from './ConfirmationModal';
 import { formatChatDividerLabel, formatDateRangeLabel, getDaysBetween, getMessageDateKey, getMessageTimestampEpoch, isDateInRange, normalizeDateKey, resolveChatMessagesDates, getAppDateKey } from '../utils/dates';
 import { getGeminiDiaryEntry } from '../services/geminiService';
 import { getMedia } from '../utils/storage';
 import { exportChatAsJson, exportChatAsZipBundle } from '../utils/exportChat';
 import { resolveRetrySelection, type RetrySelectionResult } from '../utils/retryTurn';
+import { PERMA_CATEGORIES, inferPermaDraftFromMessage, normalizePermaMemoryText } from '../utils/permaMemory';
 import { Sparkles, Loader2 } from 'lucide-react';
 import { VoiceNotePlayer } from './VoiceNotePlayer';
 import { ImageLightboxModal } from './ImageLightboxModal';
@@ -33,6 +34,7 @@ interface ChatWindowProps {
   onRetryRecentTurn?: (chatId: string, selectedMessageIds: string[], options?: { editedText?: string; hint?: string }) => Promise<{ ok: boolean; error?: string }>;
   retryDisabled?: boolean;
   onSaveMemory?: (chatId: string, memory: MemoryBubble) => void;
+  onSavePermaMemory?: (chatId: string, item: PermaMemoryItem) => void;
   onDeleteMessages?: (chatId: string, messageIds: string[]) => void;
   onMarkAsRead?: (chatId: string, messageIds?: string[]) => void;
   onToggleReaction?: (chatId: string, messageId: string, emoji: string) => void;
@@ -1225,7 +1227,8 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
   onRetryMessage,
   onRetryRecentTurn,
   retryDisabled,
-  onSaveMemory, 
+  onSaveMemory,
+  onSavePermaMemory,
   onDeleteMessages, 
   onMarkAsRead, 
   onToggleReaction,
@@ -1256,6 +1259,14 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
   const [selectedMessageIds, setSelectedMessageIds] = useState<string[]>([]);
   const [memoryCaptureDate, setMemoryCaptureDate] = useState<string | null>(null);
   const [memoryFromSelectionMessages, setMemoryFromSelectionMessages] = useState<Message[] | null>(null);
+  const [permaCaptureDraft, setPermaCaptureDraft] = useState<{
+    messageId: string;
+    text: string;
+    category: PermaMemoryCategory;
+    eventDate: string;
+    recurrence: PermaMemoryRecurrence;
+    pinned: boolean;
+  } | null>(null);
   const [lightboxImage, setLightboxImage] = useState<{
     src: string;
     caption?: string;
@@ -1281,11 +1292,12 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
   );
 
   useEffect(() => {
-    if (!showMenu && !showSearch && !selectedMessageIds.length && !lightboxImage) return;
+    if (!showMenu && !showSearch && !selectedMessageIds.length && !lightboxImage && !permaCaptureDraft) return;
     const dismiss = (event: Event) => {
       if (event.defaultPrevented || (event instanceof KeyboardEvent && event.key !== 'Escape')) return;
       event.preventDefault();
       if (lightboxImage) setLightboxImage(null);
+      else if (permaCaptureDraft) setPermaCaptureDraft(null);
       else if (showMenu) setShowMenu(false);
       else if (selectedMessageIds.length) setSelectedMessageIds([]);
       else { setShowSearch(false); setSearchTerm(''); }
@@ -1510,7 +1522,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
             setShowClearModal(false);
           }}
         >
-          {chat.memoryBubbles && chat.memoryBubbles.length > 0 && (
+          {((chat.memoryBubbles && chat.memoryBubbles.length > 0) || (chat.permaMemories && chat.permaMemories.length > 0)) && (
             <label className="flex items-center gap-2.5 text-[calc(var(--msg-font-size)-1px)] text-secondary cursor-pointer select-none mt-2 p-2.5 rounded bg-black/5 dark:bg-white/5 border app-border">
               <input
                 type="checkbox"
@@ -1518,7 +1530,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
                 onChange={(e) => setClearMemoriesAlso(e.target.checked)}
                 className="rounded border-gray-400 text-[#00a884] focus:ring-[#00a884] w-4 h-4 cursor-pointer"
               />
-              <span>Also clear persona's saved memory bubbles & diary entries ({chat.memoryBubbles.length})</span>
+              <span>Also clear persona&apos;s saved memories, diaries &amp; permanent facts ({(chat.memoryBubbles?.length || 0) + (chat.permaMemories?.length || 0)})</span>
             </label>
           )}
         </ConfirmationModal>
@@ -1557,6 +1569,149 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
           settings={settings}
           userProfile={userProfile}
         />
+      )}
+
+      {permaCaptureDraft && !chat.isGroup && onSavePermaMemory && (
+        <div
+          className="fixed inset-0 z-[4100] bg-black/60 backdrop-blur-[1px] flex items-end sm:items-center justify-center p-0 sm:p-4 animate-in fade-in duration-150"
+          onClick={() => setPermaCaptureDraft(null)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Remember forever"
+            onClick={(e) => e.stopPropagation()}
+            className="app-panel w-full sm:max-w-md rounded-t-2xl sm:rounded-2xl border app-border shadow-2xl p-4 sm:p-5 space-y-3"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <BookmarkPlus size={18} className="text-[#00a884] shrink-0" />
+                <h3 className="text-base font-semibold text-primary truncate">
+                  Remember Forever
+                </h3>
+              </div>
+              <button
+                type="button"
+                aria-label="Close remember forever dialog"
+                onClick={() => setPermaCaptureDraft(null)}
+                className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-full text-secondary hover:bg-black/5 dark:hover:bg-white/5"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <p className="text-xs text-secondary leading-snug">
+              Save this as a permanent date, promise, preference, or fact for {chat.name}. It stays active in replies without needing @rem.
+            </p>
+
+            <textarea
+              aria-label="Permanent memory note"
+              value={permaCaptureDraft.text}
+              onChange={(e) => setPermaCaptureDraft(prev => prev ? { ...prev, text: e.target.value } : prev)}
+              rows={3}
+              maxLength={180}
+              className="w-full bg-[#f0f2f5] dark:bg-[#202c33] border app-border focus:border-[#00a884] rounded-xl p-3 text-sm text-primary outline-none resize-none"
+            />
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              <div>
+                <label className="block text-[11px] font-semibold uppercase tracking-wider text-secondary mb-1">
+                  Category
+                </label>
+                <select
+                  aria-label="Category"
+                  value={permaCaptureDraft.category}
+                  onChange={(e) => setPermaCaptureDraft(prev => prev ? { ...prev, category: e.target.value as PermaMemoryCategory } : prev)}
+                  className="w-full min-h-[42px] bg-[#f0f2f5] dark:bg-[#202c33] border app-border focus:border-[#00a884] rounded-xl px-2.5 text-xs text-primary outline-none"
+                >
+                  {PERMA_CATEGORIES.map((cat) => (
+                    <option key={cat.id} value={cat.id}>
+                      {cat.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold uppercase tracking-wider text-secondary mb-1">
+                  Date (Optional)
+                </label>
+                <input
+                  aria-label="Date"
+                  type="date"
+                  value={permaCaptureDraft.eventDate}
+                  onChange={(e) => setPermaCaptureDraft(prev => prev ? { ...prev, eventDate: e.target.value } : prev)}
+                  className="w-full min-h-[42px] bg-[#f0f2f5] dark:bg-[#202c33] border app-border focus:border-[#00a884] rounded-xl px-2.5 text-xs text-primary outline-none"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold uppercase tracking-wider text-secondary mb-1">
+                  Repeat
+                </label>
+                <select
+                  aria-label="Repeat"
+                  value={permaCaptureDraft.recurrence}
+                  disabled={!permaCaptureDraft.eventDate}
+                  onChange={(e) => setPermaCaptureDraft(prev => prev ? { ...prev, recurrence: e.target.value as PermaMemoryRecurrence } : prev)}
+                  className="w-full min-h-[42px] bg-[#f0f2f5] dark:bg-[#202c33] border app-border focus:border-[#00a884] rounded-xl px-2.5 text-xs text-primary outline-none disabled:opacity-50"
+                >
+                  <option value="none">One-time</option>
+                  <option value="yearly">Yearly</option>
+                  <option value="monthly">Monthly</option>
+                </select>
+              </div>
+            </div>
+
+            <label className="inline-flex items-center gap-2 min-h-[40px] text-xs text-primary cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={permaCaptureDraft.pinned}
+                onChange={(e) => setPermaCaptureDraft(prev => prev ? { ...prev, pinned: e.target.checked } : prev)}
+                className="w-4 h-4 rounded border-gray-400 text-[#00a884] focus:ring-[#00a884]"
+              />
+              <span>Pin near top of {chat.name}&apos;s memory context</span>
+            </label>
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setPermaCaptureDraft(null)}
+                className="min-h-[42px] px-4 py-2 rounded-xl text-xs font-medium text-secondary hover:bg-black/5 dark:hover:bg-white/5"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={normalizePermaMemoryText(permaCaptureDraft.text).length < 4}
+                onClick={() => {
+                  const cleanText = normalizePermaMemoryText(permaCaptureDraft.text).slice(0, 180);
+                  if (cleanText.length < 4) return;
+                  const nowIso = new Date().toISOString();
+                  const cleanDate = /^\d{4}-\d{2}-\d{2}$/.test(permaCaptureDraft.eventDate.trim())
+                    ? permaCaptureDraft.eventDate.trim()
+                    : undefined;
+                  onSavePermaMemory(chat.id, {
+                    id: `perma-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                    text: cleanText,
+                    category: permaCaptureDraft.category,
+                    eventDate: cleanDate,
+                    recurrence: cleanDate ? permaCaptureDraft.recurrence : 'none',
+                    source: 'pin',
+                    sourceMessageId: permaCaptureDraft.messageId,
+                    pinned: permaCaptureDraft.pinned,
+                    createdAt: nowIso,
+                    updatedAt: nowIso,
+                  });
+                  setPermaCaptureDraft(null);
+                  setSelectedMessageIds([]);
+                }}
+                className="inline-flex items-center gap-1.5 min-h-[42px] px-4 py-2 rounded-xl bg-[#00a884] hover:bg-[#008f6f] disabled:opacity-50 text-white text-xs font-semibold"
+              >
+                <BookmarkPlus size={15} />
+                <span>Save Forever</span>
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {showDeleteMessagesModal && (
@@ -1636,6 +1791,28 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
                   className="p-1.5 sm:p-2 hover:bg-black/5 dark:hover:bg-white/5 rounded-full transition-colors hover:text-[#21c063] touch-btn shrink-0"
                 >
                   <Sparkles size={20} />
+                </button>
+             )}
+             {!chat.isGroup && onSavePermaMemory && selectedMessageIds.length === 1 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    triggerHaptic('tap');
+                    const msg = chat.messages.find(m => m.id === selectedMessageIds[0]);
+                    if (msg) {
+                      const draft = inferPermaDraftFromMessage(msg, getAppDateKey(settings));
+                      setPermaCaptureDraft({
+                        messageId: msg.id,
+                        ...draft,
+                        pinned: true,
+                      });
+                    }
+                  }}
+                  title="Remember forever (Perma-Memory)"
+                  aria-label="Remember forever"
+                  className="p-1.5 sm:p-2 hover:bg-black/5 dark:hover:bg-white/5 rounded-full transition-colors hover:text-[#21c063] touch-btn shrink-0"
+                >
+                  <BookmarkPlus size={20} />
                 </button>
              )}
              {onRetryRecentTurn && retrySelection.eligible && (
