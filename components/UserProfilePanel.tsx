@@ -40,6 +40,9 @@ import {
   type FirestoreCloudSlotMeta,
 } from '../services/firebaseAccount';
 import { triggerHaptic } from '../utils/haptics';
+import { ProfilePictureModal } from './ProfilePictureModal';
+import { SharedMediaGalleryModal, SharedMediaStripCard } from './SharedMediaGalleryModal';
+import { collectChatSharedMedia, isSafeMediaOrLinkUrl, readAndCompressAvatarFile, type SharedMediaTab } from '../utils/chatMedia';
 
 interface UserProfilePanelProps {
   user: UserProfile;
@@ -85,7 +88,11 @@ export const UserProfilePanel: React.FC<UserProfilePanelProps> = ({
   const [formData, setFormData] = useState<UserProfile>({ ...user });
   const [showUrlInput, setShowUrlInput] = useState(false);
   const [urlValue, setUrlValue] = useState(user.avatar);
+  const [avatarUrlError, setAvatarUrlError] = useState<string | null>(null);
+  const [showAvatarViewer, setShowAvatarViewer] = useState(false);
+  const [sharedGalleryTab, setSharedGalleryTab] = useState<SharedMediaTab | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const sharedMediaSummary = useMemo(() => collectChatSharedMedia(chats), [chats]);
 
   // Google Account & Firestore Sync state
   const [overview, setOverview] = useState<CloudAccountOverview>({
@@ -108,22 +115,37 @@ export const UserProfilePanel: React.FC<UserProfilePanelProps> = ({
 
   const deviceSummary = useMemo(() => summarizeBackupPayload({ chats }), [chats]);
 
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleAvatarUpdate = (newAvatar: string) => {
+    setFormData(prev => {
+      const next = { ...prev, avatar: newAvatar };
+      onUpdate(next);
+      return next;
+    });
+    setUrlValue(newAvatar.startsWith('http') ? newAvatar : '');
+    setAvatarUrlError(null);
+  };
+
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (file) {
-      const reader = new FileReader();
-      reader.onloadend = () => {
-        setFormData(prev => ({ ...prev, avatar: reader.result as string }));
-      };
-      reader.readAsDataURL(file);
+    if (!file) return;
+    try {
+      const compressed = await readAndCompressAvatarFile(file);
+      handleAvatarUpdate(compressed);
+    } catch {
+      alert('Failed to read the selected image.');
+    } finally {
+      if (fileInputRef.current) fileInputRef.current.value = '';
     }
   };
 
   const handleApplyUrl = () => {
-    if (urlValue) {
-      setFormData(prev => ({ ...prev, avatar: urlValue }));
-      setShowUrlInput(false);
+    const trimmed = urlValue.trim();
+    if (!isSafeMediaOrLinkUrl(trimmed, true)) {
+      setAvatarUrlError('Enter a valid http(s) or data:image URL.');
+      return;
     }
+    handleAvatarUpdate(trimmed);
+    setShowUrlInput(false);
   };
 
   const handleSave = () => {
@@ -379,40 +401,93 @@ export const UserProfilePanel: React.FC<UserProfilePanelProps> = ({
       <div className="flex-1 overflow-y-auto">
         {/* Avatar Section */}
         <div className="app-panel flex flex-col items-center py-7 shadow-sm border-b app-border relative overflow-hidden">
-          <div className="relative group cursor-pointer mb-5">
-            <img src={formData.avatar} alt="My Profile" className="w-40 h-40 rounded-full object-cover shadow-md border-4 border-white dark:border-[#222d34] bg-gray-50" />
-            <div className="absolute inset-0 bg-black/40 rounded-full flex flex-col items-center justify-center text-white opacity-0 group-hover:opacity-100 transition-opacity gap-2">
-              <div className="flex gap-4">
-                <div onClick={() => fileInputRef.current?.click()} className="flex flex-col items-center hover:text-[#00a884] cursor-pointer">
-                  <Camera size={20} />
-                  <span className="text-[calc(var(--msg-font-size)-4.5px)] uppercase font-bold mt-1">Upload</span>
-                </div>
-                <div onClick={() => setShowUrlInput(!showUrlInput)} className="flex flex-col items-center hover:text-[#00a884] cursor-pointer">
-                  <LinkIcon size={20} />
-                  <span className="text-[calc(var(--msg-font-size)-4.5px)] uppercase font-bold mt-1">Link</span>
-                </div>
-              </div>
-            </div>
+          <div className="relative group mb-4">
+            <img
+              src={formData.avatar}
+              alt="My Profile"
+              onClick={() => setShowAvatarViewer(true)}
+              title="View profile picture"
+              className="w-40 h-40 rounded-full object-cover shadow-md border-4 border-white dark:border-[#222d34] bg-gray-50 cursor-pointer hover:brightness-95 transition-all"
+            />
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                fileInputRef.current?.click();
+              }}
+              aria-label="Upload your profile picture"
+              title="Upload new photo"
+              className="absolute bottom-1.5 right-1.5 w-10 h-10 rounded-full bg-[#00a884] hover:bg-[#008069] text-white flex items-center justify-center shadow-lg border-2 border-white dark:border-[#111b21] active:scale-90 transition-transform cursor-pointer"
+            >
+              <Camera size={18} />
+            </button>
             <input type="file" ref={fileInputRef} className="hidden" accept="image/*" onChange={handleFileChange} />
           </div>
 
+          <h3 className="text-[calc(var(--msg-font-size)+4px)] text-primary font-medium text-center px-4">
+            {formData.name || 'You'}
+          </h3>
+          {formData.status && (
+            <p className="text-secondary text-xs mt-0.5 truncate max-w-[280px]">{formData.status}</p>
+          )}
+
+          {/* Compact 1-tap photo actions for mobile & desktop */}
+          <div className="flex items-center justify-center gap-2 mt-4">
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="inline-flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 rounded-full border app-border hover:bg-black/5 dark:hover:bg-white/5 text-primary transition-colors cursor-pointer"
+            >
+              <Camera size={13} className="text-[#00a884]" />
+              <span>Upload Photo</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setShowUrlInput(prev => !prev);
+                setAvatarUrlError(null);
+              }}
+              className={`inline-flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 rounded-full border transition-colors cursor-pointer ${
+                showUrlInput
+                  ? 'border-[#00a884] bg-[#00a884]/10 text-[#00a884]'
+                  : 'app-border hover:bg-black/5 dark:hover:bg-white/5 text-primary'
+              }`}
+            >
+              <LinkIcon size={13} className="text-[#00a884]" />
+              <span>Link URL</span>
+            </button>
+          </div>
+
           {showUrlInput && (
-            <div className="w-full px-10 mb-5">
+            <div className="w-full px-8 mt-4">
               <div className="flex items-center gap-2 border-b border-[#00a884] pb-1">
                 <Globe size={16} className="text-[#00a884] shrink-0" />
                 <input
-                  type="text"
+                  type="url"
                   className="flex-1 outline-none text-[calc(var(--msg-font-size)-0.5px)] bg-transparent text-primary px-1"
-                  placeholder="Image URL..."
+                  placeholder="Paste image URL (https://...)..."
                   value={urlValue}
-                  onChange={(e) => setUrlValue(e.target.value)}
+                  onChange={(e) => {
+                    setUrlValue(e.target.value);
+                    if (avatarUrlError) setAvatarUrlError(null);
+                  }}
                   onKeyDown={(e) => e.key === 'Enter' && handleApplyUrl()}
                 />
-                <button onClick={handleApplyUrl} className="text-[#00a884]"><Check size={18} /></button>
+                <button type="button" onClick={handleApplyUrl} className="text-[#00a884] cursor-pointer" title="Apply image URL"><Check size={18} /></button>
               </div>
+              {avatarUrlError && (
+                <p className="text-[11px] text-red-500 mt-1">{avatarUrlError}</p>
+              )}
             </div>
           )}
         </div>
+
+        {/* Media, Links, Docs & Stickers Across Chats */}
+        <SharedMediaStripCard
+          summary={sharedMediaSummary}
+          onOpenGallery={(tab) => setSharedGalleryTab(tab || 'media')}
+          title="Media, links and docs"
+        />
 
         {/* Profile Details Form */}
         <div className="mt-2 app-panel px-6 py-6 shadow-sm space-y-6 border-b app-border">
@@ -844,6 +919,27 @@ export const UserProfilePanel: React.FC<UserProfilePanelProps> = ({
           )}
         </div>
       </div>
+
+      {showAvatarViewer && (
+        <ProfilePictureModal
+          imageSrc={formData.avatar}
+          subjectName={formData.name || 'You'}
+          subtitle="Your profile photo"
+          onClose={() => setShowAvatarViewer(false)}
+          onUpdateAvatar={handleAvatarUpdate}
+        />
+      )}
+
+      {sharedGalleryTab && (
+        <SharedMediaGalleryModal
+          title="Media, links and docs"
+          subtitle="Across all chats"
+          summary={sharedMediaSummary}
+          initialTab={sharedGalleryTab}
+          showChatBadge
+          onClose={() => setSharedGalleryTab(null)}
+        />
+      )}
     </div>
   );
 };

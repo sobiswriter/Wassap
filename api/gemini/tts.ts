@@ -88,24 +88,24 @@ interface TTSPayload {
 function convertToVocalTags(text: string): string {
   if (!text) return '';
   return text
-    .replace(/[\[\*(](?:laughs?|laughing|cackles?)[\]\*)]/gi, '<laugh>')
-    .replace(/[\[\*(](?:chuckles?|chuckling)[\]\*)]/gi, '<chuckle>')
-    .replace(/[\[\*(](?:giggles?|giggling|snickers?|snickering)[\]\*)]/gi, '<chuckle>')
-    .replace(/[\[\*(](?:sighs?|sighing|scoffs?|scoffing)[\]\*)]/gi, '<sigh>')
-    .replace(/[\[\*(](?:gasps?|gasping)[\]\*)]/gi, '<gasp>')
-    .replace(/[\[\*(](?:coughs?|coughing)[\]\*)]/gi, '<cough>')
-    .replace(/[\[\*(](?:groans?|groaning|grunts?|grunting)[\]\*)]/gi, '<groan>')
-    .replace(/[\[\*(](?:clears?\s+throat|throat-clearing)[\]\*)]/gi, '<throat-clearing>')
-    .replace(/[\[\*(](?:yawns?|yawning)[\]\*)]/gi, '<yawn>')
-    .replace(/[\[\*(](?:snorts?|snorting)[\]\*)]/gi, '<snort>')
-    .replace(/[\[\*(](?:pants?|panting)[\]\*)]/gi, '<pant>')
-    .replace(/[\[\*(](?:whispers?|whispering|softly)[\]\*)]/gi, '<whispers>')
-    .replace(/[\[\*(](?:short\s+pause|brief\s+pause)[\]\*)]/gi, '<short pause>')
-    .replace(/[\[\*(](?:long\s+pause|awkward\s+pause)[\]\*)]/gi, '<long pause>')
-    .replace(/[\[\*(](?:pauses?|pause)[\]\*)]/gi, '<short pause>')
-    .replace(/[\[\*(](?:sobs?|sobbing|crying)[\]\*)]/gi, '<sob>')
-    .replace(/[\[\*(](?:cheers?|cheering)[\]\*)]/gi, '<cheer>')
-    .replace(/[\[\*(](?:phew|relieved)[\]\*)]/gi, '<phew>')
+    .replace(/[\[\*(](?:laughs?|laughing|cackles?)(?:\s+[^\]\*\)]{1,24})?[\]\*)]/gi, '<laugh>')
+    .replace(/[\[\*(](?:chuckles?|chuckling)(?:\s+[^\]\*\)]{1,24})?[\]\*)]/gi, '<chuckle>')
+    .replace(/[\[\*(](?:giggles?|giggling|snickers?|snickering)(?:\s+[^\]\*\)]{1,24})?[\]\*)]/gi, '<chuckle>')
+    .replace(/[\[\*(](?:sighs?|sighing|scoffs?|scoffing)(?:\s+[^\]\*\)]{1,24})?[\]\*)]/gi, '<sigh>')
+    .replace(/[\[\*(](?:gasps?|gasping)(?:\s+[^\]\*\)]{1,24})?[\]\*)]/gi, '<gasp>')
+    .replace(/[\[\*(](?:coughs?|coughing)(?:\s+[^\]\*\)]{1,24})?[\]\*)]/gi, '<cough>')
+    .replace(/[\[\*(](?:groans?|groaning|grunts?|grunting)(?:\s+[^\]\*\)]{1,24})?[\]\*)]/gi, '<groan>')
+    .replace(/[\[\*(](?:clears?\s+throat|throat-clearing)(?:\s+[^\]\*\)]{1,24})?[\]\*)]/gi, '<throat-clearing>')
+    .replace(/[\[\*(](?:yawns?|yawning)(?:\s+[^\]\*\)]{1,24})?[\]\*)]/gi, '<yawn>')
+    .replace(/[\[\*(](?:snorts?|snorting)(?:\s+[^\]\*\)]{1,24})?[\]\*)]/gi, '<snort>')
+    .replace(/[\[\*(](?:pants?|panting)(?:\s+[^\]\*\)]{1,24})?[\]\*)]/gi, '<pant>')
+    .replace(/[\[\*(](?:whispers?|whispering|softly)(?:\s+[^\]\*\)]{1,24})?[\]\*)]/gi, '<whispers>')
+    .replace(/[\[\*(](?:short\s+pause|brief\s+pause)(?:\s+[^\]\*\)]{1,24})?[\]\*)]/gi, '<short pause>')
+    .replace(/[\[\*(](?:long\s+pause|awkward\s+pause)(?:\s+[^\]\*\)]{1,24})?[\]\*)]/gi, '<long pause>')
+    .replace(/[\[\*(](?:pauses?|pause)(?:\s+[^\]\*\)]{1,24})?[\]\*)]/gi, '<short pause>')
+    .replace(/[\[\*(](?:sobs?|sobbing|crying)(?:\s+[^\]\*\)]{1,24})?[\]\*)]/gi, '<sob>')
+    .replace(/[\[\*(](?:cheers?|cheering)(?:\s+[^\]\*\)]{1,24})?[\]\*)]/gi, '<cheer>')
+    .replace(/[\[\*(](?:phew|relieved)(?:\s+[^\]\*\)]{1,24})?[\]\*)]/gi, '<phew>')
     .replace(/<whisper>/gi, '<whispers>')
     .replace(/\[[a-zA-Z\s_-]{2,30}\]/g, '')
     .replace(/\*[a-zA-Z\s_-]{2,30}\*/g, '')
@@ -196,6 +196,8 @@ function normalizePrivateKey(key?: string): string {
   return cleaned;
 }
 
+const cachedVertexClients = new Map<string, GoogleGenAI>();
+
 function getVertexClient(targetLocation?: string) {
   const serviceAccountJson =
     process.env.GCP_SERVICE_ACCOUNT_KEY ||
@@ -229,6 +231,29 @@ function getVertexClient(targetLocation?: string) {
 
   const project = process.env.VERTEX_PROJECT_ID || saProjectId || DEFAULT_GCP_PROJECT;
   const location = targetLocation || process.env.VERTEX_LOCATION || process.env.GOOGLE_CLOUD_LOCATION || DEFAULT_GCP_REGION;
+  const serverApiKey = process.env.VERTEX_API_KEY || process.env.GEMINI_API_KEY || process.env.API_KEY;
+  const cacheKey = createHash('sha256')
+    .update(JSON.stringify({
+      project,
+      location,
+      sa: typeof serviceAccountJson === 'string' ? serviceAccountJson : JSON.stringify(serviceAccountJson || ''),
+      email: clientEmail || '',
+      pk: privateKey || '',
+      gac: process.env.GOOGLE_APPLICATION_CREDENTIALS || '',
+      apiKey: serverApiKey || '',
+      nodeEnv: process.env.NODE_ENV || '',
+      vercel: process.env.VERCEL || '',
+      aws: process.env.AWS_REGION || '',
+    }))
+    .digest('hex');
+
+  const existingClient = cachedVertexClients.get(cacheKey);
+  if (existingClient) return existingClient;
+  if (cachedVertexClients.size >= 8) cachedVertexClients.clear();
+  const remember = (client: GoogleGenAI) => {
+    cachedVertexClients.set(cacheKey, client);
+    return client;
+  };
 
   let googleAuthOptions: any = undefined;
 
@@ -254,7 +279,7 @@ function getVertexClient(targetLocation?: string) {
   }
 
   if (googleAuthOptions) {
-    return new GoogleGenAI({
+    return remember(new GoogleGenAI({
       vertexai: true,
       project,
       location,
@@ -264,11 +289,11 @@ function getVertexClient(targetLocation?: string) {
           'X-Goog-User-Project': project,
         },
       },
-    });
+    }));
   }
 
   if (process.env.GOOGLE_APPLICATION_CREDENTIALS || process.env.NODE_ENV !== 'production' || (!process.env.VERCEL && !process.env.AWS_REGION)) {
-    return new GoogleGenAI({
+    return remember(new GoogleGenAI({
       vertexai: true,
       project,
       location,
@@ -280,17 +305,16 @@ function getVertexClient(targetLocation?: string) {
           'X-Goog-User-Project': project,
         },
       },
-    });
+    }));
   }
 
-  const serverApiKey = process.env.VERTEX_API_KEY || process.env.GEMINI_API_KEY || process.env.API_KEY;
   if (serverApiKey) {
-    return new GoogleGenAI({
+    return remember(new GoogleGenAI({
       apiKey: serverApiKey,
-    });
+    }));
   }
 
-  return new GoogleGenAI({
+  return remember(new GoogleGenAI({
     vertexai: true,
     project,
     location,
@@ -302,7 +326,7 @@ function getVertexClient(targetLocation?: string) {
         'X-Goog-User-Project': project,
       },
     },
-  });
+  }));
 }
 
 function pcmToWavDataUrl(pcmBase64: string, sampleRate = 24000, numChannels = 1, bitsPerSample = 16): string {
@@ -435,7 +459,7 @@ export default async function handler(
         // 3.1 Preview models receive acting directive prompt steering
         const inputText = isCandidate38
           ? verbatimWithVocalTags
-          : `Say the following in a natural WhatsApp voice note ${personaDirective}with a ${styleDirective} voice delivery, honoring vocal tags like <laugh>, <sigh>, <gasp>, <whisper>, <cough>: ${verbatimWithVocalTags}`;
+          : `Say the following in a natural WhatsApp voice note ${personaDirective}with a ${styleDirective} voice delivery, honoring vocal tags like <laugh>, <sigh>, <gasp>, <whispers>, <cough>: ${verbatimWithVocalTags}`;
 
         // 3.8 accepts the selected prebuilt or custom identity in voiceConfig.voice.
         const voiceConfigToUse = isCandidate38

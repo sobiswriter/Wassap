@@ -4,7 +4,8 @@ import { buildSessionMemoryExtractorPrompt } from '../utils/sessionMemory';
 import { fetchRemoteMedia } from './remoteMedia';
 import { GoogleGenAI } from '@google/genai';
 import { HumaneSettings, UserProfile, AppSettings, PersonaVoiceSettings } from '../types';
-import { GCP_CONFIG, getVoiceDescriptor, TRANSCRIPTION_MODEL, TRANSCRIPTION_FALLBACK_MODEL } from '../constants';
+import { createHash } from 'node:crypto';
+import { GCP_CONFIG, GEMINI_TTS_VOICE_DETAILS, getVoiceDescriptor, TRANSCRIPTION_MODEL, TRANSCRIPTION_FALLBACK_MODEL } from '../constants';
 import { pcmBase64ToWavDataUrl, convertToGeminiVocalTags } from '../utils/audio';
 
 export interface TTSPayload {
@@ -95,6 +96,8 @@ export interface DiaryPayload {
   };
 }
 
+const cachedVertexClients = new Map<string, GoogleGenAI>();
+
 export const getVertexClient = (targetLocation?: string) => {
   const serviceAccountJson =
     process.env.GCP_SERVICE_ACCOUNT_KEY ||
@@ -128,6 +131,28 @@ export const getVertexClient = (targetLocation?: string) => {
 
   const project = process.env.VERTEX_PROJECT_ID || saProjectId || GCP_CONFIG.projectId;
   const location = targetLocation || process.env.VERTEX_LOCATION || process.env.GOOGLE_CLOUD_LOCATION || GCP_CONFIG.defaultRegion;
+  const serverApiKey = process.env.VERTEX_API_KEY || process.env.GEMINI_API_KEY || process.env.API_KEY;
+  const cacheKey = createHash('sha256')
+    .update(JSON.stringify({
+      project,
+      location,
+      sa: typeof serviceAccountJson === 'string' ? serviceAccountJson : JSON.stringify(serviceAccountJson || ''),
+      email: clientEmail || '',
+      pk: privateKey || '',
+      gac: process.env.GOOGLE_APPLICATION_CREDENTIALS || '',
+      apiKey: serverApiKey || '',
+      nodeEnv: process.env.NODE_ENV || '',
+      vercel: process.env.VERCEL || '',
+    }))
+    .digest('hex');
+
+  const existingClient = cachedVertexClients.get(cacheKey);
+  if (existingClient) return existingClient;
+  if (cachedVertexClients.size >= 8) cachedVertexClients.clear();
+  const remember = (client: GoogleGenAI) => {
+    cachedVertexClients.set(cacheKey, client);
+    return client;
+  };
 
   let googleAuthOptions: any = undefined;
 
@@ -174,7 +199,7 @@ function normalizePrivateKey(key?: string): string {
   }
 
   if (googleAuthOptions) {
-    return new GoogleGenAI({
+    return remember(new GoogleGenAI({
       vertexai: true,
       project,
       location,
@@ -184,11 +209,11 @@ function normalizePrivateKey(key?: string): string {
           'X-Goog-User-Project': project,
         },
       },
-    });
+    }));
   }
 
   if (process.env.GOOGLE_APPLICATION_CREDENTIALS) {
-    return new GoogleGenAI({
+    return remember(new GoogleGenAI({
       vertexai: true,
       project,
       location,
@@ -200,17 +225,16 @@ function normalizePrivateKey(key?: string): string {
           'X-Goog-User-Project': project,
         },
       },
-    });
+    }));
   }
 
-  const serverApiKey = process.env.VERTEX_API_KEY || process.env.GEMINI_API_KEY || process.env.API_KEY;
   if (serverApiKey) {
-    return new GoogleGenAI({
+    return remember(new GoogleGenAI({
       apiKey: serverApiKey,
-    });
+    }));
   }
 
-  return new GoogleGenAI({
+  return remember(new GoogleGenAI({
     vertexai: true,
     project,
     location,
@@ -222,7 +246,7 @@ function normalizePrivateKey(key?: string): string {
         'X-Goog-User-Project': project,
       },
     },
-  });
+  }));
 };
 
 export function isRawErrorMessage(text?: string): boolean {
@@ -859,44 +883,95 @@ export async function handleVertexDiary(payload: DiaryPayload): Promise<{ ok: bo
   let historyString = '';
 
   if (isSingleDay) {
-    const msgs = (messageHistory || []).slice(-80);
-    historyString = msgs
-      .map(m => formatMessageLine(m))
+    const allMsgs = (messageHistory || []).slice(-2500);
+    const MAX_SINGLE_DAY_CHARS = 180000;
+    const lines = allMsgs.map(m => formatMessageLine(m));
+    let totalChars = 0;
+    const pickedIndices = new Set<number>();
+    for (let i = 0; i < allMsgs.length; i++) {
+      if (allMsgs[i].isEvent) {
+        pickedIndices.add(i);
+        totalChars += lines[i].length + 1;
+      }
+    }
+    for (let i = allMsgs.length - 1; i >= 0; i--) {
+      if (pickedIndices.has(i)) continue;
+      if (totalChars + lines[i].length + 1 > MAX_SINGLE_DAY_CHARS && pickedIndices.size > 0) break;
+      pickedIndices.add(i);
+      totalChars += lines[i].length + 1;
+    }
+    historyString = Array.from(pickedIndices)
+      .sort((a, b) => a - b)
+      .map(idx => lines[idx])
       .join('\n');
   } else {
-    const daySections: string[] = [];
+    const daySections: Array<{ date: string; lines: string[]; isEventFlags: boolean[] }> = [];
     const sortedDates = Array.from(byDate.keys()).sort();
+    const MAX_PER_DAY_MSGS = 400;
+    const MAX_MULTI_DAY_CHARS = 175000;
 
     for (const d of sortedDates) {
       const msgs = byDate.get(d) || [];
       if (msgs.length === 0) continue;
 
       let chosenMsgs: typeof msgs = [];
-      if (msgs.length <= 20) {
+      if (msgs.length <= MAX_PER_DAY_MSGS) {
         chosenMsgs = msgs;
       } else {
         // Real-world events must ALWAYS be preserved
         const events = msgs.filter(m => m.isEvent);
         const nonEvents = msgs.filter(m => !m.isEvent);
-        const startChunk = nonEvents.slice(0, 4);
-        const endChunk = nonEvents.slice(-4);
-        const middlePool = nonEvents.slice(4, -4);
+        const startChunk = nonEvents.slice(0, 30);
+        const endChunk = nonEvents.slice(-50);
+        const middlePool = nonEvents.slice(30, -50);
 
         const sortedMiddle = [...middlePool].sort((a, b) => (b.text?.length || 0) - (a.text?.length || 0));
-        const pickedMiddle = sortedMiddle.slice(0, Math.max(0, 10 - events.length));
+        const pickedMiddle = sortedMiddle.slice(0, Math.max(0, MAX_PER_DAY_MSGS - events.length - 80));
 
         chosenMsgs = Array.from(new Set([...events, ...startChunk, ...pickedMiddle, ...endChunk]))
           .sort((a, b) => msgs.indexOf(a) - msgs.indexOf(b));
       }
 
-      const dayText = chosenMsgs
-        .map(m => formatMessageLine(m))
-        .join('\n');
-
-      daySections.push(`=== [DAY: ${d}] ===\n${dayText}`);
+      daySections.push({
+        date: d,
+        lines: chosenMsgs.map(m => formatMessageLine(m)),
+        isEventFlags: chosenMsgs.map(m => Boolean(m.isEvent)),
+      });
     }
 
-    historyString = daySections.join('\n\n');
+    const totalRawChars = daySections.reduce((sum, s) => sum + s.lines.join('\n').length + 32, 0);
+    if (totalRawChars > MAX_MULTI_DAY_CHARS && daySections.length > 0) {
+      const perDayCharCap = Math.max(2500, Math.floor(MAX_MULTI_DAY_CHARS / daySections.length));
+      historyString = daySections.map(section => {
+        const picked = new Set<number>();
+        let chars = 0;
+        for (let i = 0; i < section.lines.length; i++) {
+          if (section.isEventFlags[i]) {
+            picked.add(i);
+            chars += section.lines[i].length + 1;
+          }
+        }
+        const headLimit = Math.min(20, section.lines.length);
+        for (let i = 0; i < headLimit; i++) {
+          if (!picked.has(i) && chars + section.lines[i].length + 1 <= perDayCharCap) {
+            picked.add(i);
+            chars += section.lines[i].length + 1;
+          }
+        }
+        for (let i = section.lines.length - 1; i >= headLimit; i--) {
+          if (!picked.has(i) && chars + section.lines[i].length + 1 <= perDayCharCap) {
+            picked.add(i);
+            chars += section.lines[i].length + 1;
+          }
+        }
+        const dayText = Array.from(picked).sort((a, b) => a - b).map(idx => section.lines[idx]).join('\n');
+        return `=== [DAY: ${section.date}] ===\n${dayText}`;
+      }).join('\n\n');
+    } else {
+      historyString = daySections
+        .map(section => `=== [DAY: ${section.date}] ===\n${section.lines.join('\n')}`)
+        .join('\n\n');
+    }
   }
 
   const langDirective = detectDiaryLanguageDirective(persona, messageHistory);
@@ -1011,26 +1086,42 @@ ${historyString || '(No text or events exchanged across these days, but we spent
 
 PRIVATE RECOLLECTION OF EVENTS BY ${persona.name} (${dateLabel}):`;
 
-  const primaryModel = resolveVertexModel(settings?.selectedModel);
+  const primaryModel = kind === 'call-summary'
+    ? resolveVertexModel(settings?.selectedModel)
+    : 'gemini-4-hydrogen';
   const fallbackModels = Array.from(new Set([
     primaryModel,
     'gemini-3.8-flash',
-    'gemini-3.5-flash-lite'
+    ...(kind === 'call-summary' ? ['gemini-3.5-flash-lite'] : [])
   ]));
+
+  const startedAt = Date.now();
+  const isVercelRuntime = Boolean(process.env.VERCEL);
+  const totalBudgetMs = isVercelRuntime ? 54000 : 110000;
+  const hardDeadline = startedAt + totalBudgetMs;
 
   let lastError: any = null;
 
   for (let i = 0; i < fallbackModels.length; i++) {
     const modelToUse = fallbackModels[i];
+    const remainingMs = hardDeadline - Date.now();
+    if (remainingMs < 8000) break;
+    const attemptBudgetMs = Math.min(remainingMs, isVercelRuntime ? 50000 : 90000);
+    let candidateTimer: ReturnType<typeof setTimeout> | undefined;
     try {
-      const candidateTimeout = new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error(`Model ${modelToUse} timed out after 24s`)), 24000)
-      );
+      const candidateTimeout = new Promise<never>((_, reject) => {
+        candidateTimer = setTimeout(
+          () => reject(new Error(`Model ${modelToUse} timed out after ${Math.round(attemptBudgetMs / 1000)}s`)),
+          attemptBudgetMs
+        );
+      });
       const response = await Promise.race([
         ai.models.generateContent({
           model: modelToUse,
           contents: [{ role: 'user', parts: [{ text: diaryPrompt }] }],
-          ...(kind === 'call-summary' ? { config: { maxOutputTokens: 1024 } } : {}),
+          config: kind === 'call-summary'
+            ? { maxOutputTokens: 1024 }
+            : { maxOutputTokens: 32768, httpOptions: { timeout: attemptBudgetMs } },
         }),
         candidateTimeout
       ]);
@@ -1044,9 +1135,11 @@ PRIVATE RECOLLECTION OF EVENTS BY ${persona.name} (${dateLabel}):`;
     } catch (err: any) {
       lastError = err;
       console.warn(`[Vertex Diary] Attempt ${i + 1} with model ${modelToUse} failed:`, err?.message || err);
-      if (i < fallbackModels.length - 1) {
+      if (i < fallbackModels.length - 1 && (hardDeadline - Date.now()) > 10000) {
         await new Promise(r => setTimeout(r, 600));
       }
+    } finally {
+      if (candidateTimer) clearTimeout(candidateTimer);
     }
   }
 
@@ -1064,7 +1157,12 @@ export async function handleVertexTTS(payload: TTSPayload): Promise<{ ok: boolea
     }
 
     const selectedVoice = voiceName || 'Aoede';
-    const isCustomVoice = selectedVoice.startsWith('voice_') || selectedVoice.startsWith('voicekey_');
+    const isCustomVoice = Boolean(
+      customVoicePrompt ||
+      selectedVoice.startsWith('voice_') ||
+      selectedVoice.startsWith('voicekey_') ||
+      !GEMINI_TTS_VOICE_DETAILS[selectedVoice]
+    );
     const voiceDescriptor = getVoiceDescriptor(selectedVoice);
     const selectedModel = voiceModel || 'gemini-3.8-flash-tts';
 

@@ -1,0 +1,195 @@
+================================================================================
+WASSAP v2.0.0 — MASTER PRODUCT, ARCHITECTURE & ENGINEERING PLAN (FINALIZED)
+Version Target: v1.9.9.9 -> v2.0.0
+Updated: December 16, 2026
+================================================================================
+
+EXECUTION ORDER:
+  - Phase 1: Immediate Bugfixes, Voice Replication Audit/Fix, Hydrogen Diary
+             (Vercel-Safe), Caption/Transcript Fix & Profile Makeover (NEXT)
+  - Phase 2: Dedicated Visual Context & Multi-Image Suite (@img, @atc, @me)
+  - Phase 3: Living Memory Engine (#4 Perma-Remembrance + #7 Acute/Passive)
+  - Phase 4: Living Diary Notebook Studio & Voice Book
+  - Phase 5: Shared Activities, Games & Binge Watch (#5 & #6)
+  - Phase 6: v2.0.0 Flagship — Deep Persona & Archetype Builder (#8)
+  - Phase 7: Native Mobile Application — Final / Next Session (#9 & #10)
+
+
+================================================================================
+PHASE 1: IMMEDIATE FIXES, REPLICATION AUDIT, DIARY UPGRADE & PROFILE MAKEOVER
+================================================================================
+
+--------------------------------------------------------------------------------
+1A. VOICE REPLICATION & CUSTOM VOICE AUDIT + SAFE SPEED IMPROVEMENTS
+--------------------------------------------------------------------------------
+Confirmed Policies:
+- Keep existing gentle text tick/delivery delays untouched.
+- Leave core voice-note TTS flow alone except for real bugs & safe OAuth reuse
+  (avoid breaking custom-voice quality or forcing unwanted prompt rewrites).
+
+Voice Replication Bugs Discovered in Codebase Audit (Will Fix in Phase 1):
+1. `enableVoiceDesign` Silently Overrides Newly Replicated Voices:
+   - In `ProfilePanel.tsx` (`handleExecuteReplication` L541 & cloned dropdown
+     L2319), selecting or saving a Replicated Voice sets `enableVoiceReplication:
+     true` WITHOUT setting `enableVoiceDesign: false`. Since `selectPersonaVoice`
+     (`utils/voiceSelection.ts:5`) checks `enableVoiceDesign` first, any persona
+     with an earlier designed voice keeps speaking the designed voice instead!
+2. "Test Cloned Voice" Overwrites `designedVoiceId`:
+   - Line 2373 calls `handleTestDesignedVoiceNote(repVoice)`, which forces
+     `enableVoiceDesign: true` and assigns the clone ID to `designedVoiceId`.
+3. Lost Audio Preview Button & Wrong Modal Badge:
+   - Line 2341 only checks `currentVoice.sampleAudioDataUrl` (ignoring
+     `getVoiceAudioPreview(id)` after localStorage cleanup strips raw audio).
+   - Line 1064 checks `type === 'prompted'` instead of `'designed'`, mislabeling
+     designed voices as "Cloned Voice" in the success modal.
+4. Dev/Preview Custom Voice Recognition & Upload `413` Risk:
+   - `server/vertexHandler.ts:1067` only detects custom voices via `.startsWith(
+     'voice_')`, whereas Cloud Voices API IDs don't always carry that prefix.
+   - `api/gemini/voices.ts:340` regex `^data:audio\/[^;]+;base64,` fails if a
+     codec parameter (`;codecs=opus`) is present, and `sourceAudio` +
+     `consentAudio` at 24 kHz WAV can exceed 4 MB (`413`) on 30 s clips (will
+     resample/cap safely for `voices.ts` AND reuse warm OAuth clients across
+     `api/gemini/*.ts`).
+
+--------------------------------------------------------------------------------
+1B. VOICE NOTE ROLEPLAY CAPTION VS. TRANSCRIPT SEPARATION (#1)
+--------------------------------------------------------------------------------
+Root Cause Verified in `components/ChatWindow.tsx` (L1074 & L1083):
+- `transcript={message.text || message.audioTranscript}` treated user roleplay
+  captions (`message.text`) as voice-note transcripts on `0:06` clips, showing
+  them BOTH inside `Hide/View Transcript` AND as caption text below.
+
+Planned Fix:
+- Outgoing (`isMe === true`): Render `message.text` purely as a normal caption
+  below the player (for both mic notes and uploaded audio files), and pass ONLY
+  `message.audioTranscript` into `<VoiceNotePlayer />`—so `"View Transcript"`
+  appears only when `> 1.5 min` audio (or auto-recovered audio) is transcribed.
+- Incoming (`isMe === false`): Preserve `message.audioTranscript || message.text`
+  and unify `(parens)` / bracket cue & abbreviation handling cleanly between
+  written text and TTS speech.
+
+--------------------------------------------------------------------------------
+1C. DIARY & RECOLLECTION FIX — GEMINI 4 HYDROGEN WITHIN VERCEL HOBBY LIMIT
+--------------------------------------------------------------------------------
+User Constraints Locked:
+- Keep maximum recollection window at `31 days` ("A month is good enough").
+- Vercel Hobby deployment ceiling applies (`60s` max per serverless HTTP call)—
+  must be rock-solid inside Vercel limits without 504 timeouts!
+
+Root Causes Observed:
+- `api/gemini/diary.ts:582` & `server/vertexHandler.ts:1027` hardcode a `24000ms`
+  (`24s`) timeout and default to `gemini-3.8-flash`, while truncation drops
+  messages down to `<= 100/day` / `400` single-day.
+
+Planned Fix:
+- **Use `gemini-4-hydrogen`** exclusively for Diary & Multi-Day Recollections
+  (clean fallback to `gemini-3.8-flash` only on error).
+- **Vercel-Safe Timeout Strategy**:
+  * Raise server `candidateTimeout` in `api/gemini/diary.ts` &
+    `server/vertexHandler.ts` from `24s` -> **`53,000ms` (`53s`)** so every
+    single Vercel Hobby HTTP call stays safely inside `60s` without hitting a
+    Vercel 504 kill. (Studio direct browser key gets `120,000ms+`).
+  * Client `fetchVertexDiary`: use **`58,000ms`** per request, AND add
+    **Smart Multi-Batch Recollection Synthesis** for large multi-week chats:
+    - Estimate prompt size before sending. When a multi-day recollection fits
+      comfortably in a fast single `gemini-4-hydrogen` pass (richer context than
+      the old 100/day cap!), run cleanly in one call with generous
+      `maxOutputTokens`.
+    - When a massive 31-day history is too large for a single `< 53s` Vertex pass
+      (or if Pass 1 approaches timeout), automatically split chronologically into
+      weekly segments (each safely `< 53s` under Vercel Hobby!) and weave them into
+      one cohesive final entry—guaranteeing rich 31-day recollections NEVER time
+      out on Vercel Hobby!
+
+--------------------------------------------------------------------------------
+1D. PERSONA PROFILE & USER PROFILE WHATSAPP MAKEOVER (INCLUDED IN PHASE 1)
+--------------------------------------------------------------------------------
+Inspired directly by WhatsApp Contact Info & Profile Picture screens:
+1. **Fullscreen `Profile picture` Close-Up Viewer (Both Persona & User Profile)**:
+   - Tapping the circular profile photo opens a sleek black fullscreen `"Profile
+     picture"` viewer (`Back` arrow + `Edit` pencil menu with Upload File / Paste
+     Image URL / Remove, plus `Download / Share`).
+   - Eliminates awkward hover-only controls on mobile touchscreens while keeping
+     quick edit controls accessible right inside the viewer & avatar badge.
+2. **`Media, links and docs` Card & Shared Browser (`ProfilePanel` & `UserProfile`)**:
+   - In Persona Contact Info (`ProfilePanel.tsx`): WhatsApp-style `"Media, links
+     and docs"` row with live total count (`N >`) and horizontal thumbnail preview
+     strip of recent photos/videos/stickers/docs from that chat.
+   - Tapping opens a full tabbed gallery drawer (**Media** | **Docs** |
+     **Stickers & GIFs** | **Links**), lazy-hydrating from IndexedDB (`mediaId`)
+     with lightbox zoom for photos and quick download/copy for docs/links.
+   - In User Profile (`UserProfilePanel.tsx`): Add matching Fullscreen Profile
+     Picture Viewer + Upload/Link edit + an `"All Shared Media, Docs & Stickers"`
+     shelf summarizing storage/shared items across chats cleanly.
+
+
+================================================================================
+PHASE 2: MULTI-IMAGE CONTINUITY, `@atc` IMG-TO-IMG & `@me` (DEDICATED PHASE)
+================================================================================
+
+- **Default 2-Image Context**:
+  * `[Image 1]`: Persona Avatar (identity/face lock).
+  * `[Image 2]`: Most recent generated photo in chat + structured
+    `lastGeneratedImageContext` (outfit, setting, lighting), keeping scenes
+    consistent back-to-back unless prompted to change.
+  * First-Generation Safe: On very first image in chat, cleanly uses `[Image 1]`
+    only with no error.
+- **`@atc` 1-Shot Img-to-Img (Up to 3 Images, Inline + Offline/Queued)**:
+  * Two-step (`[img] @atc` -> next turn `@img ...`) AND single inline turn
+    (`[img] @atc @img wear this`), automatically exhausting after that generation
+    since the output becomes `[Image 2]`.
+- **`@me` Command**:
+  * Pulls User's Profile picture (`user.avatar`) into generation context so
+    user & persona appear together in frame cleanly.
+
+
+================================================================================
+PHASE 3: LIVING HUMAN MEMORY ENGINE (#4 & #7)
+================================================================================
+(Discuss exact tuning when starting Phase 3)
+- Start-of-day full Yesterday AI review + passive Perma-Memory extraction.
+- Active every-20-messages (~10 turns) Today Acute Memory sync.
+- Dedicated `PermaMemoryItem[]` store with recurring dates & human countdown
+  cues.
+
+
+================================================================================
+PHASE 4: LIVING DIARY NOTEBOOK STUDIO & VOICE BOOK
+================================================================================
+(Discuss exact styling/UX details when starting Phase 4)
+- Full-page interactive open-book UI (5 stationery themes, literary/handwritten
+  fonts, highlights, mood stamps, dedication cover).
+- Polaroid **Photo Moments** pinned onto diary pages (IndexedDB storage).
+- Pause-aware **`gemini-3.8-flash-tts` Persona Voice Narration** (chunked cleanly
+  under TTS/Vercel caps, breath pauses stitched, saved permanently to entry for
+  replay & `.wav` download).
+- **PDF Print Album**, **Word `.docx` Export**, & **JSON Import/Export** + Custom
+  Diary Composer + Optional ambient background soundscape.
+
+
+================================================================================
+PHASE 5: SHARED ACTIVITIES, GAMES & BINGE WATCH (#5 & #6)
+================================================================================
+- Interactive in-chat games (`20 Questions`, `Truth or Dare`, `Trivia`,
+  `Story Builder`, `Word Chain`) synced into chat & memory.
+- Binge Watch Together (`YouTube` / uploaded clip / episode sync timer + live
+  spoiler-free reactions & episode memory).
+
+
+================================================================================
+PHASE 6: v2.0.0 FLAGSHIP — DEEP PERSONA & ARCHETYPE BUILDER (#8)
+================================================================================
+- Built around user's **Archetype Persona Description Docs** + rich interactive
+  questionnaire -> compiled via `gemini-4-hydrogen` into authentic loved-one
+  blueprints for grief & trauma-loss endurance, with healthy psychological
+  grounding & sensitivity guardrails.
+
+
+================================================================================
+PHASE 7: NATIVE MOBILE APPLICATION — FINAL / NEXT SESSION (#9 & #10)
+================================================================================
+- **Capacitor Android APK (+ iOS path)** for true background scheduling
+  (`WorkManager` / Exact Alarms, Local Notifications, FCM Push), native Share
+  Sheet, reliable audio/camera hardware routing, and Capacitor-compatible API
+  CORS origins for v2.0 launch readiness.
+================================================================================

@@ -3,7 +3,7 @@ import { buildPersonaPhotoPrompt } from '../utils/photoPrompt';
 import { GoogleGenAI } from "@google/genai";
 import { UserProfile, AppSettings, HumaneSettings, MemoryBubble, PersonaVoiceSettings, SessionMemoryState } from "../types";
 import { buildSessionMemoryExtractorPrompt, type RolloverResult } from '../utils/sessionMemory';
-import { normalizeTextModel, normalizeImageModel, DEFAULT_IMAGE_MODEL, DEFAULT_VOICE_MODEL, getVoiceDescriptor, DEFAULT_VARY_MESSAGE_LENGTH_PROMPT, TRANSCRIPTION_MODEL, TRANSCRIPTION_FALLBACK_MODEL } from "../constants";
+import { normalizeTextModel, normalizeImageModel, DEFAULT_DIARY_MODEL, DEFAULT_IMAGE_MODEL, DEFAULT_VOICE_MODEL, getVoiceDescriptor, DEFAULT_VARY_MESSAGE_LENGTH_PROMPT, TRANSCRIPTION_MODEL, TRANSCRIPTION_FALLBACK_MODEL } from "../constants";
 import { getAppTimeContext } from "../utils/dates";
 import { pcmBase64ToWavDataUrl, convertToGeminiVocalTags } from "../utils/audio";
 import { AudioChunkSegment, MAX_INLINE_HISTORY_MEDIA_CHARS } from "../utils/longAudio";
@@ -400,8 +400,8 @@ async function fetchVertexDiary(payload: any, maxRetries = 1, signal?: AbortSign
     }
 
     try {
-      // 55s timeout on attempt 1, 25s on attempt 2 to give model plenty of thinking and long context headroom
-      const perAttemptTimeout = attempt === 1 ? 55000 : 25000;
+      // Match Vercel Hobby 60s ceiling cleanly on attempt 1 so server responses are never cut off early
+      const perAttemptTimeout = attempt === 1 ? 59000 : 45000;
       const res = await fetchWithTimeout('/api/gemini/diary', {
         method: 'POST',
         headers: {
@@ -416,6 +416,9 @@ async function fetchVertexDiary(payload: any, maxRetries = 1, signal?: AbortSign
       if (!contentType.includes('application/json')) {
         const text = await res.text();
         console.error("Non-JSON response from Vertex backend for diary:", res.status, text.slice(0, 300));
+        if (res.status === 504) {
+          return "Vertex AI diary request timed out at the gateway (504).";
+        }
         if (attempt <= maxRetries) {
           await new Promise(r => setTimeout(r, 1000));
           continue;
@@ -425,7 +428,7 @@ async function fetchVertexDiary(payload: any, maxRetries = 1, signal?: AbortSign
 
       const data = await res.json();
       if (!res.ok || !data.text) {
-        if (attempt <= maxRetries && (res.status === 429 || res.status === 503 || res.status === 504)) {
+        if (attempt <= maxRetries && (res.status === 429 || res.status === 503)) {
           await new Promise(r => setTimeout(r, 1500));
           continue;
         }
@@ -433,12 +436,14 @@ async function fetchVertexDiary(payload: any, maxRetries = 1, signal?: AbortSign
       }
       return data.text;
     } catch (e: any) {
-      console.warn(`[fetchVertexDiary Attempt ${attempt}/${maxRetries + 1} Error]:`, e?.message || e);
-      if (attempt <= maxRetries && !signal?.aborted) {
+      const errMsg = e?.message || String(e || '');
+      const isTimeoutOrAbort = signal?.aborted || /timeout|timed out|abort/i.test(errMsg);
+      console.warn(`[fetchVertexDiary Attempt ${attempt}/${maxRetries + 1} Error]:`, errMsg);
+      if (attempt <= maxRetries && !isTimeoutOrAbort) {
         await new Promise(r => setTimeout(r, 1200));
         continue;
       }
-      return `Unable to connect to the built-in Vertex AI server (${e?.message || 'timeout'}). Try again later or switch to 'Custom API Key' in Settings.`;
+      return `Unable to connect to the built-in Vertex AI server (${errMsg || 'timeout'}). Try again later or switch to 'Custom API Key' in Settings.`;
     }
   }
 
@@ -1037,44 +1042,95 @@ export function buildDiaryHistoryAndPrompt(
   let historyString = '';
 
   if (isSingleDay) {
-    const msgs = (messageHistory || []).slice(-400);
-    historyString = msgs
-      .map(m => formatMessageLine(m))
+    const allMsgs = (messageHistory || []).slice(-2500);
+    const MAX_SINGLE_DAY_CHARS = 180000;
+    const lines = allMsgs.map(m => formatMessageLine(m));
+    let totalChars = 0;
+    const pickedIndices = new Set<number>();
+    for (let i = 0; i < allMsgs.length; i++) {
+      if (allMsgs[i].isEvent) {
+        pickedIndices.add(i);
+        totalChars += lines[i].length + 1;
+      }
+    }
+    for (let i = allMsgs.length - 1; i >= 0; i--) {
+      if (pickedIndices.has(i)) continue;
+      if (totalChars + lines[i].length + 1 > MAX_SINGLE_DAY_CHARS && pickedIndices.size > 0) break;
+      pickedIndices.add(i);
+      totalChars += lines[i].length + 1;
+    }
+    historyString = Array.from(pickedIndices)
+      .sort((a, b) => a - b)
+      .map(idx => lines[idx])
       .join('\n');
   } else {
-    const daySections: string[] = [];
+    const daySections: Array<{ date: string; lines: string[]; isEventFlags: boolean[] }> = [];
     const sortedDates = Array.from(byDate.keys()).sort();
+    const MAX_PER_DAY_MSGS = 400;
+    const MAX_MULTI_DAY_CHARS = 175000;
 
     for (const d of sortedDates) {
       const msgs = byDate.get(d) || [];
       if (msgs.length === 0) continue;
 
       let chosenMsgs: typeof msgs = [];
-      if (msgs.length <= 100) {
+      if (msgs.length <= MAX_PER_DAY_MSGS) {
         chosenMsgs = msgs;
       } else {
         // Real-world events must ALWAYS be preserved
         const events = msgs.filter(m => m.isEvent);
         const nonEvents = msgs.filter(m => !m.isEvent);
-        const startChunk = nonEvents.slice(0, 15);
-        const endChunk = nonEvents.slice(-25);
-        const middlePool = nonEvents.slice(15, -25);
-        
+        const startChunk = nonEvents.slice(0, 30);
+        const endChunk = nonEvents.slice(-50);
+        const middlePool = nonEvents.slice(30, -50);
+
         const sortedMiddle = [...middlePool].sort((a, b) => (b.text?.length || 0) - (a.text?.length || 0));
-        const pickedMiddle = sortedMiddle.slice(0, Math.max(0, 60 - events.length));
+        const pickedMiddle = sortedMiddle.slice(0, Math.max(0, MAX_PER_DAY_MSGS - events.length - 80));
 
         chosenMsgs = Array.from(new Set([...events, ...startChunk, ...pickedMiddle, ...endChunk]))
           .sort((a, b) => msgs.indexOf(a) - msgs.indexOf(b));
       }
 
-      const dayText = chosenMsgs
-        .map(m => formatMessageLine(m))
-        .join('\n');
-
-      daySections.push(`=== [DAY: ${d}] ===\n${dayText}`);
+      daySections.push({
+        date: d,
+        lines: chosenMsgs.map(m => formatMessageLine(m)),
+        isEventFlags: chosenMsgs.map(m => Boolean(m.isEvent)),
+      });
     }
 
-    historyString = daySections.join('\n\n');
+    const totalRawChars = daySections.reduce((sum, s) => sum + s.lines.join('\n').length + 32, 0);
+    if (totalRawChars > MAX_MULTI_DAY_CHARS && daySections.length > 0) {
+      const perDayCharCap = Math.max(2500, Math.floor(MAX_MULTI_DAY_CHARS / daySections.length));
+      historyString = daySections.map(section => {
+        const picked = new Set<number>();
+        let chars = 0;
+        for (let i = 0; i < section.lines.length; i++) {
+          if (section.isEventFlags[i]) {
+            picked.add(i);
+            chars += section.lines[i].length + 1;
+          }
+        }
+        const headLimit = Math.min(20, section.lines.length);
+        for (let i = 0; i < headLimit; i++) {
+          if (!picked.has(i) && chars + section.lines[i].length + 1 <= perDayCharCap) {
+            picked.add(i);
+            chars += section.lines[i].length + 1;
+          }
+        }
+        for (let i = section.lines.length - 1; i >= headLimit; i--) {
+          if (!picked.has(i) && chars + section.lines[i].length + 1 <= perDayCharCap) {
+            picked.add(i);
+            chars += section.lines[i].length + 1;
+          }
+        }
+        const dayText = Array.from(picked).sort((a, b) => a - b).map(idx => section.lines[idx]).join('\n');
+        return `=== [DAY: ${section.date}] ===\n${dayText}`;
+      }).join('\n\n');
+    } else {
+      historyString = daySections
+        .map(section => `=== [DAY: ${section.date}] ===\n${section.lines.join('\n')}`)
+        .join('\n\n');
+    }
   }
 
   const numDays = Math.max(1, byDate.size);
@@ -1227,31 +1283,131 @@ export const getGeminiDiaryEntry = async (
   startDate: string,
   endDate: string,
   settings?: AppSettings,
-  userProfile?: UserProfile
+  userProfile?: UserProfile,
+  onProgress?: (status: string) => void
 ): Promise<string> => {
   const provider = settings?.aiProvider || 'vertex';
+  const mappedHistory = (messageHistory || []).map(m => ({
+    text: m.text,
+    sender: m.sender,
+    senderName: m.senderName,
+    date: m.date,
+    timestamp: m.timestamp,
+    isEvent: m.isEvent,
+    eventTitle: m.eventTitle,
+  }));
 
   if (provider === 'vertex') {
     if (!settings?.isVertexUnlocked) {
       return "Built-in Cloud (Vertex AI) is locked. Please enter the passcode in Settings to unlock server credits.";
     }
-    // Pass day-aware history with dates, timestamps, events, and userProfile
-    return await fetchVertexDiary({
+
+    const totalRawChars = mappedHistory.reduce((acc, m) => acc + (m.text?.length || 0) + 40, 0);
+    const distinctDates = Array.from(new Set(mappedHistory.map(m => m.date || 'Undated'))).sort();
+    const isMultiDayRange = startDate !== endDate && distinctDates.length > 1;
+
+    const runMultiBatchRecollection = async (): Promise<string> => {
+      const BATCH_CHAR_LIMIT = 95000;
+      const batches: Array<{ dates: string[]; msgs: typeof mappedHistory }> = [];
+      let currentDates: string[] = [];
+      let currentMsgs: typeof mappedHistory = [];
+      let currentChars = 0;
+
+      for (const dateKey of distinctDates) {
+        const dayMsgs = mappedHistory.filter(m => (m.date || 'Undated') === dateKey);
+        const dayChars = dayMsgs.reduce((sum, m) => sum + (m.text?.length || 0) + 40, 0);
+        if (currentDates.length > 0 && currentChars + dayChars > BATCH_CHAR_LIMIT) {
+          batches.push({ dates: currentDates, msgs: currentMsgs });
+          currentDates = [];
+          currentMsgs = [];
+          currentChars = 0;
+        }
+        currentDates.push(dateKey);
+        currentMsgs.push(...dayMsgs);
+        currentChars += dayChars;
+      }
+      if (currentDates.length > 0) {
+        batches.push({ dates: currentDates, msgs: currentMsgs });
+      }
+
+      if (batches.length <= 1) {
+        onProgress?.('Writing recollection with Gemini 4 Hydrogen...');
+        return await fetchVertexDiary({
+          persona,
+          messageHistory: mappedHistory,
+          startDate,
+          endDate,
+          settings: { selectedModel: DEFAULT_DIARY_MODEL },
+          userProfile,
+        });
+      }
+
+      const chapterEvents: typeof mappedHistory = [];
+      for (let bIdx = 0; bIdx < batches.length; bIdx++) {
+        const batch = batches[bIdx];
+        const bStart = batch.dates[0];
+        const bEnd = batch.dates[batch.dates.length - 1];
+        onProgress?.(`Synthesizing chapter ${bIdx + 1} of ${batches.length} (${bStart}–${bEnd})...`);
+        const chapterText = await fetchVertexDiary({
+          persona,
+          messageHistory: batch.msgs,
+          startDate: bStart,
+          endDate: bEnd,
+          settings: { selectedModel: DEFAULT_DIARY_MODEL },
+          userProfile,
+        });
+        if (!chapterText || isRawErrorMessage(chapterText) || /timed out|unable to connect|failed/i.test(chapterText)) {
+          return chapterText;
+        }
+        chapterEvents.push({
+          text: chapterText,
+          sender: 'other',
+          senderName: persona.name,
+          date: bStart,
+          timestamp: bEnd !== bStart ? `${bStart}..${bEnd}` : undefined,
+          isEvent: true,
+          eventTitle: `Chronicle Chapter ${bIdx + 1}/${batches.length} (${bStart}${bEnd !== bStart ? ` to ${bEnd}` : ''})`,
+        });
+      }
+
+      onProgress?.('Weaving chapters into final recollection...');
+      const finalEventsOnly = [
+        ...chapterEvents,
+        ...mappedHistory.filter(m => m.isEvent).slice(-25),
+      ];
+      return await fetchVertexDiary({
+        persona,
+        messageHistory: finalEventsOnly,
+        startDate,
+        endDate,
+        settings: { selectedModel: DEFAULT_DIARY_MODEL },
+        userProfile,
+      });
+    };
+
+    if (isMultiDayRange && totalRawChars > 150000) {
+      return await runMultiBatchRecollection();
+    }
+
+    onProgress?.(isMultiDayRange ? 'Writing multi-day recollection (Gemini 4 Hydrogen)...' : 'Writing diary entry (Gemini 4 Hydrogen)...');
+    const singlePassResult = await fetchVertexDiary({
       persona,
-      messageHistory: (messageHistory || []).map(m => ({
-        text: m.text,
-        sender: m.sender,
-        senderName: m.senderName,
-        date: m.date,
-        timestamp: m.timestamp,
-        isEvent: m.isEvent,
-        eventTitle: m.eventTitle,
-      })),
+      messageHistory: mappedHistory,
       startDate,
       endDate,
-      settings: { selectedModel: normalizeTextModel(settings?.selectedModel) },
+      settings: { selectedModel: DEFAULT_DIARY_MODEL },
       userProfile,
     });
+
+    if (
+      isMultiDayRange &&
+      distinctDates.length >= 3 &&
+      /timed out|timeout|504/i.test(singlePassResult || '')
+    ) {
+      return await runMultiBatchRecollection();
+    }
+
+    return singlePassResult;
   }
 
   const finalKey = settings?.apiKey || (import.meta as any).env?.VITE_GEMINI_API_KEY;
@@ -1263,18 +1419,22 @@ export const getGeminiDiaryEntry = async (
   const ai = new GoogleGenAI({ apiKey: finalKey });
   const { prompt } = buildDiaryHistoryAndPrompt(persona, messageHistory, startDate, endDate, userProfile);
 
-  const primaryModel = normalizeTextModel(settings?.selectedModel);
   const fallbackModels = Array.from(new Set([
-    primaryModel,
+    DEFAULT_DIARY_MODEL,
     'gemini-3.8-flash'
   ]));
 
+  onProgress?.('Writing diary entry (Gemini 4 Hydrogen)...');
   for (let i = 0; i < fallbackModels.length; i++) {
     const modelToUse = fallbackModels[i];
     try {
       const response = await ai.models.generateContent({
         model: modelToUse,
         contents: [{ role: 'user', parts: [{ text: prompt }] }],
+        config: {
+          maxOutputTokens: 32768,
+          httpOptions: { timeout: 120000 },
+        },
       });
 
       if (response && response.text) {

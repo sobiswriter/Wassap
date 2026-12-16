@@ -1,4 +1,5 @@
 import { CustomVoiceItem } from '../types';
+import { GEMINI_TTS_VOICE_DETAILS } from '../constants';
 
 const CUSTOM_VOICES_STORAGE_KEY = 'wassap_custom_voices';
 
@@ -300,7 +301,7 @@ export async function replicateCustomVoice(params: {
 
 export async function deleteCustomVoiceComplete(id: string): Promise<void> {
   deleteCustomVoice(id);
-  if (id.startsWith('voice_') || id.startsWith('voicekey_')) {
+  if (id && !id.startsWith('local_') && !GEMINI_TTS_VOICE_DETAILS[id]) {
     try {
       await fetch(`/api/gemini/voices?id=${encodeURIComponent(id)}`, {
         method: 'DELETE',

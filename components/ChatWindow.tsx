@@ -104,6 +104,7 @@ const DateMemoryModal: React.FC<{
   const [title, setTitle] = useState(getDefaultTitle(normalizedStart, normalizedEnd));
   const [note, setNote] = useState('');
   const [isGenerating, setIsGenerating] = useState(false);
+  const [progressStatus, setProgressStatus] = useState('');
   const capturedMessages = isCustomSelection
     ? selectedMessages!
     : chat.messages.filter(message =>
@@ -144,6 +145,7 @@ const DateMemoryModal: React.FC<{
     }
     
     setIsGenerating(true);
+    setProgressStatus(isMultiDay ? 'Preparing recollection with Gemini 4 Hydrogen...' : 'Writing diary with Gemini 4 Hydrogen...');
     try {
       const diaryEntry = await getGeminiDiaryEntry(
         { 
@@ -191,13 +193,15 @@ const DateMemoryModal: React.FC<{
         normalizedStart,
         normalizedEnd,
         settings,
-        userProfile
+        userProfile,
+        (status) => setProgressStatus(status)
       );
       setNote(diaryEntry);
     } catch (error) {
       console.error("Diary generation failed", error);
     } finally {
       setIsGenerating(false);
+      setProgressStatus('');
     }
   };
 
@@ -272,17 +276,23 @@ const DateMemoryModal: React.FC<{
                 {note ? (isMultiDay ? 'Regenerate Recollection' : 'Regenerate AI Diary') : (isMultiDay ? 'Generate Recollection' : 'Generate AI Diary')}
               </button>
             </div>
-            <textarea
-              value={note}
-              onChange={(e) => setNote(e.target.value)}
-              placeholder={
-                isMultiDay
-                  ? `Looking back over these past days...\n\nClick "Generate Recollection" above to have ${chat.name} write a thoughtful, intimate recollection across our shared days, weaving key highlights, shared laughs, and unspoken thoughts into a cohesive journal.`
-                  : `Dear Diary...\n\nClick "Generate AI Diary" above to have ${chat.name} write an intimate, first-person journal entry reflecting on today's conversation and private feelings.`
-              }
-              rows={6}
-              className="w-full bg-[#fffdfa] dark:bg-[#111b21] border border-[#e2d9cb] dark:border-[#222e35] rounded-lg p-3 text-[calc(var(--msg-font-size)-1px)] italic leading-relaxed text-primary shadow-inner outline-none focus:border-[#21c063] resize-none transition-colors"
-            />
+              <textarea
+                value={note}
+                onChange={(e) => setNote(e.target.value)}
+                placeholder={
+                  isMultiDay
+                    ? `Looking back over these past days...\n\nClick "Generate Recollection" above to have ${chat.name} write a thoughtful, intimate recollection across our shared days, weaving key highlights, shared laughs, and unspoken thoughts into a cohesive journal.`
+                    : `Dear Diary...\n\nClick "Generate AI Diary" above to have ${chat.name} write an intimate, first-person journal entry reflecting on today's conversation and private feelings.`
+                }
+                rows={6}
+                className="w-full bg-[#fffdfa] dark:bg-[#111b21] border border-[#e2d9cb] dark:border-[#222e35] rounded-lg p-3 text-[calc(var(--msg-font-size)-1px)] italic leading-relaxed text-primary shadow-inner outline-none focus:border-[#21c063] resize-none transition-colors"
+              />
+              {isGenerating && progressStatus && (
+                <p className="mt-1.5 text-[11px] text-[#00a884] font-medium flex items-center gap-1.5">
+                  <Loader2 size={11} className="animate-spin shrink-0" />
+                  <span>{progressStatus}</span>
+                </p>
+              )}
           </div>
 
           <button
@@ -1073,7 +1083,7 @@ const MessageBubble = React.memo<{
                     src={voiceSrc || mediaSrc || message.attachment?.data || ''}
                     seedId={message.id}
                     initialDuration={message.voiceDuration}
-                    transcript={message.text || message.audioTranscript}
+                    transcript={isMe ? message.audioTranscript : (message.audioTranscript || message.text)}
                     isMe={isMe}
                     avatar={isMe ? undefined : chatAvatar}
                     senderName={isMe ? 'You' : (message.senderName || 'Voice Note')}
@@ -1082,13 +1092,13 @@ const MessageBubble = React.memo<{
               )}
 
               <div className="px-2 py-1 flex flex-col relative">
-                {(!message.attachment || message.attachment.type !== 'audio') && message.text && (
+                {message.text && (isMe || message.attachment?.type !== 'audio') && (
                   <p className={`text-[length:var(--msg-font-size)] text-primary whitespace-pre-wrap break-words pr-12 ${hasAttachment ? 'pt-1 pb-4' : 'pb-3'}`}>
                     {formatMessageText(message.text)}
                   </p>
                 )}
 
-                <div className={`flex items-center gap-1 self-end ${(!message.attachment || message.attachment.type !== 'audio') && message.text ? 'absolute bottom-1 right-2' : 'mt-1 mb-0.5 mr-1'}`}>
+                <div className={`flex items-center gap-1 self-end ${message.text && (isMe || message.attachment?.type !== 'audio') ? 'absolute bottom-1 right-2' : 'mt-1 mb-0.5 mr-1'}`}>
                   {message.isStarred && (
                     <Star size={11} className="text-amber-500 fill-amber-500 shrink-0 inline mr-0.5" />
                   )}

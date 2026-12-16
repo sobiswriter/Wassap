@@ -90,22 +90,51 @@ function getAuthDetails() {
   return { project, credentials };
 }
 
+const cachedVoiceAuth = new Map<string, { auth: GoogleAuth; token?: string; expiresAt?: number }>();
+
+function parseAudioInput(raw: string): { mimeType: string; data: string } {
+  const match = raw.match(/^data:(audio\/[^;,\s]+)(?:;[^,]*)?;base64,(.+)$/is);
+  if (match) {
+    return { mimeType: match[1].toLowerCase(), data: match[2].trim() };
+  }
+  return { mimeType: 'audio/wav', data: raw.replace(/^data:[^,]+,/, '').trim() };
+}
+
 async function getVertexAccessToken(): Promise<{ token: string; project: string }> {
   const { project, credentials } = getAuthDetails();
-  const auth = new GoogleAuth({
-    scopes: ['https://www.googleapis.com/auth/cloud-platform'],
-    credentials,
-    projectId: project,
-  });
-  const client = await auth.getClient();
+  const cacheKey = createHash('sha256')
+    .update(JSON.stringify({ project, email: credentials?.client_email || '', pk: credentials?.private_key || '' }))
+    .digest('hex');
+
+  let entry = cachedVoiceAuth.get(cacheKey);
+  if (entry?.token && entry.expiresAt && entry.expiresAt - Date.now() > 60000) {
+    return { token: entry.token, project };
+  }
+
+  if (!entry) {
+    if (cachedVoiceAuth.size >= 8) cachedVoiceAuth.clear();
+    const auth = new GoogleAuth({
+      scopes: ['https://www.googleapis.com/auth/cloud-platform'],
+      credentials,
+      projectId: project,
+    });
+    entry = { auth };
+    cachedVoiceAuth.set(cacheKey, entry);
+  }
+
+  const client = await entry.auth.getClient();
   if ((client as any).quotaProjectId === undefined) {
     (client as any).quotaProjectId = project;
   }
   const tokenRes = await client.getAccessToken();
-  if (!tokenRes || !tokenRes.token) {
+  const token = typeof tokenRes === 'string' ? tokenRes : tokenRes?.token;
+  if (!token) {
     throw new Error('Failed to retrieve access token from Google Cloud credentials');
   }
-  return { token: tokenRes.token, project };
+  const expiryDate = Number((client as any)?.credentials?.expiry_date || 0);
+  entry.token = token;
+  entry.expiresAt = expiryDate > Date.now() ? expiryDate : Date.now() + 45 * 60 * 1000;
+  return { token, project };
 }
 
 function pcmToWavDataUrl(pcmBase64: string, sampleRate = 24000, numChannels = 1, bitsPerSample = 16): string {
@@ -337,8 +366,8 @@ export default async function handler(
           return;
         }
 
-        const cleanSourceB64 = sourceAudio.replace(/^data:audio\/[^;]+;base64,/, '');
-        const cleanConsentB64 = consentAudio.replace(/^data:audio\/[^;]+;base64,/, '');
+        const parsedSource = parseAudioInput(sourceAudio);
+        const parsedConsent = parseAudioInput(consentAudio);
 
         const voicePayload: any = {
           store: Boolean(store),
@@ -346,12 +375,12 @@ export default async function handler(
             type: 'VOICE_TYPE_REPLICATED',
             replicated: {
               sourceAudio: {
-                mimeType: 'audio/wav',
-                data: cleanSourceB64
+                mimeType: parsedSource.mimeType,
+                data: parsedSource.data
               },
               consentAudio: {
-                mimeType: 'audio/wav',
-                data: cleanConsentB64
+                mimeType: parsedConsent.mimeType,
+                data: parsedConsent.data
               }
             }
           }

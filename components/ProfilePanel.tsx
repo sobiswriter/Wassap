@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { 
   X, ArrowLeft, Camera, Link as LinkIcon, Save, Info, Globe, Check, 
   Users, Trash2, Eraser, Settings, ChevronDown, ChevronRight, 
@@ -14,6 +14,9 @@ import { getSavedCustomVoices, saveCustomVoice, deleteCustomVoiceComplete, craft
 import { convertAudioTo24kMonoWav } from '../utils/audioResampler';
 import { createMicrophoneRecorder } from '../utils/audio';
 import { SessionMemoryEditor } from './SessionMemoryEditor';
+import { ProfilePictureModal } from './ProfilePictureModal';
+import { SharedMediaGalleryModal, SharedMediaStripCard } from './SharedMediaGalleryModal';
+import { collectChatSharedMedia, isSafeMediaOrLinkUrl, readAndCompressAvatarFile, type SharedMediaTab } from '../utils/chatMedia';
 
 interface ProfilePanelProps {
   closing?: boolean;
@@ -102,6 +105,10 @@ export const ProfilePanel: React.FC<ProfilePanelProps> = ({
   const [showSchedule, setShowSchedule] = useState(false);
   const [showUrlInput, setShowUrlInput] = useState(false);
   const [urlValue, setUrlValue] = useState(chat.avatar);
+  const [avatarUrlError, setAvatarUrlError] = useState<string | null>(null);
+  const [showAvatarViewer, setShowAvatarViewer] = useState(false);
+  const [sharedGalleryTab, setSharedGalleryTab] = useState<SharedMediaTab | null>(null);
+  const sharedMediaSummary = useMemo(() => collectChatSharedMedia(chat), [chat]);
   const [showDeleteModal, setShowDeleteModal] = useState(false);
   const [showClearModal, setShowClearModal] = useState(false);
   const [clearMemoriesAlso, setClearMemoriesAlso] = useState(false);
@@ -301,7 +308,7 @@ export const ProfilePanel: React.FC<ProfilePanelProps> = ({
         stream.getTracks().forEach(t => t.stop());
         const rawBlob = new Blob(audioChunksRef.current, { type: mediaRecorder.mimeType || 'audio/webm' });
         try {
-          const wavRes = await convertAudioTo24kMonoWav(rawBlob);
+          const wavRes = await convertAudioTo24kMonoWav(rawBlob, { maxDurationSec: 32 });
           setReplicationAudioB64(wavRes.base64Wav);
           setReplicationAudioUrl(wavRes.dataUrl);
         } catch (err: any) {
@@ -338,7 +345,7 @@ export const ProfilePanel: React.FC<ProfilePanelProps> = ({
     if (!file) return;
     setReplicateError(null);
     try {
-      const wavRes = await convertAudioTo24kMonoWav(file);
+      const wavRes = await convertAudioTo24kMonoWav(file, { maxDurationSec: 32 });
       setReplicationAudioB64(wavRes.base64Wav);
       setReplicationAudioUrl(wavRes.dataUrl);
       if (!replicateName.trim()) {
@@ -377,7 +384,7 @@ export const ProfilePanel: React.FC<ProfilePanelProps> = ({
         stream.getTracks().forEach(t => t.stop());
         const rawBlob = new Blob(consentAudioChunksRef.current, { type: mediaRecorder.mimeType || 'audio/webm' });
         try {
-          const wavRes = await convertAudioTo24kMonoWav(rawBlob);
+          const wavRes = await convertAudioTo24kMonoWav(rawBlob, { maxDurationSec: 15 });
           setConsentAudioB64(wavRes.base64Wav);
           setConsentAudioUrl(wavRes.dataUrl);
         } catch (err: any) {
@@ -414,7 +421,7 @@ export const ProfilePanel: React.FC<ProfilePanelProps> = ({
     if (!file) return;
     setReplicateError(null);
     try {
-      const wavRes = await convertAudioTo24kMonoWav(file);
+      const wavRes = await convertAudioTo24kMonoWav(file, { maxDurationSec: 15 });
       setConsentAudioB64(wavRes.base64Wav);
       setConsentAudioUrl(wavRes.dataUrl);
     } catch (err: any) {
@@ -427,20 +434,37 @@ export const ProfilePanel: React.FC<ProfilePanelProps> = ({
     [{ sender: 'me', text: 'Introduce yourself for a voice preview in one short sentence, using your configured language. Return only the words to speak.' }],
     undefined, undefined, settings, undefined, true, formData.voiceSettings);
 
-  const handleTestDesignedVoiceNote = async (voiceOverride?: CustomVoiceItem) => {
+  const handleTestDesignedVoiceNote = async (
+    voiceOverride?: CustomVoiceItem,
+    mode: 'designed' | 'replicated' = 'designed'
+  ) => {
     setIsTestingVoiceNote(true);
     try {
-      const activeVoice = voiceOverride?.id || formData.voiceSettings?.designedVoiceId || formData.voiceSettings?.voiceName || 'Aoede';
-      const promptToUse = voiceOverride?.promptDescription || customVoices.find(v => v.id === activeVoice)?.promptDescription;
+      const isReplicatedMode = mode === 'replicated';
+      const activeVoice = isReplicatedMode
+        ? (voiceOverride?.id || formData.voiceSettings?.replicatedVoiceId || formData.voiceSettings?.voiceName || 'Aoede')
+        : (voiceOverride?.id || formData.voiceSettings?.designedVoiceId || formData.voiceSettings?.voiceName || 'Aoede');
+      const promptToUse = isReplicatedMode
+        ? undefined
+        : (voiceOverride?.promptDescription || customVoices.find(v => v.id === activeVoice)?.promptDescription);
       const testText = await generateVoicePreviewText();
       
-      const testVoiceSettings: PersonaVoiceSettings = {
-        ...(formData.voiceSettings || DEFAULT_VOICE_SETTINGS),
-        enableVoiceDesign: true,
-        designedVoiceId: activeVoice,
-        designedVoiceName: voiceOverride?.name || formData.voiceSettings?.designedVoiceName,
-        stylePrompt: promptToUse || formData.voiceSettings?.stylePrompt
-      };
+      const testVoiceSettings: PersonaVoiceSettings = isReplicatedMode
+        ? {
+            ...(formData.voiceSettings || DEFAULT_VOICE_SETTINGS),
+            enableVoiceDesign: false,
+            enableVoiceReplication: true,
+            replicatedVoiceId: activeVoice,
+            replicatedVoiceName: voiceOverride?.name || formData.voiceSettings?.replicatedVoiceName,
+          }
+        : {
+            ...(formData.voiceSettings || DEFAULT_VOICE_SETTINGS),
+            enableVoiceDesign: true,
+            enableVoiceReplication: false,
+            designedVoiceId: activeVoice,
+            designedVoiceName: voiceOverride?.name || formData.voiceSettings?.designedVoiceName,
+            stylePrompt: promptToUse || formData.voiceSettings?.stylePrompt
+          };
 
       const res = await generateGeminiVoiceNote(
         testText,
@@ -540,6 +564,7 @@ export const ProfilePanel: React.FC<ProfilePanelProps> = ({
         setCustomVoices(getSavedCustomVoices());
         const updatedVoiceSettings: PersonaVoiceSettings = {
           ...(formData.voiceSettings || DEFAULT_VOICE_SETTINGS),
+          enableVoiceDesign: false,
           enableVoiceReplication: true,
           replicatedVoiceId: res.voice.id,
           replicatedVoiceName: res.voice.name
@@ -586,25 +611,34 @@ export const ProfilePanel: React.FC<ProfilePanelProps> = ({
     }
   };
 
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleAvatarUpdate = (newAvatar: string) => {
+    setFormData(prev => ({ ...prev, avatar: newAvatar }));
+    setUrlValue(newAvatar.startsWith('http') ? newAvatar : '');
+    setAvatarUrlError(null);
+    onUpdate({ avatar: newAvatar });
+  };
+
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (file) {
-      const reader = new FileReader();
-      reader.onloadend = () => {
-        const base64 = reader.result as string;
-        setFormData(prev => ({ ...prev, avatar: base64 }));
-        onUpdate({ avatar: base64 });
-      };
-      reader.readAsDataURL(file);
+    if (!file) return;
+    try {
+      const compressed = await readAndCompressAvatarFile(file);
+      handleAvatarUpdate(compressed);
+    } catch {
+      alert('Failed to read the selected image.');
+    } finally {
+      if (fileInputRef.current) fileInputRef.current.value = '';
     }
   };
 
   const handleApplyUrl = () => {
-    if (urlValue) {
-      setFormData(prev => ({ ...prev, avatar: urlValue }));
-      onUpdate({ avatar: urlValue });
-      setShowUrlInput(false);
+    const trimmed = urlValue.trim();
+    if (!isSafeMediaOrLinkUrl(trimmed, true)) {
+      setAvatarUrlError('Enter a valid http(s) or data:image URL.');
+      return;
     }
+    handleAvatarUpdate(trimmed);
+    setShowUrlInput(false);
   };
 
   const handleSave = () => {
@@ -1061,7 +1095,7 @@ export const ProfilePanel: React.FC<ProfilePanelProps> = ({
                 <div>
                   <h4 className="font-semibold text-primary">{craftedSuccessVoice.name}</h4>
                   <p className="text-xs text-secondary capitalize">
-                    {craftedSuccessVoice.gender?.toLowerCase() || 'Custom'} · {craftedSuccessVoice.type === 'prompted' ? 'Designed Voice' : 'Cloned Voice'}
+                    {craftedSuccessVoice.gender?.toLowerCase() || 'Custom'} · {craftedSuccessVoice.type === 'designed' ? 'Designed Voice' : 'Cloned Voice'}
                   </p>
                 </div>
               </div>
@@ -1147,43 +1181,88 @@ export const ProfilePanel: React.FC<ProfilePanelProps> = ({
       <div className="flex-1 overflow-y-auto">
         {/* Avatar Section */}
         <div className="app-panel flex flex-col items-center py-7 shadow-sm border-b app-border relative overflow-hidden">
-          <div className="relative group cursor-pointer mb-5">
-            <img src={formData.avatar} alt={formData.name} className="w-48 h-48 rounded-full object-cover shadow-md border-4 border-white dark:border-[#222d34]" />
-            <div className="absolute inset-0 bg-black/40 rounded-full flex flex-col items-center justify-center text-white opacity-0 group-hover:opacity-100 transition-opacity gap-2">
-              <div className="flex gap-4">
-                <div onClick={() => fileInputRef.current?.click()} className="flex flex-col items-center hover:text-[#21c063] cursor-pointer">
-                  <Camera size={20} />
-                  <span className="text-[calc(var(--msg-font-size)-4.5px)] uppercase font-bold mt-1">Upload</span>
-                </div>
-                <div onClick={() => setShowUrlInput(!showUrlInput)} className="flex flex-col items-center hover:text-[#21c063] cursor-pointer">
-                  <LinkIcon size={20} />
-                  <span className="text-[calc(var(--msg-font-size)-4.5px)] uppercase font-bold mt-1">Link</span>
-                </div>
-              </div>
-            </div>
+          <div className="relative group mb-4">
+            <img
+              src={formData.avatar}
+              alt={formData.name}
+              onClick={() => setShowAvatarViewer(true)}
+              title="View profile picture"
+              className="w-44 h-44 rounded-full object-cover shadow-md border-4 border-white dark:border-[#222d34] cursor-pointer hover:brightness-95 transition-all"
+            />
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                fileInputRef.current?.click();
+              }}
+              aria-label="Upload profile picture"
+              title="Upload new photo"
+              className="absolute bottom-2 right-2 w-10 h-10 rounded-full bg-[#21c063] hover:bg-[#00a884] text-white flex items-center justify-center shadow-lg border-2 border-white dark:border-[#111b21] active:scale-90 transition-transform cursor-pointer"
+            >
+              <Camera size={18} />
+            </button>
             <input type="file" ref={fileInputRef} className="hidden" accept="image/*" onChange={handleFileChange} />
           </div>
 
+          <h3 className="text-[calc(var(--msg-font-size)+5.5px)] text-primary font-normal text-center px-4">{formData.name}</h3>
+          <p className="text-secondary text-[calc(var(--msg-font-size)-0.5px)] mt-1">{chat.isGroup ? `Group · ${groupMembers.length + 1} participants` : (chat.status || 'online')}</p>
+
+          {/* Compact 1-tap photo actions (works identically on mobile touch & desktop) */}
+          <div className="flex items-center justify-center gap-2 mt-4">
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="inline-flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 rounded-full border app-border hover:bg-black/5 dark:hover:bg-white/5 text-primary transition-colors cursor-pointer"
+            >
+              <Camera size={13} className="text-[#21c063]" />
+              <span>Upload Photo</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setShowUrlInput(prev => !prev);
+                setAvatarUrlError(null);
+              }}
+              className={`inline-flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 rounded-full border transition-colors cursor-pointer ${
+                showUrlInput
+                  ? 'border-[#21c063] bg-[#21c063]/10 text-[#00a884]'
+                  : 'app-border hover:bg-black/5 dark:hover:bg-white/5 text-primary'
+              }`}
+            >
+              <LinkIcon size={13} className="text-[#21c063]" />
+              <span>Link URL</span>
+            </button>
+          </div>
+
           {showUrlInput && (
-            <div className="w-full px-10 mb-5">
+            <div className="w-full px-8 mt-4">
               <div className="flex items-center gap-2 border-b border-[#21c063] pb-1">
                 <Globe size={16} className="text-[#21c063] shrink-0" />
                 <input
-                  type="text"
+                  type="url"
                   className="flex-1 outline-none text-[calc(var(--msg-font-size)-0.5px)] bg-transparent text-primary px-1 font-medium"
-                  placeholder="Paste image URL here..."
+                  placeholder="Paste image URL (https://...)..."
                   value={urlValue}
-                  onChange={(e) => setUrlValue(e.target.value)}
+                  onChange={(e) => {
+                    setUrlValue(e.target.value);
+                    if (avatarUrlError) setAvatarUrlError(null);
+                  }}
                   onKeyDown={(e) => e.key === 'Enter' && handleApplyUrl()}
                 />
-                <button onClick={handleApplyUrl} className="text-[#21c063]"><Check size={18} strokeWidth={3} /></button>
+                <button type="button" onClick={handleApplyUrl} className="text-[#21c063] cursor-pointer" title="Apply image URL"><Check size={18} strokeWidth={3} /></button>
               </div>
+              {avatarUrlError && (
+                <p className="text-[11px] text-red-500 mt-1">{avatarUrlError}</p>
+              )}
             </div>
           )}
-
-          <h3 className="text-[calc(var(--msg-font-size)+5.5px)] text-primary font-normal">{formData.name}</h3>
-          <p className="text-secondary text-[calc(var(--msg-font-size)-0.5px)] mt-1">{chat.isGroup ? `Group · ${groupMembers.length + 1} participants` : (chat.status || 'online')}</p>
         </div>
+
+        {/* Media, Links, Docs & Stickers Card */}
+        <SharedMediaStripCard
+          summary={sharedMediaSummary}
+          onOpenGallery={(tab) => setSharedGalleryTab(tab || 'media')}
+        />
 
         {/* Basic Info Section */}
         <div className="mt-2 app-panel px-6 py-6 shadow-sm space-y-7 border-b app-border">
@@ -2318,6 +2397,8 @@ export const ProfilePanel: React.FC<ProfilePanelProps> = ({
                                     const selected = customVoices.find(v => v.id === selectedId);
                                     const updatedVoiceSettings: PersonaVoiceSettings = {
                                       ...(formData.voiceSettings || DEFAULT_VOICE_SETTINGS),
+                                      enableVoiceReplication: true,
+                                      ...(selectedId ? { enableVoiceDesign: false } : {}),
                                       replicatedVoiceId: selectedId || undefined,
                                       replicatedVoiceName: selected?.name || (selected as any)?.displayName || undefined
                                     };
@@ -2338,11 +2419,14 @@ export const ProfilePanel: React.FC<ProfilePanelProps> = ({
                                 <>
                                   {(() => {
                                     const currentVoice = customVoices.find(v => v.id === formData.voiceSettings?.replicatedVoiceId);
-                                    if (currentVoice?.sampleAudioDataUrl) {
+                                    const repAudioPreview = currentVoice
+                                      ? (currentVoice.sampleAudioDataUrl || getVoiceAudioPreview(currentVoice.id))
+                                      : undefined;
+                                    if (repAudioPreview && currentVoice) {
                                       return (
                                         <button
                                           type="button"
-                                          onClick={() => playAudioPreview(currentVoice.sampleAudioDataUrl!, currentVoice.id)}
+                                          onClick={() => playAudioPreview(repAudioPreview, currentVoice.id)}
                                           className="p-2 text-[#21c063] hover:bg-[#21c063]/10 rounded-lg transition-colors shrink-0"
                                           title={playingPreviewVoiceId === currentVoice.id ? "Stop sample preview" : "Listen to reference audio"}
                                         >
@@ -2370,7 +2454,7 @@ export const ProfilePanel: React.FC<ProfilePanelProps> = ({
                                 disabled={isTestingVoiceNote}
                                 onClick={() => {
                                   const repVoice = customVoices.find(v => v.id === formData.voiceSettings?.replicatedVoiceId);
-                                  handleTestDesignedVoiceNote(repVoice);
+                                  handleTestDesignedVoiceNote(repVoice, 'replicated');
                                 }}
                                 className="w-full flex items-center justify-center gap-1.5 text-xs text-white bg-blue-600 hover:bg-blue-700 py-1.5 px-3 rounded-lg font-medium shadow-sm transition-all disabled:opacity-50"
                               >
@@ -3325,6 +3409,26 @@ export const ProfilePanel: React.FC<ProfilePanelProps> = ({
           </button>
         </div>
       </div>
+
+      {showAvatarViewer && (
+        <ProfilePictureModal
+          imageSrc={formData.avatar}
+          subjectName={formData.name}
+          subtitle={chat.isGroup ? `Group · ${groupMembers.length + 1} participants` : 'Contact photo'}
+          onClose={() => setShowAvatarViewer(false)}
+          onUpdateAvatar={handleAvatarUpdate}
+        />
+      )}
+
+      {sharedGalleryTab && (
+        <SharedMediaGalleryModal
+          title={formData.name}
+          subtitle="Media, links, docs & stickers"
+          summary={sharedMediaSummary}
+          initialTab={sharedGalleryTab}
+          onClose={() => setSharedGalleryTab(null)}
+        />
+      )}
     </div>
   );
 };

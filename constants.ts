@@ -264,6 +264,7 @@ export const normalizeTextModel = (model?: string): string =>
   AVAILABLE_MODELS.some(item => item.id === model) ? model! : 'gemini-3.8-flash';
 
 export const DEFAULT_MODEL = 'gemini-3.8-flash';
+export const DEFAULT_DIARY_MODEL = 'gemini-4-hydrogen';
 
 export const AVAILABLE_IMAGE_MODELS = [
   { id: 'gemini-3.1-flash-lite-image', label: 'Nano Banana 2 Lite (Cost-Effective Default)' },

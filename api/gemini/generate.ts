@@ -256,6 +256,8 @@ function normalizePrivateKey(key?: string): string {
   return cleaned;
 }
 
+const cachedVertexClients = new Map<string, GoogleGenAI>();
+
 function getVertexClient() {
   const serviceAccountJson =
     process.env.GCP_SERVICE_ACCOUNT_KEY ||
@@ -289,6 +291,29 @@ function getVertexClient() {
 
   const project = process.env.VERTEX_PROJECT_ID || saProjectId || DEFAULT_GCP_PROJECT;
   const location = process.env.VERTEX_LOCATION || process.env.GOOGLE_CLOUD_LOCATION || DEFAULT_GCP_REGION;
+  const serverApiKey = process.env.VERTEX_API_KEY || process.env.GEMINI_API_KEY || process.env.API_KEY;
+  const cacheKey = createHash('sha256')
+    .update(JSON.stringify({
+      project,
+      location,
+      sa: typeof serviceAccountJson === 'string' ? serviceAccountJson : JSON.stringify(serviceAccountJson || ''),
+      email: clientEmail || '',
+      pk: privateKey || '',
+      gac: process.env.GOOGLE_APPLICATION_CREDENTIALS || '',
+      apiKey: serverApiKey || '',
+      nodeEnv: process.env.NODE_ENV || '',
+      vercel: process.env.VERCEL || '',
+      aws: process.env.AWS_REGION || '',
+    }))
+    .digest('hex');
+
+  const existingClient = cachedVertexClients.get(cacheKey);
+  if (existingClient) return existingClient;
+  if (cachedVertexClients.size >= 8) cachedVertexClients.clear();
+  const remember = (client: GoogleGenAI) => {
+    cachedVertexClients.set(cacheKey, client);
+    return client;
+  };
 
   let googleAuthOptions: any = undefined;
 
@@ -314,7 +339,7 @@ function getVertexClient() {
   }
 
   if (googleAuthOptions) {
-    return new GoogleGenAI({
+    return remember(new GoogleGenAI({
       vertexai: true,
       project,
       location,
@@ -324,11 +349,11 @@ function getVertexClient() {
           'X-Goog-User-Project': project,
         },
       },
-    });
+    }));
   }
 
   if (process.env.GOOGLE_APPLICATION_CREDENTIALS || process.env.NODE_ENV !== 'production' || (!process.env.VERCEL && !process.env.AWS_REGION)) {
-    return new GoogleGenAI({
+    return remember(new GoogleGenAI({
       vertexai: true,
       project,
       location,
@@ -340,17 +365,16 @@ function getVertexClient() {
           'X-Goog-User-Project': project,
         },
       },
-    });
+    }));
   }
 
-  const serverApiKey = process.env.VERTEX_API_KEY || process.env.GEMINI_API_KEY || process.env.API_KEY;
   if (serverApiKey) {
-    return new GoogleGenAI({
+    return remember(new GoogleGenAI({
       apiKey: serverApiKey,
-    });
+    }));
   }
 
-  return new GoogleGenAI({
+  return remember(new GoogleGenAI({
     vertexai: true,
     project,
     location,
@@ -362,7 +386,7 @@ function getVertexClient() {
         'X-Goog-User-Project': project,
       },
     },
-  });
+  }));
 }
 
 function isRawErrorMessage(text?: string): boolean {

@@ -64,7 +64,8 @@ function arrayBufferToBase64(buffer: ArrayBuffer): string {
 }
 
 export async function convertAudioTo24kMonoWav(
-  input: Blob | File | ArrayBuffer
+  input: Blob | File | ArrayBuffer,
+  options?: { maxDurationSec?: number }
 ): Promise<{ base64Wav: string; dataUrl: string; durationSec: number }> {
   let arrayBuffer: ArrayBuffer;
   if (input instanceof ArrayBuffer) {
@@ -87,7 +88,10 @@ export async function convertAudioTo24kMonoWav(
   }
 
   const targetSampleRate = 24000;
-  const durationSec = decodedBuffer.duration;
+  const maxDurationSec = options?.maxDurationSec;
+  const durationSec = maxDurationSec && maxDurationSec > 0
+    ? Math.min(decodedBuffer.duration, maxDurationSec)
+    : decodedBuffer.duration;
   const targetLength = Math.max(1, Math.ceil(durationSec * targetSampleRate));
 
   // Render to 1 channel mono at 24,000 Hz using OfflineAudioContext
@@ -95,7 +99,7 @@ export async function convertAudioTo24kMonoWav(
   const sourceNode = offlineCtx.createBufferSource();
   sourceNode.buffer = decodedBuffer;
   sourceNode.connect(offlineCtx.destination);
-  sourceNode.start(0);
+  sourceNode.start(0, 0, durationSec);
 
   const renderedBuffer = await offlineCtx.startRendering();
   const monoChannel = renderedBuffer.getChannelData(0);
