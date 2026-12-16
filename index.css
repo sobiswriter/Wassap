@@ -247,12 +247,15 @@ body { overflow: hidden; overscroll-behavior: none; }
 /* WhatsApp Native Fit for Media Message Bubbles */
 .media-message-bubble {
   width: fit-content !important;
-  max-width: 330px !important;
-  max-width: min(330px, 100%) !important;
+  max-width: min(252px, 68vw);
   padding: 4px;
   border-radius: 12px;
   display: flex;
   flex-direction: column;
+}
+
+.media-message-bubble.is-gif {
+  max-width: min(186px, 52vw);
 }
 
 .media-message-bubble .image-wrapper {
@@ -264,7 +267,7 @@ body { overflow: hidden; overscroll-behavior: none; }
 .media-message-bubble img {
   width: 100%;
   height: auto;
-  max-height: 420px;
+  max-height: min(295px, 40dvh);
   display: block;
   object-fit: cover;
 }
@@ -276,7 +279,7 @@ body { overflow: hidden; overscroll-behavior: none; }
 }
 
 .chat-image-container {
-  max-width: 330px;
+  max-width: min(252px, 68vw);
   width: 100%;
   border-radius: 8px;
   overflow: hidden;
@@ -285,9 +288,28 @@ body { overflow: hidden; overscroll-behavior: none; }
 .chat-image-container img {
   width: 100%;
   height: auto;
-  max-height: 420px;
+  max-height: min(295px, 40dvh);
   object-fit: cover;
   display: block;
+}
+
+@media (min-width: 640px) {
+  .media-message-bubble {
+    max-width: min(315px, 72%);
+  }
+
+  .media-message-bubble.is-gif {
+    max-width: min(220px, 60%);
+  }
+
+  .media-message-bubble img,
+  .chat-image-container img {
+    max-height: 390px;
+  }
+
+  .chat-image-container {
+    max-width: 315px;
+  }
 }
 
 /* ==========================================================================

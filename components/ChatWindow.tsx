@@ -867,7 +867,7 @@ const MessageBubble = React.memo<{
           onClick={handleBubbleClick}
           className={`${
             isMediaMessage
-              ? 'media-message-bubble'
+              ? `media-message-bubble${isGifMessage ? ' is-gif' : ''}`
               : (message.attachment?.type === 'audio' ? 'w-auto max-w-[95%] sm:max-w-[88%] md:max-w-[540px]' : 'max-w-[85%] sm:max-w-[75%]')
           } p-1 rounded-lg shadow-sm relative transition-colors duration-200 select-none md:select-auto my-[2px] touch-bubble ${isRecent ? 'animate-bubble-enter' : ''} ${selected ? 'ring-2 ring-[#21c063] scale-[1.01] shadow-md z-30' : ''} ${highlight ? 'ring-2 ring-[#21c063]' : ''} ${!isConsecutive ? (isMe ? 'rounded-tr-none' : 'rounded-tl-none') : ''}`}
           style={{ 
@@ -875,7 +875,7 @@ const MessageBubble = React.memo<{
             transform: dragOffset > 0 ? `translateX(${dragOffset}px)` : undefined,
             transition: dragOffset === 0 ? 'transform 200ms var(--ease-micro), scale 150ms ease' : 'none',
             touchAction: 'pan-y',
-            ...(isMediaMessage ? { width: 'fit-content', maxWidth: isGifMessage ? 'min(230px, 100%)' : 'min(330px, 100%)' } : {})
+            ...(isMediaMessage ? { width: 'fit-content' } : {})
           }}
         >
           {selected && onToggleReaction && (
@@ -960,12 +960,12 @@ const MessageBubble = React.memo<{
                   onTouchStart={event => event.stopPropagation()} onMouseDown={event => event.stopPropagation()}
                   onClick={event => { event.stopPropagation(); onRetry(message.id); }}><Upload size={20} />Retry</button>}
                 {isRealVideoMessage ? (
-                  <div className="relative overflow-hidden rounded-lg max-w-[330px] mx-auto bg-black/20 group/vid" onClick={(e) => e.stopPropagation()}>
+                  <div className="relative overflow-hidden rounded-lg w-full mx-auto bg-black/20 group/vid" onClick={(e) => e.stopPropagation()}>
                     <video
                       src={mediaSrc}
                       controls
                       playsInline
-                      className="w-full h-auto max-h-[300px] object-cover rounded-lg"
+                      className="w-full h-auto max-h-[260px] sm:max-h-[300px] object-cover rounded-lg"
                     />
                     <button
                       type="button"
@@ -987,7 +987,7 @@ const MessageBubble = React.memo<{
                     </button>
                   </div>
                 ) : isGifMessage ? (
-                  <div className="relative overflow-hidden rounded-lg max-w-[220px] max-h-[220px] mx-auto">
+                  <div className="relative overflow-hidden rounded-lg max-w-[186px] sm:max-w-[220px] max-h-[180px] sm:max-h-[215px] mx-auto">
                     {message.attachment?.type === 'video' ? (
                       <video
                         src={mediaSrc}
@@ -996,13 +996,13 @@ const MessageBubble = React.memo<{
                         muted
                         playsInline
                         disablePictureInPicture
-                        className="w-full h-auto max-h-[220px] object-cover rounded-lg"
+                        className="w-full h-auto max-h-[180px] sm:max-h-[215px] object-cover rounded-lg"
                       />
                     ) : (
                       <img
                         src={mediaSrc}
                         alt="GIF"
-                        className="w-full h-auto max-h-[220px] object-cover rounded-lg"
+                        className="w-full h-auto max-h-[180px] sm:max-h-[215px] object-cover rounded-lg"
                         loading="lazy"
                       />
                     )}
