@@ -234,7 +234,7 @@ test('1C: diaries & recollections use gemini-4-hydrogen, extend context windows,
   }
 });
 
-test('1D: shared media extractor categorizes photos, videos, docs, stickers/GIFs, and links accurately', () => {
+test('1D: shared media extractor keeps images, videos, docs, stickers/GIFs only and excludes voice notes and links', () => {
   const sampleChat: Chat = {
     id: 'c1',
     name: 'Maya',
@@ -249,19 +249,20 @@ test('1D: shared media extractor categorizes photos, videos, docs, stickers/GIFs
       { id: 'm5', sender: 'other', text: '', timestamp: '10:04', date: '2026-12-01', timestampEpoch: 500, isSticker: true, image: 'data:image/png;base64,ST==', attachment: { name: 'Happy', data: '', type: 'image' } },
       { id: 'm6', sender: 'me', text: 'Deleted photo', timestamp: '10:05', date: '2026-12-01', timestampEpoch: 600, isDeleted: true, image: 'data:image/png;base64,NOPE==' },
       { id: 'm7', sender: 'me', text: '', timestamp: '10:06', date: '2026-12-01', timestampEpoch: 700, isGif: true, image: 'https://media.giphy.com/test.gif' },
+      { id: 'm8', sender: 'other', text: 'Hey sleepyhead', timestamp: '10:07', date: '2026-12-01', timestampEpoch: 750, mediaId: 'aud-1', attachment: { name: 'Voice Note', data: '', type: 'audio', duration: 9 } },
+      { id: 'm9', sender: 'me', text: '*whispering*', timestamp: '10:08', date: '2026-12-01', timestampEpoch: 800, voiceMediaId: 'aud-2', mediaId: 'aud-2', voiceAttachment: { name: 'Voice Note', data: '', type: 'audio', duration: 6 } },
+      { id: 'm10', sender: 'me', text: 'Photo + voice', timestamp: '10:09', date: '2026-12-01', timestampEpoch: 900, mediaId: 'img-paired', voiceMediaId: 'aud-3', attachment: { name: 'paired.jpg', data: '', type: 'image', mediaId: 'img-paired' }, voiceAttachment: { name: 'Voice Note', data: '', type: 'audio', duration: 5 } },
     ],
   };
 
   const summary = collectChatSharedMedia(sampleChat);
-  assert.equal(summary.media.length, 2, 'Expected 1 photo + 1 video (excluding deleted & stickers)');
-  assert.equal(summary.media[0].isVideo, true, 'Expected newest media item first');
+  assert.equal(summary.media.length, 3, 'Expected 2 photos (including paired photo) + 1 video, zero voice notes');
+  assert.equal(summary.media[0].mediaId, 'img-paired', 'Expected newest paired photo first');
+  assert.equal(summary.media[1].isVideo, true);
   assert.equal(summary.docs.length, 1);
   assert.equal(summary.docs[0].fileName, 'notes.pdf');
   assert.equal(summary.stickers.length, 2, 'Expected 1 sticker + 1 GIF');
-  assert.equal(summary.links.length, 2);
-  assert.equal(summary.links[0].url, 'https://example.com/guide');
-  assert.equal(summary.links[1].url, 'https://wassap.test/docs');
-  assert.equal(summary.totalCount, 7);
+  assert.equal(summary.totalCount, 6);
 
   assert.equal(isSafeMediaOrLinkUrl('https://example.com/pic.png'), true);
   assert.equal(isSafeMediaOrLinkUrl('javascript:alert(1)'), false);

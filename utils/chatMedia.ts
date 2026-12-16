@@ -1,7 +1,7 @@
 import { Chat, Message } from '../types';
 import { compressImage } from './imageCompressor';
 
-export type SharedMediaTab = 'media' | 'docs' | 'stickers' | 'links';
+export type SharedMediaTab = 'media' | 'docs' | 'stickers';
 
 export interface SharedMediaItem {
   id: string;
@@ -29,7 +29,6 @@ export interface SharedMediaSummary {
   media: SharedMediaItem[];
   docs: SharedMediaItem[];
   stickers: SharedMediaItem[];
-  links: SharedMediaItem[];
   stripItems: SharedMediaItem[];
   totalCount: number;
 }
@@ -80,32 +79,10 @@ function getInlineVisualSource(message: Message): string | undefined {
   if (message.attachment?.data && message.attachment.type !== 'audio') {
     return message.attachment.data;
   }
-  if (message.image) {
+  if (message.image && !/^data:audio\//i.test(message.image)) {
     return message.image;
   }
   return undefined;
-}
-
-export function extractValidUrls(text?: string): Array<{ url: string; hostname: string }> {
-  if (!text) return [];
-  const matches = text.match(URL_EXTRACT_REGEX) || [];
-  const seen = new Set<string>();
-  const results: Array<{ url: string; hostname: string }> = [];
-
-  for (const raw of matches) {
-    const cleaned = raw.replace(/[.,;:!?]+$/, '');
-    if (seen.has(cleaned)) continue;
-    try {
-      const parsed = new URL(cleaned);
-      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
-        seen.add(cleaned);
-        results.push({ url: parsed.href, hostname: parsed.hostname.replace(/^www\./, '') });
-      }
-    } catch {
-      // Ignore malformed URL matches
-    }
-  }
-  return results;
 }
 
 export function collectChatSharedMedia(input: Chat | Chat[] | undefined | null): SharedMediaSummary {
@@ -113,7 +90,6 @@ export function collectChatSharedMedia(input: Chat | Chat[] | undefined | null):
   const media: SharedMediaItem[] = [];
   const docs: SharedMediaItem[] = [];
   const stickers: SharedMediaItem[] = [];
-  const links: SharedMediaItem[] = [];
 
   let fallbackSeq = 0;
 
@@ -129,13 +105,34 @@ export function collectChatSharedMedia(input: Chat | Chat[] | undefined | null):
           : fallbackSeq;
       const senderName = message.sender === 'me' ? 'You' : (message.senderName || chat.name);
       const inlineSrc = getInlineVisualSource(message);
-      const mediaId = message.mediaId || message.attachment?.mediaId;
+      const rawMediaId = message.mediaId || message.attachment?.mediaId;
+
+      const hasVisualAttachment =
+        message.attachment?.type === 'image' ||
+        message.attachment?.type === 'video' ||
+        (Boolean(message.image) && !/^data:audio\//i.test(message.image || ''));
+
+      const isAudioOnly =
+        !hasVisualAttachment &&
+        (message.attachment?.type === 'audio' ||
+          Boolean(message.voiceAttachment) ||
+          Boolean(message.voiceMediaId) ||
+          /^voice note$/i.test((message.attachment?.name || '').trim()) ||
+          /^data:audio\//i.test(message.image || message.attachment?.data || ''));
+
+      if (isAudioOnly && message.attachment?.type !== 'document') {
+        continue;
+      }
+
+      const mediaId = rawMediaId && rawMediaId !== message.voiceMediaId ? rawMediaId : undefined;
+      const hasRenderableVisual = hasVisualAttachment || Boolean(mediaId && message.attachment?.type !== 'document');
 
       const isStickerItem = Boolean(
-        message.isSticker ||
-        message.isGif ||
-        message.attachment?.isGif ||
-        (typeof message.image === 'string' && message.image.toLowerCase().includes('sticker'))
+        hasRenderableVisual &&
+        (message.isSticker ||
+          message.isGif ||
+          message.attachment?.isGif ||
+          (typeof message.image === 'string' && message.image.toLowerCase().includes('sticker')))
       );
 
       if (isStickerItem && (inlineSrc || mediaId)) {
@@ -180,12 +177,7 @@ export function collectChatSharedMedia(input: Chat | Chat[] | undefined | null):
           date: message.date,
           sortOrder,
         });
-      } else if (
-        message.attachment?.type === 'image' ||
-        message.attachment?.type === 'video' ||
-        Boolean(message.image) ||
-        Boolean(message.mediaId)
-      ) {
+      } else if (!isAudioOnly && hasRenderableVisual && (inlineSrc || mediaId)) {
         media.push({
           id: `${chat.id}:${message.id}:media`,
           messageId: message.id,
@@ -204,24 +196,6 @@ export function collectChatSharedMedia(input: Chat | Chat[] | undefined | null):
           sortOrder,
         });
       }
-
-      const extractedUrls = extractValidUrls(message.text);
-      extractedUrls.forEach((link, idx) => {
-        links.push({
-          id: `${chat.id}:${message.id}:link:${idx}`,
-          messageId: message.id,
-          chatId: chat.id,
-          chatName: chat.name,
-          category: 'links',
-          url: link.url,
-          hostname: link.hostname,
-          textSnippet: message.text,
-          senderName,
-          timestamp: message.timestamp,
-          date: message.date,
-          sortOrder,
-        });
-      });
     }
   }
 
@@ -229,7 +203,6 @@ export function collectChatSharedMedia(input: Chat | Chat[] | undefined | null):
   media.sort(byNewest);
   docs.sort(byNewest);
   stickers.sort(byNewest);
-  links.sort(byNewest);
 
   const stripItems = [...media, ...stickers, ...docs]
     .sort(byNewest)
@@ -239,9 +212,8 @@ export function collectChatSharedMedia(input: Chat | Chat[] | undefined | null):
     media,
     docs,
     stickers,
-    links,
     stripItems,
-    totalCount: media.length + docs.length + stickers.length + links.length,
+    totalCount: media.length + docs.length + stickers.length,
   };
 }
 

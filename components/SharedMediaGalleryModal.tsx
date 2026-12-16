@@ -4,11 +4,9 @@ import {
   ArrowLeft,
   ChevronRight,
   Download,
-  ExternalLink,
   FileText,
   Film,
   Image as ImageIcon,
-  Link as LinkIcon,
   Play,
   Smile,
 } from 'lucide-react';
@@ -32,11 +30,11 @@ const useResolvedMediaSrc = (item: SharedMediaItem, externalCached?: string): st
   const [src, setSrc] = useState<string | null>(item.inlineSrc || externalCached || null);
 
   useEffect(() => {
-    if (item.inlineSrc) {
+    if (item.inlineSrc && !/^data:audio\//i.test(item.inlineSrc)) {
       setSrc(item.inlineSrc);
       return;
     }
-    if (externalCached) {
+    if (externalCached && !/^data:audio\//i.test(externalCached)) {
       setSrc(externalCached);
       return;
     }
@@ -46,7 +44,7 @@ const useResolvedMediaSrc = (item: SharedMediaItem, externalCached?: string): st
     }
     let active = true;
     getMedia(item.mediaId).then(data => {
-      if (active && data) {
+      if (active && data && !/^data:audio\//i.test(data)) {
         setSrc(data);
       }
     }).catch(() => {});
@@ -119,7 +117,7 @@ interface SharedMediaStripCardProps {
 export const SharedMediaStripCard: React.FC<SharedMediaStripCardProps> = ({
   summary,
   onOpenGallery,
-  title = 'Media, links and docs',
+  title = 'Media, docs & stickers',
 }) => {
   return (
     <div className="mt-2 app-panel px-4 sm:px-6 py-4 shadow-sm border-b app-border space-y-3">
@@ -147,22 +145,9 @@ export const SharedMediaStripCard: React.FC<SharedMediaStripCardProps> = ({
             />
           ))}
         </div>
-      ) : summary.links.length > 0 ? (
-        <div className="flex items-center justify-between text-xs text-secondary py-1">
-          <span>
-            {summary.links.length} link{summary.links.length === 1 ? '' : 's'} shared
-          </span>
-          <button
-            type="button"
-            onClick={() => onOpenGallery('links')}
-            className="text-[#00a884] font-medium hover:underline cursor-pointer py-1 px-2"
-          >
-            Open Links
-          </button>
-        </div>
       ) : (
         <div className="flex items-center justify-between text-xs text-secondary/80 py-1">
-          <span>No photos, docs, stickers or links shared yet</span>
+          <span>No photos, GIFs, docs or stickers shared yet</span>
           <button
             type="button"
             onClick={() => onOpenGallery('media')}
@@ -173,12 +158,12 @@ export const SharedMediaStripCard: React.FC<SharedMediaStripCardProps> = ({
         </div>
       )}
 
-      {/* Quick category chips (clean 2x2 grid on narrow mobile so all 4 are visible at once, wrapped pills on larger screens) */}
-      <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-1.5 pt-0.5">
+      {/* Quick category chips */}
+      <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
         <button
           type="button"
           onClick={() => onOpenGallery('media')}
-          className="inline-flex items-center justify-center sm:justify-start gap-1.5 text-xs sm:text-[11px] min-h-[36px] sm:min-h-[32px] px-2.5 py-1.5 rounded-full bg-black/[0.04] dark:bg-white/[0.05] text-secondary hover:text-primary transition-colors cursor-pointer min-w-0"
+          className="inline-flex items-center gap-1.5 text-xs sm:text-[11px] min-h-[36px] sm:min-h-[32px] px-2.5 py-1.5 rounded-full bg-black/[0.04] dark:bg-white/[0.05] text-secondary hover:text-primary transition-colors cursor-pointer min-w-0"
         >
           <ImageIcon size={13} className="text-[#00a884] shrink-0" />
           <span className="truncate">Media ({summary.media.length})</span>
@@ -186,7 +171,7 @@ export const SharedMediaStripCard: React.FC<SharedMediaStripCardProps> = ({
         <button
           type="button"
           onClick={() => onOpenGallery('docs')}
-          className="inline-flex items-center justify-center sm:justify-start gap-1.5 text-xs sm:text-[11px] min-h-[36px] sm:min-h-[32px] px-2.5 py-1.5 rounded-full bg-black/[0.04] dark:bg-white/[0.05] text-secondary hover:text-primary transition-colors cursor-pointer min-w-0"
+          className="inline-flex items-center gap-1.5 text-xs sm:text-[11px] min-h-[36px] sm:min-h-[32px] px-2.5 py-1.5 rounded-full bg-black/[0.04] dark:bg-white/[0.05] text-secondary hover:text-primary transition-colors cursor-pointer min-w-0"
         >
           <FileText size={13} className="text-[#00a884] shrink-0" />
           <span className="truncate">Docs ({summary.docs.length})</span>
@@ -194,18 +179,10 @@ export const SharedMediaStripCard: React.FC<SharedMediaStripCardProps> = ({
         <button
           type="button"
           onClick={() => onOpenGallery('stickers')}
-          className="inline-flex items-center justify-center sm:justify-start gap-1.5 text-xs sm:text-[11px] min-h-[36px] sm:min-h-[32px] px-2.5 py-1.5 rounded-full bg-black/[0.04] dark:bg-white/[0.05] text-secondary hover:text-primary transition-colors cursor-pointer min-w-0"
+          className="inline-flex items-center gap-1.5 text-xs sm:text-[11px] min-h-[36px] sm:min-h-[32px] px-2.5 py-1.5 rounded-full bg-black/[0.04] dark:bg-white/[0.05] text-secondary hover:text-primary transition-colors cursor-pointer min-w-0"
         >
           <Smile size={13} className="text-[#00a884] shrink-0" />
-          <span className="truncate">Stickers ({summary.stickers.length})</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => onOpenGallery('links')}
-          className="inline-flex items-center justify-center sm:justify-start gap-1.5 text-xs sm:text-[11px] min-h-[36px] sm:min-h-[32px] px-2.5 py-1.5 rounded-full bg-black/[0.04] dark:bg-white/[0.05] text-secondary hover:text-primary transition-colors cursor-pointer min-w-0"
-        >
-          <LinkIcon size={13} className="text-[#00a884] shrink-0" />
-          <span className="truncate">Links ({summary.links.length})</span>
+          <span className="truncate">Stickers &amp; GIFs ({summary.stickers.length})</span>
         </button>
       </div>
     </div>
@@ -322,8 +299,7 @@ export const SharedMediaGalleryModal: React.FC<SharedMediaGalleryModalProps> = (
   const tabs: Array<{ id: SharedMediaTab; label: string; count: number }> = [
     { id: 'media', label: 'Media', count: summary.media.length },
     { id: 'docs', label: 'Docs', count: summary.docs.length },
-    { id: 'stickers', label: 'Stickers', count: summary.stickers.length },
-    { id: 'links', label: 'Links', count: summary.links.length },
+    { id: 'stickers', label: 'Stickers & GIFs', count: summary.stickers.length },
   ];
 
   const modal = (
@@ -352,7 +328,7 @@ export const SharedMediaGalleryModal: React.FC<SharedMediaGalleryModalProps> = (
       </div>
 
       {/* Category Tabs */}
-      <div className="app-panel border-b app-border grid grid-cols-4 shrink-0">
+      <div className="app-panel border-b app-border grid grid-cols-[1fr_1fr_1.45fr] sm:grid-cols-3 shrink-0">
         {tabs.map(tab => {
           const isActive = activeTab === tab.id;
           return (
@@ -475,46 +451,6 @@ export const SharedMediaGalleryModal: React.FC<SharedMediaGalleryModalProps> = (
                       <Download size={18} />
                     </button>
                   </div>
-                ))}
-              </div>
-            )
-          )}
-
-          {activeTab === 'links' && (
-            summary.links.length === 0 ? (
-              <div className="py-16 text-center text-secondary space-y-2">
-                <LinkIcon size={36} className="mx-auto opacity-35" />
-                <p className="text-sm font-medium text-primary">No shared links yet</p>
-                <p className="text-xs">Links shared inside messages will appear here.</p>
-              </div>
-            ) : (
-              <div className="space-y-2">
-                {summary.links.map(link => (
-                  <a
-                    key={link.id}
-                    href={link.url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="app-panel border app-border rounded-xl p-3 sm:p-3.5 min-h-[60px] flex items-center justify-between gap-3 overflow-hidden hover:border-[#00a884]/50 transition-colors shadow-xs"
-                  >
-                    <div className="flex items-center gap-3 flex-1 min-w-0">
-                      <div className="w-10 h-10 rounded-lg bg-blue-500/10 text-blue-500 flex items-center justify-center shrink-0">
-                        <LinkIcon size={18} />
-                      </div>
-                      <div className="min-w-0">
-                        <p className="text-xs font-semibold text-[#00a884] truncate">
-                          {link.hostname || link.url}
-                        </p>
-                        <p className="text-sm text-primary truncate">{link.url}</p>
-                        <p className="text-[11px] text-secondary truncate">
-                          {link.senderName}
-                          {showChatBadge ? ` in ${link.chatName}` : ''}
-                          {link.date ? ` · ${link.date}` : ''}
-                        </p>
-                      </div>
-                    </div>
-                    <ExternalLink size={16} className="text-secondary shrink-0" />
-                  </a>
                 ))}
               </div>
             )

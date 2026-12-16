@@ -1258,7 +1258,7 @@ export const ProfilePanel: React.FC<ProfilePanelProps> = ({
           )}
         </div>
 
-        {/* Media, Links, Docs & Stickers Card */}
+        {/* Media, Docs & Stickers Card */}
         <SharedMediaStripCard
           summary={sharedMediaSummary}
           onOpenGallery={(tab) => setSharedGalleryTab(tab || 'media')}
@@ -3423,7 +3423,7 @@ export const ProfilePanel: React.FC<ProfilePanelProps> = ({
       {sharedGalleryTab && (
         <SharedMediaGalleryModal
           title={formData.name}
-          subtitle="Media, links, docs & stickers"
+          subtitle="Media, docs, stickers & GIFs"
           summary={sharedMediaSummary}
           initialTab={sharedGalleryTab}
           onClose={() => setSharedGalleryTab(null)}

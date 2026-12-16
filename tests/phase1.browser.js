@@ -1,6 +1,6 @@
 // Isolated browser regression for Phase 1 (1A–1D):
 // 1. Outgoing voice note keeps roleplay caption separate from transcript
-// 2. Persona Profile shows "Media, links and docs" card, opens tabbed Gallery & fullscreen Profile picture close-up viewer with Paste Link update
+// 2. Persona Profile shows "Media, docs & stickers" card, opens tabbed Gallery & fullscreen Profile picture close-up viewer with Paste Link update
 // 3. User Profile shows cross-chat shared media strip & fullscreen Profile picture viewer
 // 4. Replicated voice mode toggle cleanly overrides conflicting Voice Design flag
 async (page) => {
@@ -124,24 +124,22 @@ async (page) => {
       throw new Error(`Expected exactly 1 "View Transcript" button (incoming only), found ${transcriptButtons}`);
     }
 
-    // 1D Check (Persona Contact Info): Open ProfilePanel -> verify Media, links and docs card & Profile picture close-up viewer
+    // 1D Check (Persona Contact Info): Open ProfilePanel -> verify Media, docs & stickers card & Profile picture close-up viewer
     step = 'persona-profile-open';
     await screen.locator('header').getByText('Maya', { exact: true }).first().click();
-    await screen.getByText('Media, links and docs', { exact: true }).waitFor();
+    await screen.getByText('Media, docs & stickers', { exact: true }).waitFor();
     await screen.getByRole('button', { name: /Media \(1\)/ }).waitFor();
     await screen.getByRole('button', { name: /Docs \(1\)/ }).waitFor();
-    await screen.getByRole('button', { name: /Stickers \(1\)/ }).waitFor();
-    await screen.getByRole('button', { name: /Links \(1\)/ }).waitFor();
+    await screen.getByRole('button', { name: /Stickers & GIFs \(1\)/ }).waitFor();
 
-    // Open Tabbed Gallery and check Docs & Links tabs
+    // Open Tabbed Gallery and check Docs & Stickers tabs
     step = 'shared-gallery-tabs';
     await screen.getByRole('button', { name: /Media \(1\)/ }).click();
     const gallery = screen.locator('[data-shared-media-gallery="true"]');
     await gallery.waitFor();
     await gallery.getByRole('button', { name: /Docs\s*1/ }).click();
     await gallery.getByText('itinerary.pdf', { exact: true }).waitFor();
-    await gallery.getByRole('button', { name: /Links\s*1/ }).click();
-    await gallery.getByText('https://example.com/cafe-spot', { exact: true }).waitFor();
+    await gallery.getByRole('button', { name: /Stickers & GIFs\s*1/ }).click();
     await gallery.getByRole('button', { name: 'Close shared media gallery', exact: true }).click();
 
     // Open Persona Fullscreen Profile picture close-up viewer & paste image link
@@ -161,7 +159,7 @@ async (page) => {
     step = 'user-profile-check';
     await screen.getByTitle('More options', { exact: true }).click();
     await screen.getByRole('button', { name: 'Your profile', exact: true }).click();
-    await screen.getByText('Media, links and docs', { exact: true }).waitFor();
+    await screen.getByText('Media, docs & stickers', { exact: true }).waitFor();
     await screen.getByAltText('My Profile', { exact: true }).click();
     await screen.locator('[data-profile-picture-viewer="true"]').waitFor();
     await screen.locator('[data-profile-picture-viewer="true"]').getByRole('button', { name: 'Close profile picture', exact: true }).click();

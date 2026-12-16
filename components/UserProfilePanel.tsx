@@ -482,11 +482,11 @@ export const UserProfilePanel: React.FC<UserProfilePanelProps> = ({
           )}
         </div>
 
-        {/* Media, Links, Docs & Stickers Across Chats */}
+        {/* Media, Docs & Stickers Across Chats */}
         <SharedMediaStripCard
           summary={sharedMediaSummary}
           onOpenGallery={(tab) => setSharedGalleryTab(tab || 'media')}
-          title="Media, links and docs"
+          title="Media, docs & stickers"
         />
 
         {/* Profile Details Form */}
@@ -932,7 +932,7 @@ export const UserProfilePanel: React.FC<UserProfilePanelProps> = ({
 
       {sharedGalleryTab && (
         <SharedMediaGalleryModal
-          title="Media, links and docs"
+          title="Media, docs & stickers"
           subtitle="Across all chats"
           summary={sharedMediaSummary}
           initialTab={sharedGalleryTab}
