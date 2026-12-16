@@ -40,7 +40,7 @@ export const ImageLightboxModal: React.FC<ImageLightboxModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-[9999] bg-black/95 backdrop-blur-sm flex flex-col justify-between p-2 sm:p-4 select-none animate-in fade-in duration-200"
+      className="fixed inset-0 h-[100dvh] z-[9999] bg-black/95 backdrop-blur-sm flex flex-col justify-between p-2 sm:p-4 pt-[max(env(safe-area-inset-top),8px)] pb-[max(env(safe-area-inset-bottom),12px)] overscroll-contain select-none animate-in fade-in duration-200"
       onClick={onClose}
     >
       {/* Top Bar */}
@@ -48,26 +48,26 @@ export const ImageLightboxModal: React.FC<ImageLightboxModalProps> = ({
         className="flex items-center justify-between px-2 sm:px-4 py-2 z-10"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex flex-col text-white">
-          <span className="font-semibold text-sm sm:text-base">
+        <div className="flex flex-col text-white min-w-0 pr-2">
+          <span className="font-semibold text-sm sm:text-base truncate">
             {senderName || (isVideo ? 'Video' : 'Photo')}
           </span>
           {timestamp && (
-            <span className="text-xs text-white/60">{timestamp}</span>
+            <span className="text-xs text-white/60 truncate">{timestamp}</span>
           )}
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-1.5 sm:gap-3 shrink-0">
           <button
             onClick={handleDownload}
-            className="p-2 rounded-full bg-white/10 hover:bg-white/20 text-white transition-colors cursor-pointer"
+            className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-full bg-white/10 hover:bg-white/20 text-white transition-colors cursor-pointer"
             title={isVideo ? "Download video" : "Download photo"}
           >
             <Download size={20} />
           </button>
           <button
             onClick={onClose}
-            className="p-2 rounded-full bg-white/10 hover:bg-white/20 text-white transition-colors cursor-pointer"
+            className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-full bg-white/10 hover:bg-white/20 text-white transition-colors cursor-pointer"
             title="Close"
           >
             <X size={20} />
@@ -86,14 +86,14 @@ export const ImageLightboxModal: React.FC<ImageLightboxModalProps> = ({
             controls
             autoPlay
             playsInline
-            className="max-w-full max-h-[78vh] sm:max-h-[82vh] object-contain rounded-xl shadow-2xl cursor-default"
+            className="max-w-full max-h-full object-contain rounded-xl shadow-2xl cursor-default"
             onClick={(e) => e.stopPropagation()}
           />
         ) : (
           <img
             src={src}
             alt={caption || 'Full screen view'}
-            className="max-w-full max-h-[78vh] sm:max-h-[82vh] object-contain rounded-xl shadow-2xl cursor-default transition-all duration-300"
+            className="max-w-full max-h-full object-contain rounded-xl shadow-2xl cursor-default transition-all duration-300"
             onClick={(e) => e.stopPropagation()}
           />
         )}

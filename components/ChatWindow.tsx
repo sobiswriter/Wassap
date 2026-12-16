@@ -214,9 +214,9 @@ const DateMemoryModal: React.FC<{
         : `${chat.name}'s Recollection of Events`;
 
   return (
-    <div className="absolute inset-0 z-[80] bg-black/50 backdrop-blur-[2px] flex items-center justify-center p-4">
-      <div className="app-panel border app-border shadow-2xl rounded-xl w-full max-w-[440px] overflow-hidden text-primary animate-in fade-in zoom-in-95 duration-150">
-        <div className="app-header border-b app-border px-4 py-3.5 flex items-center justify-between">
+    <div className="fixed inset-0 h-[100dvh] z-[80] bg-black/50 backdrop-blur-[2px] flex items-center justify-center p-2.5 sm:p-4 overscroll-contain">
+      <div className="app-panel border app-border shadow-2xl rounded-xl w-full max-w-[440px] max-h-[90dvh] flex flex-col overflow-hidden text-primary animate-in fade-in zoom-in-95 duration-150">
+        <div className="app-header border-b app-border px-3.5 sm:px-4 py-3 flex items-center justify-between shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-8 h-8 rounded-full bg-[#21c063]/10 text-[#21c063] flex items-center justify-center shrink-0">
               <Sparkles size={16} />
@@ -230,12 +230,12 @@ const DateMemoryModal: React.FC<{
               </p>
             </div>
           </div>
-          <button aria-label="Close diary" onClick={onCancel} className="p-1.5 rounded-full hover:bg-black/5 dark:hover:bg-white/5 text-secondary transition-colors">
+          <button aria-label="Close diary" onClick={onCancel} className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-full hover:bg-black/5 dark:hover:bg-white/5 text-secondary transition-colors shrink-0">
             <X size={18} />
           </button>
         </div>
 
-        <div className="p-4 space-y-3.5 max-h-[80vh] overflow-y-auto">
+        <div className="p-3.5 sm:p-4 space-y-3.5 flex-1 min-h-0 overflow-y-auto overscroll-contain">
           <div>
             <label className="text-[calc(var(--msg-font-size)-3px)] text-secondary uppercase font-bold tracking-wider mb-1 block">
               {isMultiDay ? 'Recollection Title' : 'Diary Entry Title'}

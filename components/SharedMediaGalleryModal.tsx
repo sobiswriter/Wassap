@@ -69,7 +69,7 @@ const StripMediaThumb: React.FC<MediaThumbProps & { onOpen: (tab: SharedMediaTab
     <button
       type="button"
       onClick={() => onOpen(item.category, resolved)}
-      className="relative w-[74px] h-[74px] rounded-lg overflow-hidden shrink-0 bg-black/5 dark:bg-white/5 border app-border hover:opacity-90 active:scale-95 transition-all cursor-pointer flex items-center justify-center group"
+      className="relative w-[70px] h-[70px] sm:w-[74px] sm:h-[74px] rounded-lg overflow-hidden shrink-0 snap-start bg-black/5 dark:bg-white/5 border app-border hover:opacity-90 active:scale-95 transition-all cursor-pointer flex items-center justify-center group"
       title={item.fileName || item.textSnippet || 'Open shared item'}
     >
       {item.category === 'docs' ? (
@@ -122,23 +122,23 @@ export const SharedMediaStripCard: React.FC<SharedMediaStripCardProps> = ({
   title = 'Media, links and docs',
 }) => {
   return (
-    <div className="mt-2 app-panel px-6 py-4 shadow-sm border-b app-border space-y-3">
+    <div className="mt-2 app-panel px-4 sm:px-6 py-4 shadow-sm border-b app-border space-y-3">
       <button
         type="button"
         onClick={() => onOpenGallery('media')}
-        className="w-full flex items-center justify-between text-left group cursor-pointer"
+        className="w-full min-h-[36px] flex items-center justify-between text-left group cursor-pointer"
       >
         <span className="text-[calc(var(--msg-font-size)-1px)] font-medium text-secondary group-hover:text-primary transition-colors">
           {title}
         </span>
-        <span className="flex items-center gap-1 text-[calc(var(--msg-font-size)-1px)] font-medium text-secondary group-hover:text-[#21c063] transition-colors">
+        <span className="flex items-center gap-1 text-[calc(var(--msg-font-size)-1px)] font-medium text-secondary group-hover:text-[#21c063] transition-colors shrink-0">
           <span>{summary.totalCount}</span>
           <ChevronRight size={17} />
         </span>
       </button>
 
       {summary.stripItems.length > 0 ? (
-        <div className="flex items-center gap-2 overflow-x-auto pb-1 scrollbar-thin">
+        <div className="flex items-center gap-2 overflow-x-auto pb-1 touch-pan-x snap-x snap-mandatory scrollbar-thin">
           {summary.stripItems.map(item => (
             <StripMediaThumb
               key={item.id}
@@ -155,7 +155,7 @@ export const SharedMediaStripCard: React.FC<SharedMediaStripCardProps> = ({
           <button
             type="button"
             onClick={() => onOpenGallery('links')}
-            className="text-[#00a884] font-medium hover:underline cursor-pointer"
+            className="text-[#00a884] font-medium hover:underline cursor-pointer py-1 px-2"
           >
             Open Links
           </button>
@@ -166,46 +166,46 @@ export const SharedMediaStripCard: React.FC<SharedMediaStripCardProps> = ({
           <button
             type="button"
             onClick={() => onOpenGallery('media')}
-            className="text-[#00a884] font-medium hover:underline cursor-pointer"
+            className="text-[#00a884] font-medium hover:underline cursor-pointer py-1 px-2 shrink-0"
           >
             Browse
           </button>
         </div>
       )}
 
-      {/* Quick category chips */}
-      <div className="flex flex-wrap gap-1.5 pt-0.5">
+      {/* Quick category chips (clean 2x2 grid on narrow mobile so all 4 are visible at once, wrapped pills on larger screens) */}
+      <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-1.5 pt-0.5">
         <button
           type="button"
           onClick={() => onOpenGallery('media')}
-          className="inline-flex items-center gap-1 text-[11px] px-2.5 py-1 rounded-full bg-black/[0.04] dark:bg-white/[0.05] text-secondary hover:text-primary transition-colors cursor-pointer"
+          className="inline-flex items-center justify-center sm:justify-start gap-1.5 text-xs sm:text-[11px] min-h-[36px] sm:min-h-[32px] px-2.5 py-1.5 rounded-full bg-black/[0.04] dark:bg-white/[0.05] text-secondary hover:text-primary transition-colors cursor-pointer min-w-0"
         >
-          <ImageIcon size={12} className="text-[#00a884]" />
-          <span>Media ({summary.media.length})</span>
+          <ImageIcon size={13} className="text-[#00a884] shrink-0" />
+          <span className="truncate">Media ({summary.media.length})</span>
         </button>
         <button
           type="button"
           onClick={() => onOpenGallery('docs')}
-          className="inline-flex items-center gap-1 text-[11px] px-2.5 py-1 rounded-full bg-black/[0.04] dark:bg-white/[0.05] text-secondary hover:text-primary transition-colors cursor-pointer"
+          className="inline-flex items-center justify-center sm:justify-start gap-1.5 text-xs sm:text-[11px] min-h-[36px] sm:min-h-[32px] px-2.5 py-1.5 rounded-full bg-black/[0.04] dark:bg-white/[0.05] text-secondary hover:text-primary transition-colors cursor-pointer min-w-0"
         >
-          <FileText size={12} className="text-[#00a884]" />
-          <span>Docs ({summary.docs.length})</span>
+          <FileText size={13} className="text-[#00a884] shrink-0" />
+          <span className="truncate">Docs ({summary.docs.length})</span>
         </button>
         <button
           type="button"
           onClick={() => onOpenGallery('stickers')}
-          className="inline-flex items-center gap-1 text-[11px] px-2.5 py-1 rounded-full bg-black/[0.04] dark:bg-white/[0.05] text-secondary hover:text-primary transition-colors cursor-pointer"
+          className="inline-flex items-center justify-center sm:justify-start gap-1.5 text-xs sm:text-[11px] min-h-[36px] sm:min-h-[32px] px-2.5 py-1.5 rounded-full bg-black/[0.04] dark:bg-white/[0.05] text-secondary hover:text-primary transition-colors cursor-pointer min-w-0"
         >
-          <Smile size={12} className="text-[#00a884]" />
-          <span>Stickers ({summary.stickers.length})</span>
+          <Smile size={13} className="text-[#00a884] shrink-0" />
+          <span className="truncate">Stickers ({summary.stickers.length})</span>
         </button>
         <button
           type="button"
           onClick={() => onOpenGallery('links')}
-          className="inline-flex items-center gap-1 text-[11px] px-2.5 py-1 rounded-full bg-black/[0.04] dark:bg-white/[0.05] text-secondary hover:text-primary transition-colors cursor-pointer"
+          className="inline-flex items-center justify-center sm:justify-start gap-1.5 text-xs sm:text-[11px] min-h-[36px] sm:min-h-[32px] px-2.5 py-1.5 rounded-full bg-black/[0.04] dark:bg-white/[0.05] text-secondary hover:text-primary transition-colors cursor-pointer min-w-0"
         >
-          <LinkIcon size={12} className="text-[#00a884]" />
-          <span>Links ({summary.links.length})</span>
+          <LinkIcon size={13} className="text-[#00a884] shrink-0" />
+          <span className="truncate">Links ({summary.links.length})</span>
         </button>
       </div>
     </div>
@@ -329,15 +329,15 @@ export const SharedMediaGalleryModal: React.FC<SharedMediaGalleryModalProps> = (
   const modal = (
     <div
       data-shared-media-gallery="true"
-      className="fixed inset-0 z-[4800] bg-[#f0f2f5] dark:bg-[#0b141a] text-primary flex flex-col animate-in fade-in duration-150"
+      className="fixed inset-0 h-[100dvh] z-[4800] bg-[#f0f2f5] dark:bg-[#0b141a] text-primary flex flex-col overscroll-contain animate-in fade-in duration-150"
     >
       {/* Top Bar */}
-      <div className="app-header border-b app-border px-4 py-3 pt-[max(env(safe-area-inset-top),12px)] flex items-center gap-4 shrink-0">
+      <div className="app-header border-b app-border px-2.5 sm:px-4 py-2.5 pt-[max(env(safe-area-inset-top),10px)] flex items-center gap-2 sm:gap-4 shrink-0">
         <button
           type="button"
           aria-label="Close shared media gallery"
           onClick={onClose}
-          className="p-2 -ml-1 rounded-full hover:bg-black/5 dark:hover:bg-white/10 text-secondary hover:text-primary active:scale-90 transition-all cursor-pointer"
+          className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-full hover:bg-black/5 dark:hover:bg-white/10 text-secondary hover:text-primary active:scale-90 transition-all cursor-pointer shrink-0"
         >
           <ArrowLeft size={21} />
         </button>
@@ -360,14 +360,14 @@ export const SharedMediaGalleryModal: React.FC<SharedMediaGalleryModalProps> = (
               key={tab.id}
               type="button"
               onClick={() => setActiveTab(tab.id)}
-              className={`py-3 px-2 text-xs font-semibold tracking-wide transition-colors border-b-2 cursor-pointer flex items-center justify-center gap-1 ${
+              className={`min-h-[46px] py-2.5 px-1 sm:px-2 text-[11px] sm:text-xs font-semibold tracking-tight sm:tracking-wide transition-colors border-b-2 cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap overflow-hidden ${
                 isActive
                   ? 'border-[#00a884] text-[#00a884]'
                   : 'border-transparent text-secondary hover:text-primary'
               }`}
             >
-              <span>{tab.label}</span>
-              <span className={`text-[10px] px-1.5 py-0.5 rounded-full ${isActive ? 'bg-[#00a884]/15 text-[#00a884]' : 'bg-black/5 dark:bg-white/5 text-secondary'}`}>
+              <span className="truncate">{tab.label}</span>
+              <span className={`text-[10px] px-1.5 py-0.5 rounded-full shrink-0 ${isActive ? 'bg-[#00a884]/15 text-[#00a884]' : 'bg-black/5 dark:bg-white/5 text-secondary'}`}>
                 {tab.count}
               </span>
             </button>
@@ -376,7 +376,7 @@ export const SharedMediaGalleryModal: React.FC<SharedMediaGalleryModalProps> = (
       </div>
 
       {/* Body Content */}
-      <div className="flex-1 overflow-y-auto p-3 sm:p-5">
+      <div className="flex-1 overflow-y-auto overscroll-contain p-3 sm:p-5 pb-[max(env(safe-area-inset-bottom),24px)]">
         <div className="max-w-4xl mx-auto">
           {activeTab === 'media' && (
             summary.media.length === 0 ? (
@@ -469,7 +469,7 @@ export const SharedMediaGalleryModal: React.FC<SharedMediaGalleryModalProps> = (
                     <button
                       type="button"
                       onClick={() => void handleDownloadDoc(doc)}
-                      className="p-2.5 rounded-full hover:bg-black/5 dark:hover:bg-white/10 text-[#00a884] transition-colors cursor-pointer shrink-0"
+                      className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-full hover:bg-black/5 dark:hover:bg-white/10 text-[#00a884] transition-colors cursor-pointer shrink-0"
                       title="Download document"
                     >
                       <Download size={18} />
@@ -495,9 +495,9 @@ export const SharedMediaGalleryModal: React.FC<SharedMediaGalleryModalProps> = (
                     href={link.url}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="app-panel border app-border rounded-xl p-3.5 flex items-center justify-between gap-3 hover:border-[#00a884]/50 transition-colors shadow-xs"
+                    className="app-panel border app-border rounded-xl p-3 sm:p-3.5 min-h-[60px] flex items-center justify-between gap-3 overflow-hidden hover:border-[#00a884]/50 transition-colors shadow-xs"
                   >
-                    <div className="flex items-center gap-3 min-w-0">
+                    <div className="flex items-center gap-3 flex-1 min-w-0">
                       <div className="w-10 h-10 rounded-lg bg-blue-500/10 text-blue-500 flex items-center justify-center shrink-0">
                         <LinkIcon size={18} />
                       </div>

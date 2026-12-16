@@ -881,7 +881,7 @@ export const ProfilePanel: React.FC<ProfilePanelProps> = ({
     : [];
 
   return (
-    <div data-app-panel="Contact info" className={`fixed inset-0 z-[3500] md:static md:w-[400px] md:h-full md:z-auto app-header border-l app-border flex flex-col animate-in slide-in-from-right duration-300 overflow-hidden ${closing ? 'mobile-panel-closing' : ''}`}>
+    <div data-app-panel="Contact info" className={`fixed inset-0 h-[100dvh] z-[3500] md:static md:w-[400px] md:h-full md:z-auto app-header border-l app-border flex flex-col overscroll-contain animate-in slide-in-from-right duration-300 overflow-hidden ${closing ? 'mobile-panel-closing' : ''}`}>
       {showDeleteModal && (
         <ConfirmationModal
           title={chat.isGroup ? "Exit group?" : "Delete this persona?"}
@@ -1178,16 +1178,16 @@ export const ProfilePanel: React.FC<ProfilePanelProps> = ({
         </div>
       </div>
 
-      <div className="flex-1 overflow-y-auto">
+      <div className="flex-1 overflow-y-auto overscroll-contain pb-[max(env(safe-area-inset-bottom),24px)]">
         {/* Avatar Section */}
-        <div className="app-panel flex flex-col items-center py-7 shadow-sm border-b app-border relative overflow-hidden">
-          <div className="relative group mb-4">
+        <div className="app-panel flex flex-col items-center py-5 sm:py-7 shadow-sm border-b app-border relative overflow-hidden">
+          <div className="relative group mb-3.5 sm:mb-4">
             <img
               src={formData.avatar}
               alt={formData.name}
               onClick={() => setShowAvatarViewer(true)}
               title="View profile picture"
-              className="w-44 h-44 rounded-full object-cover shadow-md border-4 border-white dark:border-[#222d34] cursor-pointer hover:brightness-95 transition-all"
+              className="w-32 h-32 sm:w-44 sm:h-44 rounded-full object-cover shadow-md border-4 border-white dark:border-[#222d34] cursor-pointer hover:brightness-95 transition-all"
             />
             <button
               type="button"
@@ -1197,24 +1197,24 @@ export const ProfilePanel: React.FC<ProfilePanelProps> = ({
               }}
               aria-label="Upload profile picture"
               title="Upload new photo"
-              className="absolute bottom-2 right-2 w-10 h-10 rounded-full bg-[#21c063] hover:bg-[#00a884] text-white flex items-center justify-center shadow-lg border-2 border-white dark:border-[#111b21] active:scale-90 transition-transform cursor-pointer"
+              className="absolute bottom-1 right-1 sm:bottom-2 sm:right-2 w-10 h-10 rounded-full bg-[#21c063] hover:bg-[#00a884] text-white flex items-center justify-center shadow-lg border-2 border-white dark:border-[#111b21] active:scale-90 transition-transform cursor-pointer"
             >
               <Camera size={18} />
             </button>
             <input type="file" ref={fileInputRef} className="hidden" accept="image/*" onChange={handleFileChange} />
           </div>
 
-          <h3 className="text-[calc(var(--msg-font-size)+5.5px)] text-primary font-normal text-center px-4">{formData.name}</h3>
+          <h3 className="text-[calc(var(--msg-font-size)+5px)] sm:text-[calc(var(--msg-font-size)+5.5px)] text-primary font-normal text-center px-4">{formData.name}</h3>
           <p className="text-secondary text-[calc(var(--msg-font-size)-0.5px)] mt-1">{chat.isGroup ? `Group · ${groupMembers.length + 1} participants` : (chat.status || 'online')}</p>
 
           {/* Compact 1-tap photo actions (works identically on mobile touch & desktop) */}
-          <div className="flex items-center justify-center gap-2 mt-4">
+          <div className="flex flex-wrap items-center justify-center gap-2 mt-3.5 px-4">
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
-              className="inline-flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 rounded-full border app-border hover:bg-black/5 dark:hover:bg-white/5 text-primary transition-colors cursor-pointer"
+              className="inline-flex items-center gap-1.5 text-xs font-medium min-h-[40px] px-3.5 py-2 rounded-full border app-border hover:bg-black/5 dark:hover:bg-white/5 text-primary transition-colors cursor-pointer"
             >
-              <Camera size={13} className="text-[#21c063]" />
+              <Camera size={14} className="text-[#21c063] shrink-0" />
               <span>Upload Photo</span>
             </button>
             <button
@@ -1223,24 +1223,24 @@ export const ProfilePanel: React.FC<ProfilePanelProps> = ({
                 setShowUrlInput(prev => !prev);
                 setAvatarUrlError(null);
               }}
-              className={`inline-flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 rounded-full border transition-colors cursor-pointer ${
+              className={`inline-flex items-center gap-1.5 text-xs font-medium min-h-[40px] px-3.5 py-2 rounded-full border transition-colors cursor-pointer ${
                 showUrlInput
                   ? 'border-[#21c063] bg-[#21c063]/10 text-[#00a884]'
                   : 'app-border hover:bg-black/5 dark:hover:bg-white/5 text-primary'
               }`}
             >
-              <LinkIcon size={13} className="text-[#21c063]" />
+              <LinkIcon size={14} className="text-[#21c063] shrink-0" />
               <span>Link URL</span>
             </button>
           </div>
 
           {showUrlInput && (
-            <div className="w-full px-8 mt-4">
+            <div className="w-full px-4 sm:px-8 mt-4">
               <div className="flex items-center gap-2 border-b border-[#21c063] pb-1">
                 <Globe size={16} className="text-[#21c063] shrink-0" />
                 <input
                   type="url"
-                  className="flex-1 outline-none text-[calc(var(--msg-font-size)-0.5px)] bg-transparent text-primary px-1 font-medium"
+                  className="flex-1 min-w-0 outline-none text-base sm:text-[calc(var(--msg-font-size)-0.5px)] bg-transparent text-primary px-1 font-medium"
                   placeholder="Paste image URL (https://...)..."
                   value={urlValue}
                   onChange={(e) => {
@@ -1249,7 +1249,7 @@ export const ProfilePanel: React.FC<ProfilePanelProps> = ({
                   }}
                   onKeyDown={(e) => e.key === 'Enter' && handleApplyUrl()}
                 />
-                <button type="button" onClick={handleApplyUrl} className="text-[#21c063] cursor-pointer" title="Apply image URL"><Check size={18} strokeWidth={3} /></button>
+                <button type="button" onClick={handleApplyUrl} className="min-w-[40px] min-h-[40px] flex items-center justify-center text-[#21c063] cursor-pointer shrink-0" title="Apply image URL"><Check size={18} strokeWidth={3} /></button>
               </div>
               {avatarUrlError && (
                 <p className="text-[11px] text-red-500 mt-1">{avatarUrlError}</p>
@@ -2405,7 +2405,7 @@ export const ProfilePanel: React.FC<ProfilePanelProps> = ({
                                     setFormData(p => ({ ...p, voiceSettings: updatedVoiceSettings }));
                                     onUpdate({ voiceSettings: updatedVoiceSettings });
                                   }}
-                                  className="w-full bg-white dark:bg-[#111b21] border app-border focus:border-blue-500 rounded-lg px-3 py-2 text-xs outline-none text-primary cursor-pointer shadow-sm transition-colors"
+                                  className="flex-1 min-w-0 bg-white dark:bg-[#111b21] border app-border focus:border-blue-500 rounded-lg px-3 py-2 text-xs outline-none text-primary cursor-pointer shadow-sm transition-colors"
                                 >
                                   <option value="">-- Choose a cloned voice ({replicatedVoices.length} available) --</option>
                                   {replicatedVoices.map(v => (
@@ -2427,7 +2427,7 @@ export const ProfilePanel: React.FC<ProfilePanelProps> = ({
                                         <button
                                           type="button"
                                           onClick={() => playAudioPreview(repAudioPreview, currentVoice.id)}
-                                          className="p-2 text-[#21c063] hover:bg-[#21c063]/10 rounded-lg transition-colors shrink-0"
+                                          className="min-w-[40px] min-h-[40px] flex items-center justify-center text-[#21c063] hover:bg-[#21c063]/10 rounded-lg transition-colors shrink-0"
                                           title={playingPreviewVoiceId === currentVoice.id ? "Stop sample preview" : "Listen to reference audio"}
                                         >
                                           {playingPreviewVoiceId === currentVoice.id ? <Square size={16} fill="currentColor" /> : <Play size={16} fill="currentColor" />}
@@ -2439,7 +2439,7 @@ export const ProfilePanel: React.FC<ProfilePanelProps> = ({
                                   <button
                                     type="button"
                                     onClick={(e) => handleDeleteCustomVoice(formData.voiceSettings!.replicatedVoiceId!, e)}
-                                    className="p-2 text-red-500 hover:bg-red-500/10 rounded-lg transition-colors shrink-0"
+                                    className="min-w-[40px] min-h-[40px] flex items-center justify-center text-red-500 hover:bg-red-500/10 rounded-lg transition-colors shrink-0"
                                     title="Delete this saved voice"
                                   >
                                     <Trash2 size={16} />
@@ -2456,7 +2456,7 @@ export const ProfilePanel: React.FC<ProfilePanelProps> = ({
                                   const repVoice = customVoices.find(v => v.id === formData.voiceSettings?.replicatedVoiceId);
                                   handleTestDesignedVoiceNote(repVoice, 'replicated');
                                 }}
-                                className="w-full flex items-center justify-center gap-1.5 text-xs text-white bg-blue-600 hover:bg-blue-700 py-1.5 px-3 rounded-lg font-medium shadow-sm transition-all disabled:opacity-50"
+                                className="w-full min-h-[40px] flex items-center justify-center gap-1.5 text-xs text-white bg-blue-600 hover:bg-blue-700 py-2 px-3 rounded-lg font-medium shadow-sm transition-all disabled:opacity-50"
                               >
                                 {isTestingVoiceNote ? (
                                   <>
@@ -2518,25 +2518,25 @@ export const ProfilePanel: React.FC<ProfilePanelProps> = ({
                                   Clean speech of the voice you want to clone without background music or noise.
                                 </p>
 
-                                <div className="grid grid-cols-2 gap-2">
+                                <div className="grid grid-cols-1 min-[400px]:grid-cols-2 gap-2">
                                   {/* Mic Button */}
                                   {!isRecordingReplication ? (
                                     <button
                                       type="button"
                                       onClick={startRecordingReplicationAudio}
-                                      className="flex items-center justify-center gap-1.5 py-2 px-3 rounded border app-border hover:bg-black/5 dark:hover:bg-white/5 text-xs text-primary transition-colors shadow-sm"
+                                      className="min-w-0 min-h-[42px] flex items-center justify-center gap-1.5 py-2 px-2 sm:px-3 rounded border app-border hover:bg-black/5 dark:hover:bg-white/5 text-xs text-primary transition-colors shadow-sm"
                                     >
-                                      <Mic size={14} className="text-red-500" />
-                                      <span>Record Mic</span>
+                                      <Mic size={14} className="text-red-500 shrink-0" />
+                                      <span className="truncate">Record Mic</span>
                                     </button>
                                   ) : (
                                     <button
                                       type="button"
                                       onClick={stopRecordingReplicationAudio}
-                                      className="flex items-center justify-center gap-1.5 py-2 px-3 rounded bg-red-500 text-white text-xs font-medium animate-pulse shadow-sm"
+                                      className="min-w-0 min-h-[42px] flex items-center justify-center gap-1.5 py-2 px-2 sm:px-3 rounded bg-red-500 text-white text-xs font-medium animate-pulse shadow-sm"
                                     >
-                                      <Square size={12} fill="currentColor" />
-                                      <span>Stop ({recordingDuration}s)</span>
+                                      <Square size={12} fill="currentColor" className="shrink-0" />
+                                      <span className="truncate">Stop ({recordingDuration}s)</span>
                                     </button>
                                   )}
 
@@ -2551,10 +2551,10 @@ export const ProfilePanel: React.FC<ProfilePanelProps> = ({
                                   <button
                                     type="button"
                                     onClick={() => replicationFileInputRef.current?.click()}
-                                    className="flex items-center justify-center gap-1.5 py-2 px-3 rounded border app-border hover:bg-black/5 dark:hover:bg-white/5 text-xs text-primary transition-colors shadow-sm"
+                                    className="min-w-0 min-h-[42px] flex items-center justify-center gap-1.5 py-2 px-2 sm:px-3 rounded border app-border hover:bg-black/5 dark:hover:bg-white/5 text-xs text-primary transition-colors shadow-sm"
                                   >
-                                    <Upload size={14} className="text-blue-500" />
-                                    <span>Upload File</span>
+                                    <Upload size={14} className="text-blue-500 shrink-0" />
+                                    <span className="truncate">Upload File</span>
                                   </button>
                                 </div>
 
@@ -2620,25 +2620,25 @@ export const ProfilePanel: React.FC<ProfilePanelProps> = ({
                                   </div>
                                 </div>
 
-                                <div className="grid grid-cols-2 gap-2">
+                                <div className="grid grid-cols-1 min-[400px]:grid-cols-2 gap-2">
                                   {/* Consent Mic Button */}
                                   {!isRecordingConsent ? (
                                     <button
                                       type="button"
                                       onClick={startRecordingConsentAudio}
-                                      className="flex items-center justify-center gap-1.5 py-2 px-3 rounded border app-border bg-white dark:bg-[#111b21] hover:bg-black/5 dark:hover:bg-white/5 text-xs text-primary transition-colors shadow-sm"
+                                      className="min-w-0 min-h-[42px] flex items-center justify-center gap-1.5 py-2 px-2 sm:px-3 rounded border app-border bg-white dark:bg-[#111b21] hover:bg-black/5 dark:hover:bg-white/5 text-xs text-primary transition-colors shadow-sm"
                                     >
-                                      <Mic size={14} className="text-red-500" />
-                                      <span>Record Consent</span>
+                                      <Mic size={14} className="text-red-500 shrink-0" />
+                                      <span className="truncate">Record Consent</span>
                                     </button>
                                   ) : (
                                     <button
                                       type="button"
                                       onClick={stopRecordingConsentAudio}
-                                      className="flex items-center justify-center gap-1.5 py-2 px-3 rounded bg-red-500 text-white text-xs font-medium animate-pulse shadow-sm"
+                                      className="min-w-0 min-h-[42px] flex items-center justify-center gap-1.5 py-2 px-2 sm:px-3 rounded bg-red-500 text-white text-xs font-medium animate-pulse shadow-sm"
                                     >
-                                      <Square size={12} fill="currentColor" />
-                                      <span>Stop ({consentRecordingDuration}s)</span>
+                                      <Square size={12} fill="currentColor" className="shrink-0" />
+                                      <span className="truncate">Stop ({consentRecordingDuration}s)</span>
                                     </button>
                                   )}
 
@@ -2653,10 +2653,10 @@ export const ProfilePanel: React.FC<ProfilePanelProps> = ({
                                   <button
                                     type="button"
                                     onClick={() => consentFileInputRef.current?.click()}
-                                    className="flex items-center justify-center gap-1.5 py-2 px-3 rounded border app-border bg-white dark:bg-[#111b21] hover:bg-black/5 dark:hover:bg-white/5 text-xs text-primary transition-colors shadow-sm"
+                                    className="min-w-0 min-h-[42px] flex items-center justify-center gap-1.5 py-2 px-2 sm:px-3 rounded border app-border bg-white dark:bg-[#111b21] hover:bg-black/5 dark:hover:bg-white/5 text-xs text-primary transition-colors shadow-sm"
                                   >
-                                    <Upload size={14} className="text-blue-500" />
-                                    <span>Upload Consent</span>
+                                    <Upload size={14} className="text-blue-500 shrink-0" />
+                                    <span className="truncate">Upload Consent</span>
                                   </button>
                                 </div>
 

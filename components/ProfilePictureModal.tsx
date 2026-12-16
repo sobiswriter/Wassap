@@ -116,7 +116,7 @@ export const ProfilePictureModal: React.FC<ProfilePictureModalProps> = ({
   const modal = (
     <div
       data-profile-picture-viewer="true"
-      className="fixed inset-0 z-[5000] bg-black text-white flex flex-col select-none animate-in fade-in duration-150"
+      className="fixed inset-0 h-[100dvh] z-[5000] bg-black text-white flex flex-col overscroll-contain select-none animate-in fade-in duration-150"
       onClick={() => {
         if (showEditMenu || showUrlForm) {
           setShowEditMenu(false);
@@ -128,27 +128,27 @@ export const ProfilePictureModal: React.FC<ProfilePictureModalProps> = ({
     >
       {/* Top Action Bar */}
       <div
-        className="flex items-center justify-between px-3 sm:px-5 py-3 pt-[max(env(safe-area-inset-top),12px)] bg-black/90 shrink-0"
+        className="flex items-center justify-between px-2 sm:px-5 py-2.5 pt-[max(env(safe-area-inset-top),10px)] bg-black/90 shrink-0"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center gap-4 min-w-0">
+        <div className="flex items-center gap-2 sm:gap-4 min-w-0">
           <button
             type="button"
             aria-label="Close profile picture"
             onClick={onClose}
-            className="p-2 -ml-1 rounded-full hover:bg-white/10 active:scale-90 transition-all text-white cursor-pointer"
+            className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-full hover:bg-white/10 active:scale-90 transition-all text-white cursor-pointer shrink-0"
           >
             <ArrowLeft size={22} />
           </button>
           <div className="min-w-0">
-            <h2 className="text-[18px] font-normal leading-tight truncate">Profile picture</h2>
+            <h2 className="text-[17px] sm:text-[18px] font-normal leading-tight truncate">Profile picture</h2>
             {subtitle && (
               <p className="text-[12px] text-white/60 truncate">{subtitle}</p>
             )}
           </div>
         </div>
 
-        <div className="flex items-center gap-1 shrink-0">
+        <div className="flex items-center gap-0.5 sm:gap-1 shrink-0">
           {onUpdateAvatar && (
             <button
               type="button"
@@ -158,7 +158,7 @@ export const ProfilePictureModal: React.FC<ProfilePictureModalProps> = ({
                 setShowEditMenu(prev => !prev);
                 setUrlError(null);
               }}
-              className={`p-2.5 rounded-full transition-colors cursor-pointer ${
+              className={`min-w-[44px] min-h-[44px] flex items-center justify-center rounded-full transition-colors cursor-pointer ${
                 showEditMenu ? 'bg-white/20 text-[#21c063]' : 'hover:bg-white/10 text-white'
               }`}
             >
@@ -170,7 +170,7 @@ export const ProfilePictureModal: React.FC<ProfilePictureModalProps> = ({
             aria-label="Share or download profile picture"
             title="Share or save profile picture"
             onClick={handleDownloadOrShare}
-            className="p-2.5 rounded-full hover:bg-white/10 text-white transition-colors cursor-pointer"
+            className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-full hover:bg-white/10 text-white transition-colors cursor-pointer"
           >
             {typeof navigator !== 'undefined' && typeof navigator.share === 'function' ? (
               <Share2 size={20} />
@@ -182,7 +182,7 @@ export const ProfilePictureModal: React.FC<ProfilePictureModalProps> = ({
       </div>
 
       {/* Main Close-up Photo Canvas */}
-      <div className="flex-1 flex items-center justify-center p-2 sm:p-6 min-h-0 overflow-hidden">
+      <div className="flex-1 flex items-center justify-center p-2 sm:p-6 min-h-0 overflow-hidden pb-[max(env(safe-area-inset-bottom),8px)]">
         <img
           src={imageSrc || buildDefaultAvatarDataUrl(subjectName)}
           alt={`${subjectName} profile picture`}
@@ -193,18 +193,18 @@ export const ProfilePictureModal: React.FC<ProfilePictureModalProps> = ({
               setShowUrlForm(false);
             }
           }}
-          className="max-w-full max-h-[78vh] w-auto h-auto object-contain shadow-2xl cursor-default"
+          className="max-w-full max-h-full w-auto h-auto object-contain shadow-2xl cursor-default"
         />
       </div>
 
       {/* WhatsApp-style Edit Action Drawer */}
       {showEditMenu && onUpdateAvatar && (
         <div
-          className="bg-[#111b21] border-t border-white/10 px-4 py-4 pb-[max(env(safe-area-inset-bottom),18px)] space-y-3 animate-in slide-in-from-bottom-4 duration-150"
+          className="bg-[#111b21] border-t border-white/10 px-3.5 sm:px-4 py-3.5 pb-[max(env(safe-area-inset-bottom),18px)] space-y-3 shrink-0 animate-in slide-in-from-bottom-4 duration-150"
           onClick={(e) => e.stopPropagation()}
         >
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold uppercase tracking-wider text-white/60">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] sm:text-xs font-semibold uppercase tracking-wider text-white/60 truncate">
               Update Profile Photo · {subjectName}
             </span>
             <button
@@ -213,7 +213,7 @@ export const ProfilePictureModal: React.FC<ProfilePictureModalProps> = ({
                 setShowEditMenu(false);
                 setShowUrlForm(false);
               }}
-              className="p-1 text-white/60 hover:text-white rounded-full"
+              className="min-w-[36px] min-h-[36px] flex items-center justify-center text-white/60 hover:text-white rounded-full shrink-0"
             >
               <X size={16} />
             </button>
@@ -227,15 +227,15 @@ export const ProfilePictureModal: React.FC<ProfilePictureModalProps> = ({
             className="hidden"
           />
 
-          <div className="grid grid-cols-3 gap-2.5">
+          <div className="grid grid-cols-3 gap-2">
             <button
               type="button"
               disabled={isProcessingFile}
               onClick={() => fileInputRef.current?.click()}
-              className="flex flex-col items-center justify-center gap-1.5 py-3 px-2 rounded-xl bg-white/5 hover:bg-white/10 text-white transition-colors border border-white/10 cursor-pointer disabled:opacity-50"
+              className="flex flex-col items-center justify-center gap-1.5 min-h-[62px] py-2.5 px-1.5 rounded-xl bg-white/5 hover:bg-white/10 text-white transition-colors border border-white/10 cursor-pointer disabled:opacity-50 text-center"
             >
-              <Camera size={20} className="text-[#21c063]" />
-              <span className="text-xs font-medium">{isProcessingFile ? 'Loading...' : 'Upload Photo'}</span>
+              <Camera size={20} className="text-[#21c063] shrink-0" />
+              <span className="text-[11px] sm:text-xs font-medium leading-tight">{isProcessingFile ? 'Loading...' : 'Upload Photo'}</span>
             </button>
 
             <button
@@ -244,23 +244,23 @@ export const ProfilePictureModal: React.FC<ProfilePictureModalProps> = ({
                 setShowUrlForm(prev => !prev);
                 setUrlError(null);
               }}
-              className={`flex flex-col items-center justify-center gap-1.5 py-3 px-2 rounded-xl transition-colors border cursor-pointer ${
+              className={`flex flex-col items-center justify-center gap-1.5 min-h-[62px] py-2.5 px-1.5 rounded-xl transition-colors border cursor-pointer text-center ${
                 showUrlForm
                   ? 'bg-[#21c063]/20 border-[#21c063]/50 text-[#21c063]'
                   : 'bg-white/5 hover:bg-white/10 border-white/10 text-white'
               }`}
             >
-              <LinkIcon size={20} className="text-[#21c063]" />
-              <span className="text-xs font-medium">Paste Link</span>
+              <LinkIcon size={20} className="text-[#21c063] shrink-0" />
+              <span className="text-[11px] sm:text-xs font-medium leading-tight">Paste Link</span>
             </button>
 
             <button
               type="button"
               onClick={handleRemovePhoto}
-              className="flex flex-col items-center justify-center gap-1.5 py-3 px-2 rounded-xl bg-white/5 hover:bg-red-500/15 text-white hover:text-red-300 transition-colors border border-white/10 cursor-pointer"
+              className="flex flex-col items-center justify-center gap-1.5 min-h-[62px] py-2.5 px-1.5 rounded-xl bg-white/5 hover:bg-red-500/15 text-white hover:text-red-300 transition-colors border border-white/10 cursor-pointer text-center"
             >
-              <Trash2 size={20} className="text-red-400" />
-              <span className="text-xs font-medium">Remove</span>
+              <Trash2 size={20} className="text-red-400 shrink-0" />
+              <span className="text-[11px] sm:text-xs font-medium leading-tight">Remove</span>
             </button>
           </div>
 
@@ -276,12 +276,12 @@ export const ProfilePictureModal: React.FC<ProfilePictureModalProps> = ({
                     if (urlError) setUrlError(null);
                   }}
                   placeholder="https://example.com/photo.jpg"
-                  className="flex-1 bg-transparent text-xs text-white placeholder:text-white/40 outline-none"
+                  className="flex-1 min-w-0 bg-transparent text-base sm:text-xs text-white placeholder:text-white/40 outline-none focus-visible:outline-none"
                   autoFocus
                 />
                 <button
                   type="submit"
-                  className="px-2.5 py-1 rounded-md bg-[#21c063] hover:bg-[#00a884] text-white text-xs font-semibold flex items-center gap-1 cursor-pointer shrink-0"
+                  className="min-h-[38px] px-3 py-1 rounded-md bg-[#21c063] hover:bg-[#00a884] text-white text-xs font-semibold flex items-center gap-1 cursor-pointer shrink-0"
                 >
                   <Check size={14} />
                   Apply

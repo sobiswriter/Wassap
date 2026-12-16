@@ -388,26 +388,26 @@ export const UserProfilePanel: React.FC<UserProfilePanelProps> = ({
   const inputClass = 'w-full outline-none text-[calc(var(--msg-font-size)+1.5px)] border-b app-border focus:border-[#00a884] pb-1.5 transition-all bg-transparent text-primary py-1 font-normal';
 
   return (
-    <div data-app-panel="Your profile" className="fixed inset-0 z-[3500] md:absolute md:inset-auto md:w-[440px] md:h-full md:left-[64px] md:top-0 md:bottom-0 md:z-50 app-header border-r app-border flex flex-col animate-in slide-in-from-left duration-300 shadow-xl overflow-hidden">
-      <div className="h-[108px] pt-[max(env(safe-area-inset-top),16px)] bg-[#008069] flex items-end p-5 text-white shrink-0">
-        <div className="flex items-center gap-6">
-          <button data-panel-close onClick={onClose} className="p-1 rounded-full hover:bg-[#005c4b] active:scale-90 transition-all text-white" title="Back">
+    <div data-app-panel="Your profile" className="fixed inset-0 h-[100dvh] md:h-full z-[3500] md:absolute md:inset-auto md:w-[440px] md:left-[64px] md:top-0 md:bottom-0 md:z-50 app-header border-r app-border flex flex-col overscroll-contain animate-in slide-in-from-left duration-300 shadow-xl overflow-hidden">
+      <div className="h-[88px] sm:h-[108px] pt-[max(env(safe-area-inset-top),14px)] bg-[#008069] flex items-end px-3 sm:px-5 pb-3.5 sm:pb-5 text-white shrink-0">
+        <div className="flex items-center gap-3 sm:gap-6">
+          <button data-panel-close onClick={onClose} className="min-w-[44px] min-h-[44px] flex items-center justify-center -ml-1 rounded-full hover:bg-[#005c4b] active:scale-90 transition-all text-white" title="Back">
             <ArrowLeft size={22} />
           </button>
-          <h2 className="text-[calc(var(--msg-font-size)+4.5px)] font-medium">Profile &amp; Google Sync</h2>
+          <h2 className="text-[calc(var(--msg-font-size)+4px)] sm:text-[calc(var(--msg-font-size)+4.5px)] font-medium">Profile &amp; Google Sync</h2>
         </div>
       </div>
 
-      <div className="flex-1 overflow-y-auto">
+      <div className="flex-1 overflow-y-auto overscroll-contain pb-[max(env(safe-area-inset-bottom),24px)]">
         {/* Avatar Section */}
-        <div className="app-panel flex flex-col items-center py-7 shadow-sm border-b app-border relative overflow-hidden">
-          <div className="relative group mb-4">
+        <div className="app-panel flex flex-col items-center py-5 sm:py-7 shadow-sm border-b app-border relative overflow-hidden">
+          <div className="relative group mb-3.5 sm:mb-4">
             <img
               src={formData.avatar}
               alt="My Profile"
               onClick={() => setShowAvatarViewer(true)}
               title="View profile picture"
-              className="w-40 h-40 rounded-full object-cover shadow-md border-4 border-white dark:border-[#222d34] bg-gray-50 cursor-pointer hover:brightness-95 transition-all"
+              className="w-32 h-32 sm:w-40 sm:h-40 rounded-full object-cover shadow-md border-4 border-white dark:border-[#222d34] bg-gray-50 cursor-pointer hover:brightness-95 transition-all"
             />
             <button
               type="button"
@@ -417,7 +417,7 @@ export const UserProfilePanel: React.FC<UserProfilePanelProps> = ({
               }}
               aria-label="Upload your profile picture"
               title="Upload new photo"
-              className="absolute bottom-1.5 right-1.5 w-10 h-10 rounded-full bg-[#00a884] hover:bg-[#008069] text-white flex items-center justify-center shadow-lg border-2 border-white dark:border-[#111b21] active:scale-90 transition-transform cursor-pointer"
+              className="absolute bottom-1 right-1 sm:bottom-1.5 sm:right-1.5 w-10 h-10 rounded-full bg-[#00a884] hover:bg-[#008069] text-white flex items-center justify-center shadow-lg border-2 border-white dark:border-[#111b21] active:scale-90 transition-transform cursor-pointer"
             >
               <Camera size={18} />
             </button>
@@ -432,13 +432,13 @@ export const UserProfilePanel: React.FC<UserProfilePanelProps> = ({
           )}
 
           {/* Compact 1-tap photo actions for mobile & desktop */}
-          <div className="flex items-center justify-center gap-2 mt-4">
+          <div className="flex flex-wrap items-center justify-center gap-2 mt-3.5 px-4">
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
-              className="inline-flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 rounded-full border app-border hover:bg-black/5 dark:hover:bg-white/5 text-primary transition-colors cursor-pointer"
+              className="inline-flex items-center gap-1.5 text-xs font-medium min-h-[40px] px-3.5 py-2 rounded-full border app-border hover:bg-black/5 dark:hover:bg-white/5 text-primary transition-colors cursor-pointer"
             >
-              <Camera size={13} className="text-[#00a884]" />
+              <Camera size={14} className="text-[#00a884] shrink-0" />
               <span>Upload Photo</span>
             </button>
             <button
@@ -447,24 +447,24 @@ export const UserProfilePanel: React.FC<UserProfilePanelProps> = ({
                 setShowUrlInput(prev => !prev);
                 setAvatarUrlError(null);
               }}
-              className={`inline-flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 rounded-full border transition-colors cursor-pointer ${
+              className={`inline-flex items-center gap-1.5 text-xs font-medium min-h-[40px] px-3.5 py-2 rounded-full border transition-colors cursor-pointer ${
                 showUrlInput
                   ? 'border-[#00a884] bg-[#00a884]/10 text-[#00a884]'
                   : 'app-border hover:bg-black/5 dark:hover:bg-white/5 text-primary'
               }`}
             >
-              <LinkIcon size={13} className="text-[#00a884]" />
+              <LinkIcon size={14} className="text-[#00a884] shrink-0" />
               <span>Link URL</span>
             </button>
           </div>
 
           {showUrlInput && (
-            <div className="w-full px-8 mt-4">
+            <div className="w-full px-4 sm:px-8 mt-4">
               <div className="flex items-center gap-2 border-b border-[#00a884] pb-1">
                 <Globe size={16} className="text-[#00a884] shrink-0" />
                 <input
                   type="url"
-                  className="flex-1 outline-none text-[calc(var(--msg-font-size)-0.5px)] bg-transparent text-primary px-1"
+                  className="flex-1 min-w-0 outline-none text-base sm:text-[calc(var(--msg-font-size)-0.5px)] bg-transparent text-primary px-1"
                   placeholder="Paste image URL (https://...)..."
                   value={urlValue}
                   onChange={(e) => {
@@ -473,7 +473,7 @@ export const UserProfilePanel: React.FC<UserProfilePanelProps> = ({
                   }}
                   onKeyDown={(e) => e.key === 'Enter' && handleApplyUrl()}
                 />
-                <button type="button" onClick={handleApplyUrl} className="text-[#00a884] cursor-pointer" title="Apply image URL"><Check size={18} /></button>
+                <button type="button" onClick={handleApplyUrl} className="min-w-[40px] min-h-[40px] flex items-center justify-center text-[#00a884] cursor-pointer shrink-0" title="Apply image URL"><Check size={18} /></button>
               </div>
               {avatarUrlError && (
                 <p className="text-[11px] text-red-500 mt-1">{avatarUrlError}</p>
