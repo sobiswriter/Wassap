@@ -43,6 +43,12 @@ function normalizePrivateKey(key?: string): string {
   return cleaned;
 }
 
+const cachedVertexClients = new Map<string, GoogleGenAI>();
+
+function getCachedClientKey(parts: string[]): string {
+  return createHash('sha256').update(parts.join('|')).digest('hex');
+}
+
 function getVertexClient() {
   const serviceAccountJson =
     process.env.GCP_SERVICE_ACCOUNT_KEY ||
@@ -111,8 +117,21 @@ function getVertexClient() {
     };
   }
 
+  const serverApiKey = process.env.VERTEX_API_KEY || process.env.GEMINI_API_KEY || process.env.API_KEY;
+  const cacheKey = getCachedClientKey([
+    project,
+    location,
+    typeof serviceAccountJson === 'string' ? serviceAccountJson : JSON.stringify(serviceAccountJson || ''),
+    clientEmail || '',
+    privateKey || '',
+    serverApiKey || '',
+  ]);
+  const existing = cachedVertexClients.get(cacheKey);
+  if (existing) return existing;
+
+  let client: GoogleGenAI;
   if (googleAuthOptions) {
-    return new GoogleGenAI({
+    client = new GoogleGenAI({
       vertexai: true,
       project,
       location,
@@ -123,10 +142,26 @@ function getVertexClient() {
         },
       },
     });
-  }
-
-  if (process.env.GOOGLE_APPLICATION_CREDENTIALS || process.env.NODE_ENV !== 'production' || (!process.env.VERCEL && !process.env.AWS_REGION)) {
-    return new GoogleGenAI({
+  } else if (process.env.GOOGLE_APPLICATION_CREDENTIALS || process.env.NODE_ENV !== 'production' || (!process.env.VERCEL && !process.env.AWS_REGION)) {
+    client = new GoogleGenAI({
+      vertexai: true,
+      project,
+      location,
+      googleAuthOptions: {
+        projectId: project,
+      },
+      httpOptions: {
+        headers: {
+          'X-Goog-User-Project': project,
+        },
+      },
+    });
+  } else if (serverApiKey) {
+    client = new GoogleGenAI({
+      apiKey: serverApiKey,
+    });
+  } else {
+    client = new GoogleGenAI({
       vertexai: true,
       project,
       location,
@@ -140,27 +175,8 @@ function getVertexClient() {
       },
     });
   }
-
-  const serverApiKey = process.env.VERTEX_API_KEY || process.env.GEMINI_API_KEY || process.env.API_KEY;
-  if (serverApiKey) {
-    return new GoogleGenAI({
-      apiKey: serverApiKey,
-    });
-  }
-
-  return new GoogleGenAI({
-    vertexai: true,
-    project,
-    location,
-    googleAuthOptions: {
-      projectId: project,
-    },
-    httpOptions: {
-      headers: {
-        'X-Goog-User-Project': project,
-      },
-    },
-  });
+  cachedVertexClients.set(cacheKey, client);
+  return client;
 }
 
 function parseJsonBody<T = any>(req: IncomingMessage & { body?: any }): Promise<T> {
@@ -242,6 +258,51 @@ function getSuggestedActivitiesSample(count: number = 7): string[] {
   return shuffled.slice(0, count);
 }
 
+function formatLastSceneContextPrompt(ctx: any): string {
+  if (!ctx || typeof ctx !== 'object') return '';
+  const parts: string[] = [];
+  if (typeof ctx.mode === 'string' && ctx.mode.trim()) parts.push(`Mode: ${ctx.mode.trim()}`);
+  if (typeof ctx.setting === 'string' && ctx.setting.trim()) parts.push(`Setting: ${ctx.setting.trim()}`);
+  if (typeof ctx.outfit === 'string' && ctx.outfit.trim()) parts.push(`Outfit: ${ctx.outfit.trim()}`);
+  if (typeof ctx.lighting === 'string' && ctx.lighting.trim()) parts.push(`Lighting: ${ctx.lighting.trim()}`);
+  if (typeof ctx.pose === 'string' && ctx.pose.trim()) parts.push(`Pose: ${ctx.pose.trim()}`);
+  if (typeof ctx.caption === 'string' && ctx.caption.trim()) parts.push(`Prior caption: ${ctx.caption.trim()}`);
+  return parts.join(' | ');
+}
+
+function buildImageSynthesisContinuityBlock(continuityOptions: any): string {
+  if (!continuityOptions || typeof continuityOptions !== 'object') return '';
+  const sections: string[] = [];
+  const lastSummary = formatLastSceneContextPrompt(continuityOptions.lastGeneratedImageContext);
+  if (lastSummary) {
+    sections.push(
+      `VISUAL SCENE CONTINUITY (FROM PREVIOUS GENERATED PHOTO):
+${lastSummary}
+Maintain strong visual continuity with this established scene (same room/location, background, lighting, and outfit) UNLESS the user's current request, recent conversation, or an attached @atc reference explicitly indicates a change of outfit, location, time, or activity.`
+    );
+  }
+  if (continuityOptions.atcReference) {
+    const cap = typeof continuityOptions.atcReference.caption === 'string' ? continuityOptions.atcReference.caption.trim() : '';
+    const atcNote = cap ? `"${cap}"` : '(no extra caption — apply the garment/object/pose/reference shown in the @atc image to the persona naturally)';
+    sections.push(
+      `TEMPORARY @atc IMAGE REFERENCE ACTIVE (1-SHOT OVERRIDE):
+The user attached/armed a temporary reference image for THIS generation with instruction: ${atcNote}.
+Incorporate the requested garment, accessory, item, pose, or visual detail from the @atc reference directly into "action_and_setting" (e.g. specify clearly that the persona is wearing or using what the user attached). Keep "mode" as "selfie" or "candid" (NOT "pov") whenever the persona is wearing/posing with the referenced item.`
+    );
+  }
+  if (continuityOptions.meReference) {
+    const companion = typeof continuityOptions.meReference.name === 'string' && continuityOptions.meReference.name.trim()
+      ? continuityOptions.meReference.name.trim()
+      : 'the user';
+    sections.push(
+      `COMPANION FRAMING (@me ACTIVE):
+The user explicitly requested to appear TOGETHER WITH the persona in this photo (@me: ${companion}).
+You MUST choose "mode": "selfie" or "candid" (NEVER "pov") and explicitly depict both the persona and ${companion} together in the same frame in "action_and_setting" (plus mirror that shared moment in "caption").`
+    );
+  }
+  return sections.length > 0 ? `\n${sections.join('\n\n')}\n` : '';
+}
+
 export default async function handler(req: IncomingMessage & { body?: any }, res: ServerResponse) {
   if (!requestOriginAllowed(req)) {
     res.statusCode = 403; res.setHeader('Content-Type', 'application/json');
@@ -272,7 +333,7 @@ export default async function handler(req: IncomingMessage & { body?: any }, res
       return;
     }
 
-    const { persona, userPrompt, messageHistory, settings } = payload;
+    const { persona, userPrompt, messageHistory, settings, continuityOptions } = payload;
     const clientTimeContext = payload.clientTimeContext || settings?.clientTimeContext;
     const ai = getVertexClient();
     const sampledActivities = getSuggestedActivitiesSample(7);
@@ -290,6 +351,8 @@ export default async function handler(req: IncomingMessage & { body?: any }, res
       ? `\nCURRENT SYSTEM DATE & TIME CONTEXT:\n${clientTimeContext}\nCRITICAL LIGHTING & TIME RULE: Use this clock only when the user did not specify another time, lighting or photo style. If it is late at night or evening, use realistic indoor room lighting, bedside/desk lamp illumination, or cozy dim ambiance (never bright sunlight). If daytime, use natural room daylight or outdoor daylight.\n`
       : '';
 
+    const continuityBlock = buildImageSynthesisContinuityBlock(continuityOptions);
+
     const synthesisPrompt = `You are a Context & Caption Synthesizer for an authentic, smartphone-style photo exchange in a messaging app.
 The persona who will send the photo is:
 Name: ${persona?.name || 'Friend'}
@@ -299,7 +362,7 @@ Speech Style: ${persona?.speechStyle || 'Casual WhatsApp texting'}
 ${personaLanguageInstruction(persona?.language)}
 System Guidelines: ${persona?.systemInstruction || 'N/A'}
 ${moodDesc}
-${timeContextPrompt}
+${timeContextPrompt}${continuityBlock}
 Recent Chat History:
 ${historySnippet || '(No prior messages)'}
 
@@ -337,8 +400,10 @@ OUTPUT REQUIREMENTS:
 4. "user_wants_posed": boolean
    - If the user explicitly asks for a specific pose (e.g., 'look at the camera', 'smile', 'pose nicely', 'stand straight', 'pose for me', 'just a simple of u standing and posing'), set user_wants_posed: true and reflect that exact request in action_and_setting.
    - Otherwise, default user_wants_posed: false.
+5. "continuity": { "outfit": string, "setting": string, "lighting": string }
+   - Brief phrases summarizing the chosen outfit, location/background, and lighting for visual continuity on the next turn.
 
-Return ONLY a valid JSON object with keys "mode", "user_wants_posed", "caption", and "action_and_setting".`;
+Return ONLY a valid JSON object with keys "mode", "user_wants_posed", "caption", "action_and_setting", and "continuity".`;
 
     const maxRetries = 2;
     let responseText = "{}";
@@ -390,10 +455,21 @@ Return ONLY a valid JSON object with keys "mode", "user_wants_posed", "caption",
       }
     }
 
-    const mode = (parsed.mode === 'selfie' || parsed.mode === 'candid' || parsed.mode === 'pov')
+    let mode = (parsed.mode === 'selfie' || parsed.mode === 'candid' || parsed.mode === 'pov')
       ? parsed.mode
       : (parsed.is_persona_subject ? 'selfie' : 'pov');
+    if (continuityOptions?.meReference && mode === 'pov') {
+      mode = 'selfie';
+    }
     const user_wants_posed = Boolean(parsed.user_wants_posed);
+    const continuity = parsed.continuity && typeof parsed.continuity === 'object'
+      ? {
+          outfit: typeof parsed.continuity.outfit === 'string' ? parsed.continuity.outfit.trim() || undefined : undefined,
+          setting: typeof parsed.continuity.setting === 'string' ? parsed.continuity.setting.trim() || undefined : undefined,
+          lighting: typeof parsed.continuity.lighting === 'string' ? parsed.continuity.lighting.trim() || undefined : undefined,
+          pose: typeof parsed.continuity.pose === 'string' ? parsed.continuity.pose.trim() || undefined : undefined,
+        }
+      : undefined;
 
     sendJson(res, 200, {
       result: {
@@ -402,6 +478,7 @@ Return ONLY a valid JSON object with keys "mode", "user_wants_posed", "caption",
         user_wants_posed,
         caption: parsed.caption || '📷',
         action_and_setting: parsed.action_and_setting || "sitting on the living room couch",
+        continuity,
       }
     });
   } catch (error: any) {

@@ -1,7 +1,12 @@
 import { personaLanguageInstruction } from '../utils/personaLanguage';
-import { buildPersonaPhotoPrompt } from '../utils/photoPrompt';
 import { GoogleGenAI } from "@google/genai";
-import { UserProfile, AppSettings, HumaneSettings, MemoryBubble, PersonaVoiceSettings, SessionMemoryState } from "../types";
+import { UserProfile, AppSettings, HumaneSettings, MemoryBubble, PersonaVoiceSettings, SessionMemoryState, LastGeneratedImageContext } from "../types";
+import {
+  downscaleReferenceImageDataUrl,
+  formatLastSceneContextPrompt,
+  buildImageSynthesisContinuityBlock,
+  assemblePersonaImageParts,
+} from '../utils/imageContinuity';
 import { buildSessionMemoryExtractorPrompt, type RolloverResult } from '../utils/sessionMemory';
 import { normalizeTextModel, normalizeImageModel, DEFAULT_DIARY_MODEL, DEFAULT_IMAGE_MODEL, DEFAULT_VOICE_MODEL, getVoiceDescriptor, DEFAULT_VARY_MESSAGE_LENGTH_PROMPT, TRANSCRIPTION_MODEL, TRANSCRIPTION_FALLBACK_MODEL } from "../constants";
 import { getAppTimeContext } from "../utils/dates";
@@ -2010,12 +2015,26 @@ export function getSuggestedActivitiesSample(count: number = 7): string[] {
 
 export type ImageGenerationMode = 'selfie' | 'candid' | 'pov';
 
+export interface ImageContinuitySummary {
+  outfit?: string;
+  setting?: string;
+  lighting?: string;
+  pose?: string;
+}
+
 export interface SynthesizeImageContextResult {
   mode: ImageGenerationMode;
   is_persona_subject: boolean;
   user_wants_posed?: boolean;
   caption: string;
   action_and_setting: string;
+  continuity?: ImageContinuitySummary;
+}
+
+export interface ImageSynthesisContinuityOptions {
+  lastGeneratedImageContext?: LastGeneratedImageContext | null;
+  atcReference?: { caption?: string } | null;
+  meReference?: { name?: string } | null;
 }
 
 export async function synthesizeImageContextAndCaption(
@@ -2036,7 +2055,8 @@ export async function synthesizeImageContextAndCaption(
   }[],
   userProfile?: UserProfile,
   settings?: AppSettings,
-  clientTimeContext?: string
+  clientTimeContext?: string,
+  continuityOptions?: ImageSynthesisContinuityOptions
 ): Promise<{ ok: boolean; result?: SynthesizeImageContextResult; error?: string }> {
   const provider = settings?.aiProvider || 'vertex';
 
@@ -2067,6 +2087,7 @@ export async function synthesizeImageContextAndCaption(
             userProfile,
             settings: { selectedModel: settings?.selectedModel },
             clientTimeContext,
+            continuityOptions,
           }),
         });
 
@@ -2115,6 +2136,12 @@ export async function synthesizeImageContextAndCaption(
       ? `\nCURRENT SYSTEM DATE & TIME CONTEXT:\n${clientTimeContext}\nCRITICAL LIGHTING & TIME RULE: Use this clock as a fallback for an unspecified scene, never to override the user's explicitly requested time, lighting, location or photo style. If it is late at night or evening, use realistic indoor room lighting, bedside/desk lamp illumination, or cozy dim ambiance (never bright sunlight). If daytime, use natural room daylight or outdoor daylight.\n`
       : '';
 
+    const continuityBlock = buildImageSynthesisContinuityBlock({
+      lastSceneSummary: formatLastSceneContextPrompt(continuityOptions?.lastGeneratedImageContext),
+      atcReference: continuityOptions?.atcReference,
+      meReference: continuityOptions?.meReference,
+    });
+
     const synthesisPrompt = `You are a Context & Caption Synthesizer for an authentic, smartphone-style photo exchange in a messaging app.
 The persona who will send the photo is:
 Name: ${persona.name}
@@ -2124,7 +2151,7 @@ Speech Style: ${persona.speechStyle || 'Casual WhatsApp texting'}
 ${personaLanguageInstruction(persona.language)}
 System Guidelines: ${persona.systemInstruction || 'N/A'}
 ${moodDesc}
-${timeContextPrompt}
+${timeContextPrompt}${continuityBlock}
 Recent Chat History:
 ${historySnippet || '(No prior messages)'}
 
@@ -2162,8 +2189,10 @@ OUTPUT REQUIREMENTS:
 4. "user_wants_posed": boolean
    - If the user explicitly asks for a specific pose (e.g., 'look at the camera', 'smile', 'pose nicely', 'stand straight', 'pose for me', 'just a simple of u standing and posing'), set user_wants_posed: true and reflect that exact request in action_and_setting.
    - Otherwise, default user_wants_posed: false.
+5. "continuity": { "outfit": string, "setting": string, "lighting": string }
+   - Brief phrases summarizing the chosen outfit, location/background, and lighting for visual continuity on the next turn.
 
-Return ONLY a valid JSON object with keys "mode", "user_wants_posed", "caption", and "action_and_setting".`;
+Return ONLY a valid JSON object with keys "mode", "user_wants_posed", "caption", "action_and_setting", and "continuity".`;
 
     const maxRetries = 2;
     let responseText = "{}";
@@ -2210,10 +2239,21 @@ Return ONLY a valid JSON object with keys "mode", "user_wants_posed", "caption",
       const match = responseText.match(/\{[\s\S]*\}/);
       parsed = match ? JSON.parse(match[0]) : {};
     }
-    const mode: ImageGenerationMode = (parsed.mode === 'selfie' || parsed.mode === 'candid' || parsed.mode === 'pov')
+    let mode: ImageGenerationMode = (parsed.mode === 'selfie' || parsed.mode === 'candid' || parsed.mode === 'pov')
       ? parsed.mode
       : (parsed.is_persona_subject ? 'selfie' : 'pov');
+    if (continuityOptions?.meReference && mode === 'pov') {
+      mode = 'selfie';
+    }
     const user_wants_posed = Boolean(parsed.user_wants_posed);
+    const continuity = parsed.continuity && typeof parsed.continuity === 'object'
+      ? {
+          outfit: typeof parsed.continuity.outfit === 'string' ? parsed.continuity.outfit.trim() || undefined : undefined,
+          setting: typeof parsed.continuity.setting === 'string' ? parsed.continuity.setting.trim() || undefined : undefined,
+          lighting: typeof parsed.continuity.lighting === 'string' ? parsed.continuity.lighting.trim() || undefined : undefined,
+          pose: typeof parsed.continuity.pose === 'string' ? parsed.continuity.pose.trim() || undefined : undefined,
+        }
+      : undefined;
 
     return {
       ok: true,
@@ -2223,12 +2263,37 @@ Return ONLY a valid JSON object with keys "mode", "user_wants_posed", "caption",
         user_wants_posed,
         caption: parsed.caption || '📷',
         action_and_setting: parsed.action_and_setting || "sitting on the living room couch",
+        continuity,
       }
     };
   } catch (err: any) {
     console.error("Studio synthesis error:", err);
     return { ok: false, error: err.message || "Synthesis error." };
   }
+}
+
+async function compactReferencePayload(
+  base64?: string,
+  mimeType?: string
+): Promise<{ base64?: string; mimeType?: string }> {
+  if (!base64 || typeof document === 'undefined') {
+    return { base64, mimeType };
+  }
+  const hasPrefix = base64.startsWith('data:');
+  if (!hasPrefix && base64.length <= 260_000) {
+    return { base64, mimeType };
+  }
+  const dataUrl = hasPrefix ? base64 : `data:${mimeType || 'image/jpeg'};base64,${base64}`;
+  const compacted = await downscaleReferenceImageDataUrl(dataUrl);
+  if (compacted === dataUrl) {
+    return { base64, mimeType };
+  }
+  const match = compacted.match(/^data:([^;]+);base64,(.+)$/s);
+  if (!match) return { base64, mimeType };
+  return {
+    base64: hasPrefix ? compacted : match[2],
+    mimeType: match[1] || mimeType,
+  };
 }
 
 export async function generatePersonaImage(options: {
@@ -2241,12 +2306,39 @@ export async function generatePersonaImage(options: {
   avatarBase64?: string;
   avatarMimeType?: string;
   avatarUrl?: string;
+  lastGeneratedImageBase64?: string;
+  lastGeneratedImageMimeType?: string;
+  lastGeneratedImageUrl?: string;
+  atcImageBase64?: string;
+  atcImageMimeType?: string;
+  atcImageUrl?: string;
+  atcCaption?: string;
+  userAvatarBase64?: string;
+  userAvatarMimeType?: string;
+  userAvatarUrl?: string;
+  userName?: string;
+  lastSceneContext?: LastGeneratedImageContext | null;
   settings?: AppSettings;
   personaGender?: string;
   personaName?: string;
   personaRole?: string;
 }): Promise<{ ok: boolean; imageDataUrl?: string; error?: string; blocked?: boolean }> {
-  const { model, action_and_setting, avatarBase64, avatarMimeType, avatarUrl, settings } = options;
+  const { model, action_and_setting, avatarUrl, settings } = options;
+  const compactedAvatar = await compactReferencePayload(options.avatarBase64, options.avatarMimeType);
+  const compactedLast = await compactReferencePayload(options.lastGeneratedImageBase64, options.lastGeneratedImageMimeType);
+  const compactedAtc = await compactReferencePayload(options.atcImageBase64, options.atcImageMimeType);
+  const compactedUser = await compactReferencePayload(options.userAvatarBase64, options.userAvatarMimeType);
+
+  const avatarBase64 = compactedAvatar.base64;
+  const avatarMimeType = compactedAvatar.mimeType;
+  const lastGeneratedImageBase64 = compactedLast.base64;
+  const lastGeneratedImageMimeType = compactedLast.mimeType;
+  const atcImageBase64 = compactedAtc.base64;
+  const atcImageMimeType = compactedAtc.mimeType;
+  const userAvatarBase64 = compactedUser.base64;
+  const userAvatarMimeType = compactedUser.mimeType;
+  const lastSceneSummary = formatLastSceneContextPrompt(options.lastSceneContext);
+
   const mode: ImageGenerationMode = options.mode || (options.is_persona_subject ? 'selfie' : 'pov');
   const isSubject = mode === 'selfie' || mode === 'candid';
   const provider = settings?.aiProvider || 'vertex';
@@ -2278,6 +2370,18 @@ export async function generatePersonaImage(options: {
             avatarBase64,
             avatarMimeType,
             avatarUrl,
+            lastGeneratedImageBase64,
+            lastGeneratedImageMimeType,
+            lastGeneratedImageUrl: options.lastGeneratedImageUrl,
+            atcImageBase64,
+            atcImageMimeType,
+            atcImageUrl: options.atcImageUrl,
+            atcCaption: options.atcCaption,
+            userAvatarBase64,
+            userAvatarMimeType,
+            userAvatarUrl: options.userAvatarUrl,
+            userName: options.userName,
+            lastSceneContext: options.lastSceneContext,
             personaGender: options.personaGender,
             personaName: options.personaName,
             personaRole: options.personaRole,
@@ -2330,15 +2434,26 @@ export async function generatePersonaImage(options: {
   try {
     const ai = new GoogleGenAI({ apiKey: finalKey });
 
-    let parts: any[] = [];
-    let promptText = '';
-
-    promptText = buildPersonaPhotoPrompt(mode, action_and_setting, options.userRequest || '',
-      Boolean(avatarBase64 && isSubject), options.user_wants_posed, options.personaName);
-    if (isSubject && avatarBase64) {
-      parts.push({ inlineData: { mimeType: avatarMimeType || 'image/jpeg', data: avatarBase64.includes(',') ? avatarBase64.split(',')[1] : avatarBase64 } });
-    }
-    parts.push({ text: promptText });
+    const assembled = assemblePersonaImageParts({
+      mode,
+      action_and_setting,
+      userRequest: options.userRequest || '',
+      user_wants_posed: options.user_wants_posed,
+      personaName: options.personaName,
+      avatarBase64,
+      avatarMimeType,
+      lastGeneratedImageBase64,
+      lastGeneratedImageMimeType,
+      atcImageBase64,
+      atcImageMimeType,
+      atcCaption: options.atcCaption,
+      userAvatarBase64,
+      userAvatarMimeType,
+      userName: options.userName,
+      lastSceneSummary,
+    });
+    const parts = assembled.parts;
+    const promptText = assembled.promptText;
 
     let generatedDataUrl: string | undefined;
     const maxRetries = 2;

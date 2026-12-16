@@ -37,6 +37,9 @@ export interface Message {
   timestampEpoch?: number;
   isImageRequest?: boolean;
   isMemoryRecall?: boolean;
+  isAtcReference?: boolean;
+  hasMeReference?: boolean;
+  atcMediaId?: string;
   reactions?: string[];
   isStarred?: boolean;
   isSticker?: boolean;
@@ -192,6 +195,9 @@ export interface Chat {
   timeAwarenessEnabled?: boolean;
   memoryBubbles?: MemoryBubble[];
   sessionMemory?: SessionMemoryState;
+  lastGeneratedImageMediaId?: string;
+  lastGeneratedImageContext?: LastGeneratedImageContext;
+  pendingAtcReference?: PendingAtcReference;
   schedule?: PersonaSchedule;
   automation?: PersonaAutomation;
   humaneSettings?: HumaneSettings;
@@ -272,7 +278,31 @@ export interface PersonaBackupData {
     timeAwarenessEnabled?: boolean;
     memoryBubbles?: MemoryBubble[];
     sessionMemory?: SessionMemoryState;
+    lastGeneratedImageMediaId?: string;
+    lastGeneratedImageContext?: LastGeneratedImageContext;
+    pendingAtcReference?: PendingAtcReference;
     imageModel?: string;
     voiceModel?: string;
   };
+}
+
+export interface LastGeneratedImageContext {
+  outfit?: string;
+  setting?: string;
+  lighting?: string;
+  pose?: string;
+  caption?: string;
+  mode?: 'selfie' | 'candid' | 'pov';
+  mediaId?: string;
+  url?: string;
+  updatedAt: string;
+}
+
+export interface PendingAtcReference {
+  mediaId?: string;
+  url?: string;
+  mimeType?: string;
+  caption?: string;
+  messageId?: string;
+  createdAt: string;
 }

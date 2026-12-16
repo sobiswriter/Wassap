@@ -1,7 +1,8 @@
 
 import React, { useState, useRef, useEffect } from 'react';
 import { Smile, SendHorizontal, Image as ImageIcon, FileText, X, Paperclip, Camera, MapPin, User, Headphones, BarChart, Calendar, Sparkles, Mic, Square, Sticker, Trash2, Check, Volume2 } from 'lucide-react';
-import { FileAttachment, Message, AppSettings } from '../types';
+import { FileAttachment, Message, AppSettings, PendingAtcReference } from '../types';
+import { getMedia } from '../utils/storage';
 import { compressImage } from '../utils/imageCompressor';
 import { createVoiceNoteRecorder, formatAudioDuration, supportsSystemAudioCapture } from '../utils/audio';
 import { MAX_UPLOAD_AUDIO_BYTES } from '../utils/longAudio';
@@ -27,6 +28,8 @@ interface MessageInputProps {
   settings?: AppSettings;
   onUpdateSettings?: (patch: Partial<AppSettings>) => void;
   onOpenSettings?: () => void;
+  pendingAtcReference?: PendingAtcReference;
+  onClearPendingAtc?: () => void;
 }
 
 export interface MediaPreviewState {
@@ -47,8 +50,9 @@ const WhatsAppMicIcon = ({ size = 20, className = '' }) => (
   </svg>
 );
 
-export const MessageInput: React.FC<MessageInputProps> = ({ onSendMessage, activeChatId, chatName, replyingTo, onCancelReply, settings, onUpdateSettings, onOpenSettings }) => {
+export const MessageInput: React.FC<MessageInputProps> = ({ onSendMessage, activeChatId, chatName, replyingTo, onCancelReply, settings, onUpdateSettings, onOpenSettings, pendingAtcReference, onClearPendingAtc }) => {
   const [text, setText] = useState('');
+  const [pendingAtcThumb, setPendingAtcThumb] = useState('');
   const [showEmojiPicker, setShowEmojiPicker] = useState(false);
   const [showNativeHint, setShowNativeHint] = useState(false);
   const nativeHintTimerRef = useRef<number | null>(null);
@@ -146,6 +150,31 @@ export const MessageInput: React.FC<MessageInputProps> = ({ onSendMessage, activ
     };
   }, [showEmojiPicker, showAttachmentMenu]);
 
+  // Resolve preview thumbnail for armed 1-shot @atc reference
+  useEffect(() => {
+    let cancelled = false;
+    if (!pendingAtcReference) {
+      setPendingAtcThumb('');
+      return;
+    }
+    if (pendingAtcReference.url) {
+      setPendingAtcThumb(pendingAtcReference.url);
+      return;
+    }
+    if (pendingAtcReference.mediaId) {
+      void getMedia(pendingAtcReference.mediaId).then(data => {
+        if (!cancelled) setPendingAtcThumb(data || '');
+      }).catch(() => {
+        if (!cancelled) setPendingAtcThumb('');
+      });
+    } else {
+      setPendingAtcThumb('');
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [pendingAtcReference?.mediaId, pendingAtcReference?.url]);
+
   // Global Escape key listener to close media confirmation modal
   useEffect(() => {
     if (!mediaPreview) return;
@@ -214,6 +243,32 @@ export const MessageInput: React.FC<MessageInputProps> = ({ onSendMessage, activ
     inputRef.current?.blur();
     setShowEmojiPicker(prev => !prev);
   };
+
+  const toggleCommandTag = (tag: '@img' | '@atc' | '@me') => {
+    const regex = tag === '@img' ? /@(img|image)\b/gi : tag === '@atc' ? /@atc\b/gi : /@me\b/gi;
+    setText(prev => {
+      if (regex.test(prev)) {
+        return prev.replace(regex, '').replace(/\s{2,}/g, ' ').trim();
+      }
+      const trimmed = prev.trim();
+      return trimmed ? `${trimmed} ${tag} ` : `${tag} `;
+    });
+    inputRef.current?.focus();
+  };
+
+  const applyQuickTag = (tag: '@img' | '@atc' | '@me') => {
+    setText(prev => {
+      const replaced = prev.replace(/(^|\s)@(?:[a-z]{0,6})$/i, (_match, space) => `${space}${tag} `);
+      if (replaced !== prev) return replaced;
+      const trimmed = prev.trim();
+      return trimmed ? `${trimmed} ${tag} ` : `${tag} `;
+    });
+    inputRef.current?.focus();
+  };
+
+  const showTagSuggestions = /(?:^|\s)@(?:[a-z]{0,6})$/i.test(text) && !isRecording;
+  const hasStagedAtcTag = /@atc\b/i.test(text);
+  const hasStagedImgTag = /@(img|image)\b/i.test(text);
 
   const handleSelectEmoji = (emoji: string) => {
     const textarea = inputRef.current;
@@ -1013,13 +1068,13 @@ export const MessageInput: React.FC<MessageInputProps> = ({ onSendMessage, activ
             </div>
           )}
 
-          {/* Title & Helper Description */}
-          <div className="ml-1 mb-1 flex flex-col min-w-0">
+          {/* Title, Helper Description & Mobile @atc / @img Quick Pills */}
+          <div className="ml-1 mb-1 flex flex-col min-w-0 flex-1 gap-1.5">
             <span className="text-[13px] text-primary font-semibold truncate">
               {stagedAttachment && stagedVoiceNote
                 ? 'Photo + Voice Note'
                 : stagedAttachment?.type === 'image'
-                  ? 'Send Photo'
+                  ? (hasStagedAtcTag ? '@atc Reference Photo' : 'Send Photo')
                   : stagedVoiceNote
                     ? 'Send Voice Note'
                     : 'Send Attachment'}
@@ -1028,12 +1083,130 @@ export const MessageInput: React.FC<MessageInputProps> = ({ onSendMessage, activ
               {stagedAttachment && stagedVoiceNote
                 ? 'Voice note and caption will be attached to this photo'
                 : stagedAttachment?.type === 'image'
-                  ? 'Add somethin..'
+                  ? (hasStagedAtcTag
+                      ? (hasStagedImgTag ? 'Will generate right away & consume @atc' : 'Stages for your next @img generation')
+                      : 'Add caption or tag as @atc reference')
                   : stagedVoiceNote
                     ? 'Add an optional caption below'
                     : stagedAttachment?.name}
             </span>
+            {stagedAttachment?.type === 'image' && (
+              <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                <button
+                  type="button"
+                  data-testid="staged-atc-toggle"
+                  onClick={() => toggleCommandTag('@atc')}
+                  className={`min-h-[36px] px-2.5 py-1 rounded-full text-[11.5px] font-medium flex items-center gap-1 transition-all active:scale-95 cursor-pointer ${
+                    hasStagedAtcTag
+                      ? 'bg-[#21c063] text-white shadow-xs'
+                      : 'bg-white dark:bg-[#2a3942] text-primary border app-border hover:border-[#21c063]'
+                  }`}
+                >
+                  {hasStagedAtcTag ? '✓ @atc Ref' : 'Use as @atc ref'}
+                </button>
+                {hasStagedAtcTag && (
+                  <button
+                    type="button"
+                    data-testid="staged-img-toggle"
+                    onClick={() => toggleCommandTag('@img')}
+                    className={`min-h-[36px] px-2.5 py-1 rounded-full text-[11.5px] font-medium flex items-center gap-1 transition-all active:scale-95 cursor-pointer ${
+                      hasStagedImgTag
+                        ? 'bg-[#0b846d] text-white shadow-xs'
+                        : 'bg-white dark:bg-[#2a3942] text-primary border app-border hover:border-[#21c063]'
+                    }`}
+                  >
+                    {hasStagedImgTag ? '✓ + @img Now' : '+ @img Now'}
+                  </button>
+                )}
+              </div>
+            )}
           </div>
+        </div>
+      )}
+
+      {/* Armed 1-shot @atc Reference Banner */}
+      {pendingAtcReference && (
+        <div
+          data-testid="pending-atc-banner"
+          className="bg-[#f0f2f5] dark:bg-[#0b1014] border-t app-border px-2.5 sm:px-3 py-2 flex items-center gap-2.5 animate-in slide-in-from-bottom-2 duration-200 min-w-0"
+        >
+          {pendingAtcThumb ? (
+            <img
+              src={pendingAtcThumb}
+              alt="Active @atc reference"
+              className="w-10 h-10 rounded-lg object-cover border app-border shrink-0"
+            />
+          ) : (
+            <div className="w-10 h-10 rounded-lg bg-[#21c063]/15 text-[#21c063] flex items-center justify-center shrink-0">
+              <ImageIcon size={18} />
+            </div>
+          )}
+          <div className="flex-1 min-w-0">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span className="text-[11px] font-semibold text-[#21c063] uppercase tracking-wide shrink-0">@atc ready</span>
+              {pendingAtcReference.caption && (
+                <span className="text-[11.5px] text-secondary truncate">· {pendingAtcReference.caption}</span>
+              )}
+            </div>
+            <p className="text-[11.5px] text-secondary truncate">
+              Next @img uses this reference (1-shot)
+            </p>
+          </div>
+          {!hasStagedImgTag && (
+            <button
+              type="button"
+              data-testid="pending-atc-add-img"
+              onClick={() => toggleCommandTag('@img')}
+              className="min-h-[36px] px-2.5 py-1 rounded-full bg-[#21c063] text-white text-[12px] font-medium shrink-0 active:scale-95 transition-transform cursor-pointer"
+            >
+              + @img
+            </button>
+          )}
+          {onClearPendingAtc && (
+            <button
+              type="button"
+              data-testid="pending-atc-clear"
+              onClick={onClearPendingAtc}
+              aria-label="Clear @atc reference"
+              className="min-w-[36px] min-h-[36px] rounded-full flex items-center justify-center text-secondary hover:text-primary hover:bg-black/5 dark:hover:bg-white/10 shrink-0 active:scale-90 transition-colors cursor-pointer"
+              title="Cancel @atc reference"
+            >
+              <X size={16} />
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* @ Command Quick-Pick Bar */}
+      {showTagSuggestions && (
+        <div
+          data-testid="at-command-suggestions"
+          className="bg-[#f0f2f5] dark:bg-[#0b1014] border-t app-border px-2 sm:px-3 py-1.5 flex items-center gap-1.5 sm:gap-2 overflow-x-auto no-scrollbar"
+        >
+          <button
+            type="button"
+            onClick={() => applyQuickTag('@img')}
+            className="min-h-[40px] px-2.5 sm:px-3 py-1.5 rounded-full bg-white dark:bg-[#2a3942] border app-border hover:border-[#21c063] text-[12px] font-medium text-primary flex items-center gap-1 sm:gap-1.5 shrink-0 active:scale-95 cursor-pointer"
+          >
+            <span className="text-[#21c063] font-semibold">@img</span>
+            <span className="text-secondary text-[11px]">Photo</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => applyQuickTag('@atc')}
+            className="min-h-[40px] px-2.5 sm:px-3 py-1.5 rounded-full bg-white dark:bg-[#2a3942] border app-border hover:border-[#21c063] text-[12px] font-medium text-primary flex items-center gap-1 sm:gap-1.5 shrink-0 active:scale-95 cursor-pointer"
+          >
+            <span className="text-[#21c063] font-semibold">@atc</span>
+            <span className="text-secondary text-[11px]">1-shot ref</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => applyQuickTag('@me')}
+            className="min-h-[40px] px-2.5 sm:px-3 py-1.5 rounded-full bg-white dark:bg-[#2a3942] border app-border hover:border-[#21c063] text-[12px] font-medium text-primary flex items-center gap-1 sm:gap-1.5 shrink-0 active:scale-95 cursor-pointer"
+          >
+            <span className="text-[#21c063] font-semibold">@me</span>
+            <span className="text-secondary text-[11px]">With me</span>
+          </button>
         </div>
       )}
 

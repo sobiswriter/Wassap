@@ -27,7 +27,13 @@ const PanelLoadingFallback: React.FC = () => (
   </div>
 );
 import { INITIAL_CHATS, normalizeTextModel, normalizeImageModel, normalizeLiveModel, DEFAULT_LIVE_MODEL, DEFAULT_IMAGE_MODEL, DEFAULT_VOICE_MODEL, GEMINI_TTS_VOICE_DETAILS } from './constants';
-import { Chat, Message, UserProfile, AppSettings, FileAttachment, MemoryBubble, MessageStatus, PersonaVoiceSettings, SessionMemoryState } from './types';
+import { Chat, Message, UserProfile, AppSettings, FileAttachment, MemoryBubble, MessageStatus, PersonaVoiceSettings, SessionMemoryState, LastGeneratedImageContext, PendingAtcReference } from './types';
+import {
+  parseImageCommandFlags,
+  findLatestGeneratedPhotoMessage,
+  findPendingAtcInHistory,
+  resolveImageMimeAndBase64
+} from './utils/imageContinuity';
 import { 
   getGeminiResponse, 
   generateGeminiVoiceNote, 
@@ -2388,17 +2394,39 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
       }
     }
 
-    const isImageRequest = !isEvent && /@(img|image)\b/i.test(text);
-    const isMemoryRecall = !isEvent && !isImageRequest && /[@\\\/]rem\b/i.test(text);
+    const {
+      isImageRequest,
+      isMemoryRecall,
+      hasAtcTag,
+      hasMeTag,
+      cleanedText
+    } = parseImageCommandFlags(text, isEvent);
 
-    let cleanedText = text;
-    if (isImageRequest) {
-      cleanedText = text.replace(/@(img|image)\b/gi, '').trim();
-    } else if (isMemoryRecall) {
-      cleanedText = text.replace(/[@\\\/]rem\b/gi, '').trim();
-    }
+    const attachedImageMediaId = attachment?.type === 'image' ? (mediaId || attachment.mediaId || undefined) : undefined;
+    const attachedImageUrl = attachment?.type === 'image' ? (attachment.data || undefined) : undefined;
+    const attachedImageMime = (attachedImageUrl && resolveImageMimeAndBase64(attachedImageUrl)?.mimeType) || 'image/jpeg';
+    const replyImageMediaId = !attachedImageMediaId && !attachedImageUrl && replyTo
+      ? (replyTo.mediaId || replyTo.attachment?.mediaId || undefined)
+      : undefined;
+    const replyImageUrl = !attachedImageMediaId && !attachedImageUrl && replyTo
+      ? (replyTo.image || (replyTo.attachment?.type === 'image' && replyTo.attachment.data) || undefined)
+      : undefined;
+    const replyImageMime = (replyImageUrl && resolveImageMimeAndBase64(replyImageUrl)?.mimeType) || 'image/jpeg';
 
-    const displayText = cleanedText || (isImageRequest ? 'Send a photo' : isMemoryRecall ? 'Do you remember?' : text);
+    const resolvedAtcMediaId = attachedImageMediaId || replyImageMediaId;
+    const resolvedAtcUrl = attachedImageUrl || replyImageUrl;
+    const resolvedAtcMime = attachedImageMediaId || attachedImageUrl ? attachedImageMime : replyImageMime;
+    const hasAtcPayload = Boolean(!isEvent && hasAtcTag && (resolvedAtcMediaId || resolvedAtcUrl));
+
+    const displayText = cleanedText || (
+      isImageRequest
+        ? 'Send a photo'
+        : hasAtcPayload
+          ? 'Reference photo'
+          : isMemoryRecall
+            ? 'Do you remember?'
+            : text
+    );
 
     const liveTargetChat = chatsRef.current.find(c => c.id === targetChat.id) || targetChat;
     const isPersonaPresentNow = isPersonaPresent(liveTargetChat.status);
@@ -2434,9 +2462,23 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
       eventTitle: isEvent ? eventTitle : undefined,
       isImageRequest,
       isMemoryRecall,
+      isAtcReference: hasAtcPayload || undefined,
+      atcMediaId: hasAtcPayload ? (resolvedAtcMediaId || undefined) : undefined,
+      hasMeReference: (!isEvent && hasMeTag) || undefined,
       isSticker,
       isGif: isGif || attachment?.isGif
     };
+
+    const nextPendingAtc: PendingAtcReference | undefined = hasAtcPayload
+      ? {
+          mediaId: resolvedAtcMediaId || undefined,
+          url: resolvedAtcUrl,
+          mimeType: resolvedAtcMime || 'image/jpeg',
+          caption: cleanedText || undefined,
+          messageId: userMsg.id,
+          createdAt: new Date().toISOString()
+        }
+      : undefined;
 
     setReplyingTo(null);
 
@@ -2453,13 +2495,15 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
         } else if (hasImg && hasVoice) {
           lastMsg = '📷 Photo + 🎤 Voice note' + (displayText ? `: ${displayText}` : '');
         } else if (hasImg) {
-          lastMsg = '📷 Photo' + (displayText ? `: ${displayText}` : '');
+          lastMsg = (hasAtcPayload ? '📎 @atc Photo' : '📷 Photo') + (displayText && displayText !== 'Reference photo' ? `: ${displayText}` : '');
         } else if (attachment?.type === 'document') {
           lastMsg = '📄 Document' + (displayText ? `: ${displayText}` : '');
         } else if (hasVoice) {
           lastMsg = '🎤 Voice message';
         } else if (isEvent) {
           lastMsg = `🎬 Event: ${eventTitle || displayText}`;
+        } else if (hasAtcPayload && !isImageRequest) {
+          lastMsg = `📎 @atc Reference: ${displayText}`;
         } else if (isImageRequest) {
           lastMsg = `📷 Photo request: ${displayText}`;
         } else if (isMemoryRecall) {
@@ -2478,6 +2522,7 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
           ...chat,
           lastMessage: lastMsg,
           lastMessageTime: timestamp,
+          pendingAtcReference: nextPendingAtc ?? chat.pendingAtcReference,
           messages: [...updatedPriorMessages, userMsg]
         };
       }
@@ -2952,6 +2997,77 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
           }
         }
 
+        // Step 1: Resolve Phase 2 visual continuity inputs (@me, @atc, last generated image)
+        const latestChatState = chatsRef.current.find(c => c.id === chatId) || chat;
+        const currentTurnMsgs = turnIds.length > 0
+          ? updatedHistory.filter(m => turnIds.includes(m.id))
+          : (() => {
+              const reversed = [...updatedHistory].reverse();
+              const lastOtherIdx = reversed.findIndex(m => m.sender === 'other');
+              return lastOtherIdx === -1 ? updatedHistory : reversed.slice(0, lastOtherIdx).reverse();
+            })();
+        const turnIdsSet = new Set(currentTurnMsgs.map(m => m.id));
+        const hasMeReference = currentTurnMsgs.some(m => Boolean(m.hasMeReference) || /@me\b/i.test(m.text || ''))
+          || /@me\b/i.test(imagePromptText || '')
+          || /@me\b/i.test(userPrompt || '');
+
+        const resolveStoredOrRemoteImage = async (ref?: { mediaId?: string; url?: string; mimeType?: string }) => {
+          if (!ref) return undefined;
+          if (ref.mediaId) {
+            try {
+              const dataUrl = await getMedia(ref.mediaId);
+              const parsed = resolveImageMimeAndBase64(dataUrl, ref.mimeType || 'image/jpeg');
+              if (parsed) return parsed;
+            } catch {}
+          }
+          if (ref.url) {
+            const parsed = resolveImageMimeAndBase64(ref.url, ref.mimeType || 'image/jpeg');
+            if (parsed) return parsed;
+            const resolvedRemote = await resolveAvatarBase64(ref.url);
+            if (resolvedRemote) return resolvedRemote;
+          }
+          return undefined;
+        };
+
+        // Locate previous generated AI photo for 2-image default continuity (safe on very first photo)
+        const prevPhotoMsg = findLatestGeneratedPhotoMessage(updatedHistory, turnIdsSet);
+        const lastGenMediaId = prevPhotoMsg?.mediaId || prevPhotoMsg?.attachment?.mediaId
+          || (!prevPhotoMsg ? undefined : latestChatState.lastGeneratedImageMediaId);
+        const lastGenUrl = prevPhotoMsg?.image
+          || (prevPhotoMsg?.attachment?.type === 'image' && prevPhotoMsg.attachment.data)
+          || (prevPhotoMsg && latestChatState.lastGeneratedImageContext?.mediaId === prevPhotoMsg.mediaId
+            ? latestChatState.lastGeneratedImageContext?.url
+            : undefined)
+          || undefined;
+        const effectiveLastSceneCtx: LastGeneratedImageContext | undefined = prevPhotoMsg
+          ? (latestChatState.lastGeneratedImageContext?.mediaId === prevPhotoMsg.mediaId
+              ? latestChatState.lastGeneratedImageContext
+              : {
+                  setting: prevPhotoMsg.text && prevPhotoMsg.text !== '📷' ? prevPhotoMsg.text : undefined,
+                  caption: prevPhotoMsg.text || undefined,
+                  mediaId: prevPhotoMsg.mediaId || prevPhotoMsg.attachment?.mediaId,
+                  updatedAt: prevPhotoMsg.timestampEpoch ? new Date(prevPhotoMsg.timestampEpoch).toISOString() : new Date().toISOString()
+                })
+          : undefined;
+
+        // Locate temporary @atc reference (current inline turn first, then chat.pendingAtcReference, then unconsumed stack history)
+        const inlineAtcMsg = [...currentTurnMsgs].reverse().find(m =>
+          m.isAtcReference && Boolean(m.atcMediaId || m.mediaId || m.attachment?.mediaId || m.image || m.attachment?.data)
+        );
+        const inlineAtcUrl = inlineAtcMsg?.image || (inlineAtcMsg?.attachment?.type === 'image' ? inlineAtcMsg.attachment.data : undefined) || undefined;
+        const activeAtcRef: PendingAtcReference | undefined = inlineAtcMsg
+          ? {
+              mediaId: inlineAtcMsg.atcMediaId || inlineAtcMsg.mediaId || inlineAtcMsg.attachment?.mediaId,
+              url: inlineAtcUrl,
+              mimeType: (inlineAtcUrl && resolveImageMimeAndBase64(inlineAtcUrl)?.mimeType) || 'image/jpeg',
+              caption: inlineAtcMsg.text && inlineAtcMsg.text !== 'Reference photo' && inlineAtcMsg.text !== 'Send a photo'
+                ? inlineAtcMsg.text
+                : undefined,
+              messageId: inlineAtcMsg.id,
+              createdAt: new Date().toISOString()
+            }
+          : (latestChatState.pendingAtcReference || findPendingAtcInHistory(updatedHistory));
+
         // Step 1: Context & Caption Synthesizer
         const timeCtx = getAppTimeContext(settings);
         const synthRes = await synthesizeImageContextAndCaption(
@@ -2960,12 +3076,18 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
           hydratedHistory,
           settings.shareUserInfo ? user : undefined,
           settings,
-          timeCtx
+          timeCtx,
+          {
+            lastGeneratedImageContext: effectiveLastSceneCtx,
+            atcReference: activeAtcRef ? { caption: activeAtcRef.caption } : null,
+            meReference: hasMeReference ? { name: user.name || 'the user' } : null,
+          }
         );
 
         if (synthRes.ok && synthRes.result) {
-          const { mode, is_persona_subject, user_wants_posed, caption, action_and_setting } = synthRes.result;
-          const isSubject = mode === 'selfie' || mode === 'candid' || (is_persona_subject && mode !== 'pov');
+          const { user_wants_posed, caption, action_and_setting, continuity } = synthRes.result;
+          const mode = (hasMeReference && synthRes.result.mode === 'pov') ? 'selfie' : synthRes.result.mode;
+          const isSubject = mode === 'selfie' || mode === 'candid' || (synthRes.result.is_persona_subject && mode !== 'pov') || hasMeReference;
 
           let avatarBase64Data: string | undefined;
           let avatarMime: string | undefined;
@@ -2977,6 +3099,20 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
               avatarMime = resolved.mimeType;
             }
           }
+
+          const resolvedLastGen = (lastGenMediaId || lastGenUrl)
+            ? await resolveStoredOrRemoteImage({ mediaId: lastGenMediaId, url: lastGenUrl })
+            : undefined;
+          const resolvedAtcImg = activeAtcRef
+            ? await resolveStoredOrRemoteImage({
+                mediaId: activeAtcRef.mediaId,
+                url: activeAtcRef.url,
+                mimeType: activeAtcRef.mimeType
+              })
+            : undefined;
+          const resolvedUserAvatar = (hasMeReference && user.avatar)
+            ? await resolveAvatarBase64(user.avatar)
+            : undefined;
 
           const personaImageModel = normalizeImageModel(chat.imageModel || settings.selectedImageModel);
 
@@ -2991,6 +3127,18 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
             avatarBase64: avatarBase64Data,
             avatarMimeType: avatarMime,
             avatarUrl: chat.avatar,
+            lastGeneratedImageBase64: resolvedLastGen?.data,
+            lastGeneratedImageMimeType: resolvedLastGen?.mimeType,
+            lastGeneratedImageUrl: !resolvedLastGen ? lastGenUrl : undefined,
+            atcImageBase64: resolvedAtcImg?.data,
+            atcImageMimeType: resolvedAtcImg?.mimeType,
+            atcImageUrl: !resolvedAtcImg ? activeAtcRef?.url : undefined,
+            atcCaption: activeAtcRef?.caption,
+            userAvatarBase64: resolvedUserAvatar?.data,
+            userAvatarMimeType: resolvedUserAvatar?.mimeType,
+            userAvatarUrl: hasMeReference && !resolvedUserAvatar ? user.avatar : undefined,
+            userName: hasMeReference ? (user.name || 'the user') : undefined,
+            lastSceneContext: effectiveLastSceneCtx,
             settings,
             personaGender,
             personaName: chat.name,
@@ -3013,7 +3161,7 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
               id: `${Date.now()}-img`,
               text: caption,
               sender: 'other',
-          responseToMessageId: updatedHistory.filter(message => message.sender === 'me').at(-1)?.id,
+              responseToMessageId: updatedHistory.filter(message => message.sender === 'me').at(-1)?.id,
               senderName: chat.name,
               date: getDateKey(),
               timestamp: getFormattedTime(),
@@ -3028,14 +3176,33 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
               mediaId,
             };
 
+            const nextLastSceneContext: LastGeneratedImageContext = {
+              outfit: continuity?.outfit || effectiveLastSceneCtx?.outfit,
+              setting: continuity?.setting || action_and_setting,
+              lighting: continuity?.lighting || effectiveLastSceneCtx?.lighting,
+              pose: continuity?.pose,
+              caption,
+              mode,
+              mediaId,
+              updatedAt: new Date().toISOString(),
+            };
+            const consumedAtcMsgId = activeAtcRef?.messageId;
+
             commitReply(prev => prev.map(c => {
               if (c.id === chatId) {
+                const shouldClearPendingAtc = Boolean(
+                  activeAtcRef &&
+                  (!c.pendingAtcReference || !consumedAtcMsgId || c.pendingAtcReference.messageId === consumedAtcMsgId)
+                );
                 return {
                   ...c,
                   messages: [...c.messages, aiMsg],
                   lastMessage: '📷 ' + caption,
                   lastMessageTime: aiMsg.timestamp,
                   unreadCount: (c.unreadCount || 0) + 1,
+                  lastGeneratedImageMediaId: mediaId,
+                  lastGeneratedImageContext: nextLastSceneContext,
+                  pendingAtcReference: shouldClearPendingAtc ? undefined : c.pendingAtcReference,
                 };
               }
               return c;
@@ -3870,17 +4037,27 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
 
       const transformEditedMessage = (msg: Message): Message => {
         if (!editTarget || msg.id !== editTarget.id || rawEdited === undefined) return msg;
-        const isImgReq = !msg.isEvent && /@(img|image)\b/i.test(rawEdited);
-        const isMemReq = !msg.isEvent && !isImgReq && /[@\\\/]rem\b/i.test(rawEdited);
-        let cleaned = rawEdited;
-        if (isImgReq) cleaned = rawEdited.replace(/@(img|image)\b/gi, '').trim();
-        else if (isMemReq) cleaned = rawEdited.replace(/[@\\\/]rem\b/gi, '').trim();
-        const displayText = cleaned || (isImgReq ? 'Send a photo' : isMemReq ? 'Do you remember?' : rawEdited);
+        const parsedFlags = parseImageCommandFlags(rawEdited, msg.isEvent);
+        const attachedId = msg.atcMediaId || msg.mediaId || msg.attachment?.mediaId;
+        const attachedUrl = msg.image || (msg.attachment?.type === 'image' ? msg.attachment.data : undefined) || undefined;
+        const hasAtcPayload = Boolean(!msg.isEvent && parsedFlags.hasAtcTag && (attachedId || attachedUrl));
+        const displayText = parsedFlags.cleanedText || (
+          parsedFlags.isImageRequest
+            ? 'Send a photo'
+            : hasAtcPayload
+              ? 'Reference photo'
+              : parsedFlags.isMemoryRecall
+                ? 'Do you remember?'
+                : rawEdited
+        );
         return {
           ...msg,
           text: displayText,
-          isImageRequest: isImgReq,
-          isMemoryRecall: isMemReq,
+          isImageRequest: parsedFlags.isImageRequest,
+          isMemoryRecall: parsedFlags.isMemoryRecall,
+          isAtcReference: hasAtcPayload || undefined,
+          atcMediaId: hasAtcPayload ? (attachedId || undefined) : undefined,
+          hasMeReference: (!msg.isEvent && parsedFlags.hasMeTag) || undefined,
         };
       };
 
@@ -3900,11 +4077,27 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
           });
         updatedMessagesSnapshot = filtered;
         const lastMsg = filtered[filtered.length - 1];
+        const remainingPrevPhoto = findLatestGeneratedPhotoMessage(filtered);
+        const updatedAtcInTurn = filtered.filter(m => targetIds.has(m.id) && m.isAtcReference).at(-1);
+        const updatedAtcUrl = updatedAtcInTurn?.image || (updatedAtcInTurn?.attachment?.type === 'image' ? updatedAtcInTurn.attachment.data : undefined) || undefined;
+        const restoredAtc = updatedAtcInTurn
+          ? {
+              mediaId: updatedAtcInTurn.atcMediaId || updatedAtcInTurn.mediaId || updatedAtcInTurn.attachment?.mediaId,
+              url: updatedAtcUrl,
+              mimeType: (updatedAtcUrl && resolveImageMimeAndBase64(updatedAtcUrl)?.mimeType) || 'image/jpeg',
+              caption: updatedAtcInTurn.text !== 'Reference photo' && updatedAtcInTurn.text !== 'Send a photo' ? updatedAtcInTurn.text : undefined,
+              messageId: updatedAtcInTurn.id,
+              createdAt: new Date().toISOString()
+            }
+          : (current.pendingAtcReference || (resolution.aiMessageIdsToRemove.length > 0 ? findPendingAtcInHistory(filtered) : undefined));
         return {
           ...current,
           messages: filtered,
           lastMessage: lastMsg ? (lastMsg.text || current.lastMessage) : '',
           lastMessageTime: lastMsg ? (lastMsg.timestamp || current.lastMessageTime) : '',
+          lastGeneratedImageMediaId: remainingPrevPhoto?.mediaId || remainingPrevPhoto?.attachment?.mediaId,
+          lastGeneratedImageContext: remainingPrevPhoto ? current.lastGeneratedImageContext : undefined,
+          pendingAtcReference: restoredAtc,
         };
       }));
 
@@ -4079,6 +4272,18 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
     setChats(prev => prev.map(c => c.id === activeChatId ? { ...c, ...updates } : c));
   };
 
+  const handleClearPendingAtc = () => {
+    if (!activeChatId) return;
+    setChats(prev => prev.map(c => {
+      if (c.id !== activeChatId) return c;
+      return {
+        ...c,
+        pendingAtcReference: undefined,
+        messages: c.messages.map(m => m.isAtcReference ? { ...m, isAtcReference: false } : m),
+      };
+    }));
+  };
+
   const handleDeleteChat = () => {
     if (!activeChatId) return;
     if (activeChatId === '6') {
@@ -4158,6 +4363,9 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
       lastMessageTime: '',
       unreadCount: 0,
       sessionMemory: undefined,
+      lastGeneratedImageMediaId: undefined,
+      lastGeneratedImageContext: undefined,
+      pendingAtcReference: undefined,
       memoryBubbles: clearMemories ? [] : c.memoryBubbles,
       memoryEnabled: clearMemories ? false : c.memoryEnabled
     } : c);
@@ -4461,6 +4669,8 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
               settings={settings}
               onUpdateSettings={(patch) => setSettings(prev => ({ ...prev, ...patch }))}
               onOpenSettings={() => setShowSettingsPopover(true)}
+              pendingAtcReference={activeChat?.pendingAtcReference}
+              onClearPendingAtc={handleClearPendingAtc}
             />
           )}
         </div>

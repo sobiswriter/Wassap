@@ -10,7 +10,7 @@ export function parsePersonaBackup(raw: unknown): PersonaBackupData['persona'] {
   const fields = (value: Record<string, any>, keys: string[], type: string) => {
     if (keys.some(key => value[key] !== undefined && typeof value[key] !== type)) fail();
   };
-  fields(data, ['avatar', 'about', 'role', 'speechStyle', 'language', 'systemInstruction', 'imageModel', 'voiceModel'], 'string');
+  fields(data, ['avatar', 'about', 'role', 'speechStyle', 'language', 'systemInstruction', 'imageModel', 'voiceModel', 'lastGeneratedImageMediaId'], 'string');
   if (data.language !== undefined && data.language.length > 160) return fail();
   fields(data, ['memoryEnabled', 'timeAwarenessEnabled'], 'boolean');
   if (data.voiceSettings !== undefined) {
@@ -69,6 +69,17 @@ export function parsePersonaBackup(raw: unknown): PersonaBackupData['persona'] {
         return fail();
       }
     }
+  }
+  if (data.lastGeneratedImageContext !== undefined) {
+    const lg = data.lastGeneratedImageContext;
+    if (!object(lg) || typeof lg.updatedAt !== 'string') return fail();
+    fields(lg, ['outfit', 'setting', 'lighting', 'pose', 'caption', 'mediaId', 'url'], 'string');
+    if (lg.mode !== undefined && !['selfie', 'candid', 'pov'].includes(lg.mode)) return fail();
+  }
+  if (data.pendingAtcReference !== undefined) {
+    const atc = data.pendingAtcReference;
+    if (!object(atc) || typeof atc.createdAt !== 'string') return fail();
+    fields(atc, ['mediaId', 'url', 'mimeType', 'caption', 'messageId'], 'string');
   }
   return data as PersonaBackupData['persona'];
 }

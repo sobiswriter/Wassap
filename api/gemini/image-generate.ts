@@ -121,6 +121,12 @@ function normalizePrivateKey(key?: string): string {
   return cleaned;
 }
 
+const cachedVertexClients = new Map<string, GoogleGenAI>();
+
+function getCachedClientKey(parts: string[]): string {
+  return createHash('sha256').update(parts.join('|')).digest('hex');
+}
+
 function getVertexClient() {
   const serviceAccountJson =
     process.env.GCP_SERVICE_ACCOUNT_KEY ||
@@ -189,8 +195,21 @@ function getVertexClient() {
     };
   }
 
+  const serverApiKey = process.env.VERTEX_API_KEY || process.env.GEMINI_API_KEY || process.env.API_KEY;
+  const cacheKey = getCachedClientKey([
+    project,
+    location,
+    typeof serviceAccountJson === 'string' ? serviceAccountJson : JSON.stringify(serviceAccountJson || ''),
+    clientEmail || '',
+    privateKey || '',
+    serverApiKey || '',
+  ]);
+  const existing = cachedVertexClients.get(cacheKey);
+  if (existing) return existing;
+
+  let client: GoogleGenAI;
   if (googleAuthOptions) {
-    return new GoogleGenAI({
+    client = new GoogleGenAI({
       vertexai: true,
       project,
       location,
@@ -201,10 +220,26 @@ function getVertexClient() {
         },
       },
     });
-  }
-
-  if (process.env.GOOGLE_APPLICATION_CREDENTIALS || process.env.NODE_ENV !== 'production' || (!process.env.VERCEL && !process.env.AWS_REGION)) {
-    return new GoogleGenAI({
+  } else if (process.env.GOOGLE_APPLICATION_CREDENTIALS || process.env.NODE_ENV !== 'production' || (!process.env.VERCEL && !process.env.AWS_REGION)) {
+    client = new GoogleGenAI({
+      vertexai: true,
+      project,
+      location,
+      googleAuthOptions: {
+        projectId: project,
+      },
+      httpOptions: {
+        headers: {
+          'X-Goog-User-Project': project,
+        },
+      },
+    });
+  } else if (serverApiKey) {
+    client = new GoogleGenAI({
+      apiKey: serverApiKey,
+    });
+  } else {
+    client = new GoogleGenAI({
       vertexai: true,
       project,
       location,
@@ -218,27 +253,8 @@ function getVertexClient() {
       },
     });
   }
-
-  const serverApiKey = process.env.VERTEX_API_KEY || process.env.GEMINI_API_KEY || process.env.API_KEY;
-  if (serverApiKey) {
-    return new GoogleGenAI({
-      apiKey: serverApiKey,
-    });
-  }
-
-  return new GoogleGenAI({
-    vertexai: true,
-    project,
-    location,
-    googleAuthOptions: {
-      projectId: project,
-    },
-    httpOptions: {
-      headers: {
-        'X-Goog-User-Project': project,
-      },
-    },
-  });
+  cachedVertexClients.set(cacheKey, client);
+  return client;
 }
 
 function parseJsonBody<T = any>(req: IncomingMessage & { body?: any }): Promise<T> {
@@ -310,6 +326,82 @@ function buildPersonaPhotoPrompt(mode: string, scene: string, request: string, h
   ].join('\n');
 }
 
+function stripBase64DataPrefix(value?: string): string {
+  if (!value || typeof value !== 'string') return '';
+  const trimmed = value.trim();
+  if (!trimmed) return '';
+  return trimmed.includes(',') ? trimmed.split(',')[1]?.trim() || '' : trimmed;
+}
+
+function formatLastSceneContextPrompt(ctx: any): string {
+  if (!ctx || typeof ctx !== 'object') return '';
+  const parts: string[] = [];
+  if (typeof ctx.mode === 'string' && ctx.mode.trim()) parts.push(`Mode: ${ctx.mode.trim()}`);
+  if (typeof ctx.setting === 'string' && ctx.setting.trim()) parts.push(`Setting: ${ctx.setting.trim()}`);
+  if (typeof ctx.outfit === 'string' && ctx.outfit.trim()) parts.push(`Outfit: ${ctx.outfit.trim()}`);
+  if (typeof ctx.lighting === 'string' && ctx.lighting.trim()) parts.push(`Lighting: ${ctx.lighting.trim()}`);
+  if (typeof ctx.pose === 'string' && ctx.pose.trim()) parts.push(`Pose: ${ctx.pose.trim()}`);
+  if (typeof ctx.caption === 'string' && ctx.caption.trim()) parts.push(`Prior caption: ${ctx.caption.trim()}`);
+  return parts.join(' | ');
+}
+
+function buildMultiImageReferenceGuidance(
+  slots: Array<{ role: 'persona' | 'last_scene' | 'atc' | 'me'; detail?: string }>,
+  personaName = 'the persona',
+  lastSceneSummary?: string,
+  atcCaption?: string
+): string {
+  const hasSecondaryContext = slots.some((s) => s.role !== 'persona') || Boolean(lastSceneSummary?.trim());
+  if (!hasSecondaryContext) return '';
+  const lines: string[] = ['', 'Multi-image visual reference order (strictly obey each numbered image):'];
+  slots.forEach((slot, idx) => {
+    const num = idx + 1;
+    if (slot.role === 'persona') {
+      lines.push(`- [Image ${num}] Primary Persona Identity (${personaName}): lock onto this exact face, bone structure, eyes, hair, and skin tone.`);
+    } else if (slot.role === 'last_scene') {
+      lines.push(`- [Image ${num}] Most Recent Scene Continuity: preserve the existing room/location, background details, lighting, and ${personaName}'s current outfit unless the user explicitly asks to change them.`);
+    } else if (slot.role === 'atc') {
+      const note = atcCaption?.trim() ? ` User instruction for @atc: "${atcCaption.trim()}".` : '';
+      lines.push(`- [Image ${num}] Temporary @atc Reference: transfer the requested garment, accessory, object, pose, or framing from this reference into the shot naturally while keeping ${personaName}'s exact face and identity from the primary persona reference.${note}`);
+    } else if (slot.role === 'me') {
+      const nameNote = slot.detail?.trim() ? ` (${slot.detail.trim()})` : '';
+      lines.push(`- [Image ${num}] Companion / User Identity (@me)${nameNote}: include this exact person accurately alongside ${personaName} in the same frame naturally.`);
+    }
+  });
+  if (lastSceneSummary?.trim()) {
+    lines.push(`Established scene continuity note: ${lastSceneSummary.trim()}`);
+  }
+  return lines.join('\n');
+}
+
+async function resolveRemoteImageInput(
+  base64?: string,
+  mimeType = 'image/jpeg',
+  url?: string,
+  allowFetch = true,
+  label = 'image'
+): Promise<{ base64?: string; mimeType: string }> {
+  let resolvedB64 = base64;
+  let resolvedMime = mimeType;
+  if (!resolvedB64 && url && allowFetch) {
+    if (url.startsWith('data:')) {
+      const parts = url.split(',');
+      const mimeMatch = parts[0].match(/data:(.*?);base64/);
+      if (mimeMatch) resolvedMime = mimeMatch[1];
+      resolvedB64 = parts[1];
+    } else if (url.startsWith('http')) {
+      try {
+        const remote = await fetchRemoteMedia(url);
+        resolvedMime = remote.mimeType === 'application/octet-stream' ? 'image/jpeg' : remote.mimeType;
+        resolvedB64 = remote.data.toString('base64');
+      } catch (e) {
+        console.warn(`[Vertex Image Gen] Could not fetch ${label}Url:`, e);
+      }
+    }
+  }
+  return { base64: resolvedB64, mimeType: resolvedMime };
+}
+
 export default async function handler(req: IncomingMessage, res: ServerResponse) {
   if (!requestOriginAllowed(req)) {
     res.statusCode = 403; res.setHeader('Content-Type', 'application/json');
@@ -350,40 +442,65 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     const possPronoun = isMale ? 'his' : 'her';
     const personLabel = isMale ? 'same man' : 'same woman';
 
-    let avatarBase64 = payload.avatarBase64;
-    let avatarMimeType = payload.avatarMimeType || 'image/jpeg';
-
-    if (!avatarBase64 && payload.avatarUrl && isSubject) {
-      if (payload.avatarUrl.startsWith('data:')) {
-        const parts = payload.avatarUrl.split(',');
-        const mimeMatch = parts[0].match(/data:(.*?);base64/);
-        if (mimeMatch) avatarMimeType = mimeMatch[1];
-        avatarBase64 = parts[1];
-      } else if (payload.avatarUrl.startsWith('http')) {
-        try {
-          const remote = await fetchRemoteMedia(payload.avatarUrl);
-          avatarMimeType = remote.mimeType === 'application/octet-stream' ? 'image/jpeg' : remote.mimeType;
-          avatarBase64 = remote.data.toString('base64');
-        } catch (e) {
-          console.warn("[Vertex Image Gen] Could not fetch avatarUrl:", e);
-        }
-      }
-    }
+    const avatarInput = await resolveRemoteImageInput(
+      payload.avatarBase64,
+      payload.avatarMimeType || 'image/jpeg',
+      payload.avatarUrl,
+      isSubject,
+      'avatar'
+    );
+    const lastGenInput = await resolveRemoteImageInput(
+      payload.lastGeneratedImageBase64,
+      payload.lastGeneratedImageMimeType || 'image/jpeg',
+      payload.lastGeneratedImageUrl,
+      true,
+      'lastGenerated'
+    );
+    const atcInput = await resolveRemoteImageInput(
+      payload.atcImageBase64,
+      payload.atcImageMimeType || 'image/jpeg',
+      payload.atcImageUrl,
+      true,
+      'atc'
+    );
+    const userAvatarInput = await resolveRemoteImageInput(
+      payload.userAvatarBase64,
+      payload.userAvatarMimeType || 'image/jpeg',
+      payload.userAvatarUrl,
+      true,
+      'userAvatar'
+    );
 
     const ai = getVertexClient();
-    const hasAvatar = Boolean(avatarBase64 && avatarBase64.trim().length > 100);
-    const referenceDirective = hasAvatar
-      ? `Use [Input Image 1] as the subject reference (identical face, exact facial structure, hair, and eye shape). `
-      : `Depict the persona realistically (${payload.personaName ? `${payload.personaName}, ` : ''}${payload.personaRole || 'authentic persona'}). `;
+    const cleanAvatar = stripBase64DataPrefix(avatarInput.base64);
+    const cleanLastGen = stripBase64DataPrefix(lastGenInput.base64);
+    const cleanAtc = stripBase64DataPrefix(atcInput.base64);
+    const cleanUserAvatar = stripBase64DataPrefix(userAvatarInput.base64);
 
-    let parts: any[] = [];
-    let promptText = '';
-
-    promptText = buildPersonaPhotoPrompt(mode, action_and_setting, payload.userRequest || '',
-      Boolean(avatarBase64 && isSubject), payload.user_wants_posed, payload.personaName);
-    if (isSubject && avatarBase64) {
-      parts.push({ inlineData: { mimeType: avatarMimeType || 'image/jpeg', data: avatarBase64.includes(',') ? avatarBase64.split(',')[1] : avatarBase64 } });
+    const parts: any[] = [];
+    const slots: Array<{ role: 'persona' | 'last_scene' | 'atc' | 'me'; detail?: string }> = [];
+    if (isSubject && cleanAvatar) {
+      parts.push({ inlineData: { mimeType: avatarInput.mimeType || 'image/jpeg', data: cleanAvatar } });
+      slots.push({ role: 'persona' });
     }
+    if (cleanLastGen) {
+      parts.push({ inlineData: { mimeType: lastGenInput.mimeType || 'image/jpeg', data: cleanLastGen } });
+      slots.push({ role: 'last_scene' });
+    }
+    if (cleanAtc) {
+      parts.push({ inlineData: { mimeType: atcInput.mimeType || 'image/jpeg', data: cleanAtc } });
+      slots.push({ role: 'atc', detail: payload.atcCaption });
+    }
+    if (cleanUserAvatar) {
+      parts.push({ inlineData: { mimeType: userAvatarInput.mimeType || 'image/jpeg', data: cleanUserAvatar } });
+      slots.push({ role: 'me', detail: payload.userName });
+    }
+
+    const basePrompt = buildPersonaPhotoPrompt(mode, action_and_setting, payload.userRequest || '',
+      Boolean(cleanAvatar && isSubject), payload.user_wants_posed, payload.personaName);
+    const lastSceneSummary = formatLastSceneContextPrompt(payload.lastSceneContext);
+    const multiGuidance = buildMultiImageReferenceGuidance(slots, payload.personaName, lastSceneSummary, payload.atcCaption);
+    const promptText = multiGuidance ? `${basePrompt}${multiGuidance}` : basePrompt;
     parts.push({ text: promptText });
 
     let generatedBase64: string | undefined;

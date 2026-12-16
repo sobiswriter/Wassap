@@ -1,9 +1,13 @@
 import { personaLanguageInstruction } from '../utils/personaLanguage';
-import { buildPersonaPhotoPrompt } from '../utils/photoPrompt';
 import { buildSessionMemoryExtractorPrompt } from '../utils/sessionMemory';
 import { fetchRemoteMedia } from './remoteMedia';
 import { GoogleGenAI } from '@google/genai';
-import { HumaneSettings, UserProfile, AppSettings, PersonaVoiceSettings } from '../types';
+import { HumaneSettings, UserProfile, AppSettings, PersonaVoiceSettings, LastGeneratedImageContext } from '../types';
+import {
+  formatLastSceneContextPrompt,
+  buildImageSynthesisContinuityBlock,
+  assemblePersonaImageParts,
+} from '../utils/imageContinuity';
 import { createHash } from 'node:crypto';
 import { GCP_CONFIG, GEMINI_TTS_VOICE_DETAILS, getVoiceDescriptor, TRANSCRIPTION_MODEL, TRANSCRIPTION_FALLBACK_MODEL } from '../constants';
 import { pcmBase64ToWavDataUrl, convertToGeminiVocalTags } from '../utils/audio';
@@ -1345,6 +1349,11 @@ export interface ImageSynthesisPayload {
   userProfile?: UserProfile;
   settings?: AppSettings;
   clientTimeContext?: string;
+  continuityOptions?: {
+    lastGeneratedImageContext?: LastGeneratedImageContext | null;
+    atcReference?: { caption?: string } | null;
+    meReference?: { name?: string } | null;
+  };
 }
 
 export interface ImageSynthesisResult {
@@ -1353,6 +1362,12 @@ export interface ImageSynthesisResult {
   action_and_setting: string;
   is_persona_subject: boolean;
   user_wants_posed?: boolean;
+  continuity?: {
+    outfit?: string;
+    setting?: string;
+    lighting?: string;
+    pose?: string;
+  };
 }
 
 export const EVERYDAY_PHOTO_ACTIVITIES = [
@@ -1406,6 +1421,12 @@ export async function handleVertexImageSynthesis(
       ? `\nCURRENT SYSTEM DATE & TIME CONTEXT:\n${clientTimeContext}\nCRITICAL LIGHTING & TIME RULE: Use this clock as a fallback for an unspecified scene, never to override the user's explicitly requested time, lighting, location or photo style. If it is late at night or evening, use realistic indoor room lighting, bedside/desk lamp illumination, or cozy dim ambiance (never bright sunlight). If daytime, use natural room daylight or outdoor daylight.\n`
       : '';
 
+    const continuityBlock = buildImageSynthesisContinuityBlock({
+      lastSceneSummary: formatLastSceneContextPrompt(payload.continuityOptions?.lastGeneratedImageContext),
+      atcReference: payload.continuityOptions?.atcReference,
+      meReference: payload.continuityOptions?.meReference,
+    });
+
     const synthesisPrompt = `You are a Context & Caption Synthesizer for an authentic, smartphone-style photo exchange in a messaging app.
 The persona who will send the photo is:
 Name: ${persona.name}
@@ -1415,7 +1436,7 @@ Speech Style: ${persona.speechStyle || 'Casual WhatsApp texting'}
 ${personaLanguageInstruction(persona.language)}
 System Guidelines: ${persona.systemInstruction || 'N/A'}
 ${moodDesc}
-${timeContextPrompt}
+${timeContextPrompt}${continuityBlock}
 Recent Chat History:
 ${historySnippet || '(No prior messages)'}
 
@@ -1453,8 +1474,10 @@ OUTPUT REQUIREMENTS:
 4. "user_wants_posed": boolean
    - If the user explicitly asks for a specific pose (e.g., 'look at the camera', 'smile', 'pose nicely', 'stand straight', 'pose for me', 'just a simple of u standing and posing'), set user_wants_posed: true and reflect that exact request in action_and_setting.
    - Otherwise, default user_wants_posed: false.
+5. "continuity": { "outfit": string, "setting": string, "lighting": string }
+   - Brief phrases summarizing the chosen outfit, location/background, and lighting for visual continuity on the next turn.
 
-Return ONLY a valid JSON object with keys "mode", "user_wants_posed", "caption", and "action_and_setting".`;
+Return ONLY a valid JSON object with keys "mode", "user_wants_posed", "caption", "action_and_setting", and "continuity".`;
 
     const maxRetries = 2;
     let responseText = "{}";
@@ -1508,10 +1531,21 @@ Return ONLY a valid JSON object with keys "mode", "user_wants_posed", "caption",
       }
     }
 
-    const mode: ImageGenerationMode = (parsed.mode === 'selfie' || parsed.mode === 'candid' || parsed.mode === 'pov')
+    let mode: ImageGenerationMode = (parsed.mode === 'selfie' || parsed.mode === 'candid' || parsed.mode === 'pov')
       ? parsed.mode
       : (parsed.is_persona_subject ? 'selfie' : 'pov');
+    if (payload.continuityOptions?.meReference && mode === 'pov') {
+      mode = 'selfie';
+    }
     const user_wants_posed = Boolean(parsed.user_wants_posed);
+    const continuity = parsed.continuity && typeof parsed.continuity === 'object'
+      ? {
+          outfit: typeof parsed.continuity.outfit === 'string' ? parsed.continuity.outfit.trim() || undefined : undefined,
+          setting: typeof parsed.continuity.setting === 'string' ? parsed.continuity.setting.trim() || undefined : undefined,
+          lighting: typeof parsed.continuity.lighting === 'string' ? parsed.continuity.lighting.trim() || undefined : undefined,
+          pose: typeof parsed.continuity.pose === 'string' ? parsed.continuity.pose.trim() || undefined : undefined,
+        }
+      : undefined;
 
     return {
       ok: true,
@@ -1521,6 +1555,7 @@ Return ONLY a valid JSON object with keys "mode", "user_wants_posed", "caption",
         user_wants_posed,
         caption: parsed.caption || '📷',
         action_and_setting: parsed.action_and_setting || "sitting on the living room couch",
+        continuity,
       },
     };
   } catch (error: any) {
@@ -1542,9 +1577,49 @@ export interface ImageGenerationPayload {
   avatarBase64?: string;
   avatarMimeType?: string;
   avatarUrl?: string;
+  lastGeneratedImageBase64?: string;
+  lastGeneratedImageMimeType?: string;
+  lastGeneratedImageUrl?: string;
+  atcImageBase64?: string;
+  atcImageMimeType?: string;
+  atcImageUrl?: string;
+  atcCaption?: string;
+  userAvatarBase64?: string;
+  userAvatarMimeType?: string;
+  userAvatarUrl?: string;
+  userName?: string;
+  lastSceneContext?: LastGeneratedImageContext | null;
   personaGender?: string;
   personaName?: string;
   personaRole?: string;
+}
+
+async function resolveVertexImageInput(
+  base64?: string,
+  mimeType = 'image/jpeg',
+  url?: string,
+  allowFetch = true,
+  label = 'image'
+): Promise<{ base64?: string; mimeType: string }> {
+  let resolvedB64 = base64;
+  let resolvedMime = mimeType;
+  if (!resolvedB64 && url && allowFetch) {
+    if (url.startsWith('data:')) {
+      const parts = url.split(',');
+      const mimeMatch = parts[0].match(/data:(.*?);base64/);
+      if (mimeMatch) resolvedMime = mimeMatch[1];
+      resolvedB64 = parts[1];
+    } else if (url.startsWith('http')) {
+      try {
+        const remote = await fetchRemoteMedia(url);
+        resolvedMime = remote.mimeType === 'application/octet-stream' ? 'image/jpeg' : remote.mimeType;
+        resolvedB64 = remote.data.toString('base64');
+      } catch (e) {
+        console.warn(`[Vertex Image Gen] Could not fetch ${label}Url:`, e);
+      }
+    }
+  }
+  return { base64: resolvedB64, mimeType: resolvedMime };
 }
 
 export async function handleVertexImageGeneration(
@@ -1555,37 +1630,56 @@ export async function handleVertexImageGeneration(
     const mode: ImageGenerationMode = payload.mode || (payload.is_persona_subject ? 'selfie' : 'pov');
     const isSubject = mode === 'selfie' || mode === 'candid';
 
-    let avatarBase64 = payload.avatarBase64;
-    let avatarMimeType = payload.avatarMimeType || 'image/jpeg';
-
-    // If avatarUrl provided instead of base64, attempt to fetch and convert
-    if (!avatarBase64 && payload.avatarUrl && isSubject) {
-      if (payload.avatarUrl.startsWith('data:')) {
-        const parts = payload.avatarUrl.split(',');
-        const mimeMatch = parts[0].match(/data:(.*?);base64/);
-        if (mimeMatch) avatarMimeType = mimeMatch[1];
-        avatarBase64 = parts[1];
-      } else if (payload.avatarUrl.startsWith('http')) {
-        try {
-          const remote = await fetchRemoteMedia(payload.avatarUrl);
-          avatarMimeType = remote.mimeType === 'application/octet-stream' ? 'image/jpeg' : remote.mimeType;
-          avatarBase64 = remote.data.toString('base64');
-        } catch (e) {
-          console.warn("[Vertex Image Gen] Could not fetch avatarUrl:", e);
-        }
-      }
-    }
+    const avatarInput = await resolveVertexImageInput(
+      payload.avatarBase64,
+      payload.avatarMimeType || 'image/jpeg',
+      payload.avatarUrl,
+      isSubject,
+      'avatar'
+    );
+    const lastGenInput = await resolveVertexImageInput(
+      payload.lastGeneratedImageBase64,
+      payload.lastGeneratedImageMimeType || 'image/jpeg',
+      payload.lastGeneratedImageUrl,
+      true,
+      'lastGenerated'
+    );
+    const atcInput = await resolveVertexImageInput(
+      payload.atcImageBase64,
+      payload.atcImageMimeType || 'image/jpeg',
+      payload.atcImageUrl,
+      true,
+      'atc'
+    );
+    const userAvatarInput = await resolveVertexImageInput(
+      payload.userAvatarBase64,
+      payload.userAvatarMimeType || 'image/jpeg',
+      payload.userAvatarUrl,
+      true,
+      'userAvatar'
+    );
 
     const ai = getVertexClient();
-    let parts: any[] = [];
-    let promptText = '';
-
-    promptText = buildPersonaPhotoPrompt(mode, action_and_setting, payload.userRequest || '',
-      Boolean(avatarBase64 && isSubject), payload.user_wants_posed, payload.personaName);
-    if (isSubject && avatarBase64) {
-      parts.push({ inlineData: { mimeType: avatarMimeType || 'image/jpeg', data: avatarBase64.includes(',') ? avatarBase64.split(',')[1] : avatarBase64 } });
-    }
-    parts.push({ text: promptText });
+    const assembled = assemblePersonaImageParts({
+      mode,
+      action_and_setting,
+      userRequest: payload.userRequest || '',
+      user_wants_posed: payload.user_wants_posed,
+      personaName: payload.personaName,
+      avatarBase64: avatarInput.base64,
+      avatarMimeType: avatarInput.mimeType,
+      lastGeneratedImageBase64: lastGenInput.base64,
+      lastGeneratedImageMimeType: lastGenInput.mimeType,
+      atcImageBase64: atcInput.base64,
+      atcImageMimeType: atcInput.mimeType,
+      atcCaption: payload.atcCaption,
+      userAvatarBase64: userAvatarInput.base64,
+      userAvatarMimeType: userAvatarInput.mimeType,
+      userName: payload.userName,
+      lastSceneSummary: formatLastSceneContextPrompt(payload.lastSceneContext),
+    });
+    const parts = assembled.parts;
+    const promptText = assembled.promptText;
 
     let generatedBase64: string | undefined;
     let generatedMime = 'image/jpeg';
