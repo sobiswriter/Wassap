@@ -352,6 +352,26 @@ const MessageDeliveryStatus = ({ message, onRetry, disabled }: { message: Messag
   </span>;
 };
 
+const BubbleTail: React.FC<{ isMe: boolean }> = ({ isMe }) => (
+  <svg
+    viewBox="0 0 9 13"
+    width="9"
+    height="13"
+    aria-hidden="true"
+    shapeRendering="geometricPrecision"
+    className={`pointer-events-none select-none absolute top-0 z-10 ${isMe ? '-right-[8px]' : '-left-[8px]'}`}
+  >
+    <path
+      d={
+        isMe
+          ? 'M 0 0 L 7.2 0 C 8.55 0 9.1 0.95 8.32 1.92 C 6.55 4.1 1.85 8.15 1 12.6 L 0 11.0 Z'
+          : 'M 9 0 L 1.8 0 C 0.45 0 -0.1 0.95 0.68 1.92 C 2.45 4.1 7.15 8.15 8 12.6 L 9 11.0 Z'
+      }
+      fill={isMe ? 'var(--bubble-me)' : 'var(--bubble-other)'}
+    />
+  </svg>
+);
+
 const MessageBubble = React.memo<{ 
   message: Message; 
   highlight?: boolean; 
@@ -743,7 +763,7 @@ const MessageBubble = React.memo<{
 
   return (
     <div 
-      className={`flex w-full group/bubble px-1 relative ${isConsecutive ? 'py-[0.5px]' : 'py-[2px]'} transition-colors duration-150 ${selected ? 'bg-[#21c063]/20 dark:bg-white/10 selection-highlight' : ''} ${selectionMode && !selected ? 'opacity-85' : 'opacity-100'} ${isMe ? 'justify-end' : 'justify-start'}`}
+      className={`flex w-full group/bubble px-1 relative ${isConsecutive ? 'py-[1px]' : 'pt-[5px] pb-[1px]'} transition-colors duration-150 ${selected ? 'bg-[#21c063]/20 dark:bg-white/10 selection-highlight' : ''} ${selectionMode && !selected ? 'opacity-85' : 'opacity-100'} ${isMe ? 'justify-end' : 'justify-start'}`}
       onClick={() => {
         if (selectionMode && onToggleSelect) {
           onToggleSelect(message);
@@ -868,8 +888,8 @@ const MessageBubble = React.memo<{
           className={`${
             isMediaMessage
               ? `media-message-bubble${isGifMessage ? ' is-gif' : ''}`
-              : (message.attachment?.type === 'audio' ? 'w-auto max-w-[95%] sm:max-w-[88%] md:max-w-[540px]' : 'max-w-[85%] sm:max-w-[75%]')
-          } p-1 rounded-lg shadow-sm relative transition-colors duration-200 select-none md:select-auto my-[2px] touch-bubble ${isRecent ? 'animate-bubble-enter' : ''} ${selected ? 'ring-2 ring-[#21c063] scale-[1.01] shadow-md z-30' : ''} ${highlight ? 'ring-2 ring-[#21c063]' : ''} ${!isConsecutive ? (isMe ? 'rounded-tr-none' : 'rounded-tl-none') : ''}`}
+              : (message.attachment?.type === 'audio' ? 'w-auto max-w-[95%] sm:max-w-[88%] md:max-w-[540px] p-1' : 'max-w-[85%] sm:max-w-[75%] p-1')
+          } wa-bubble relative transition-colors duration-200 select-none md:select-auto my-[1px] touch-bubble ${isRecent ? 'animate-bubble-enter' : ''} ${selected ? 'ring-2 ring-[#21c063] scale-[1.01] shadow-md z-30' : ''} ${highlight ? 'ring-2 ring-[#21c063]' : ''} ${!isConsecutive ? (isMe ? 'wa-bubble-tail-me' : 'wa-bubble-tail-other') : ''}`}
           style={{ 
             backgroundColor: isMe ? 'var(--bubble-me)' : 'var(--bubble-other)',
             transform: dragOffset > 0 ? `translateX(${dragOffset}px)` : undefined,
@@ -891,7 +911,7 @@ const MessageBubble = React.memo<{
           )}
 
           {message.replyToMessage && (
-            <div className="p-2 rounded-md mb-1 border-l-4 text-[calc(var(--msg-font-size)-1.5px)] bg-black/5 dark:bg-black/20 overflow-hidden cursor-pointer"
+            <div className="px-2.5 py-1.5 rounded-[10px] mb-1 border-l-4 text-[calc(var(--msg-font-size)-1.5px)] bg-black/5 dark:bg-black/20 overflow-hidden cursor-pointer"
                  style={{ borderLeftColor: message.replyToMessage.sender === 'me' ? '#53bdeb' : (nameColor || '#35a62e') }}>
                <div className="font-bold mb-0.5" style={{ color: message.replyToMessage.sender === 'me' ? '#53bdeb' : (nameColor || '#35a62e') }}>
                   {message.replyToMessage.sender === 'me' ? 'You' : (message.replyToMessage.senderName || (!isGroup ? chatName : 'Contact') || 'Contact')}
@@ -960,12 +980,12 @@ const MessageBubble = React.memo<{
                   onTouchStart={event => event.stopPropagation()} onMouseDown={event => event.stopPropagation()}
                   onClick={event => { event.stopPropagation(); onRetry(message.id); }}><Upload size={20} />Retry</button>}
                 {isRealVideoMessage ? (
-                  <div className="relative overflow-hidden rounded-lg w-full mx-auto bg-black/20 group/vid" onClick={(e) => e.stopPropagation()}>
+                  <div className="relative overflow-hidden rounded-[11px] w-full mx-auto bg-black/20 group/vid" onClick={(e) => e.stopPropagation()}>
                     <video
                       src={mediaSrc}
                       controls
                       playsInline
-                      className="w-full h-auto max-h-[260px] sm:max-h-[300px] object-cover rounded-lg"
+                      className="w-full h-auto max-h-[260px] sm:max-h-[300px] object-cover rounded-[11px]"
                     />
                     <button
                       type="button"
@@ -987,7 +1007,7 @@ const MessageBubble = React.memo<{
                     </button>
                   </div>
                 ) : isGifMessage ? (
-                  <div className="relative overflow-hidden rounded-lg max-w-[186px] sm:max-w-[220px] max-h-[180px] sm:max-h-[215px] mx-auto">
+                  <div className="relative overflow-hidden rounded-[11px] max-w-[186px] sm:max-w-[220px] max-h-[180px] sm:max-h-[215px] mx-auto">
                     {message.attachment?.type === 'video' ? (
                       <video
                         src={mediaSrc}
@@ -996,13 +1016,13 @@ const MessageBubble = React.memo<{
                         muted
                         playsInline
                         disablePictureInPicture
-                        className="w-full h-auto max-h-[180px] sm:max-h-[215px] object-cover rounded-lg"
+                        className="w-full h-auto max-h-[180px] sm:max-h-[215px] object-cover rounded-[11px]"
                       />
                     ) : (
                       <img
                         src={mediaSrc}
                         alt="GIF"
-                        className="w-full h-auto max-h-[180px] sm:max-h-[215px] object-cover rounded-lg"
+                        className="w-full h-auto max-h-[180px] sm:max-h-[215px] object-cover rounded-[11px]"
                         loading="lazy"
                       />
                     )}
@@ -1037,8 +1057,14 @@ const MessageBubble = React.memo<{
 
               {message.text ? (
                 <div className="caption-text flex flex-col relative w-full">
-                  <p className="text-primary whitespace-pre-wrap break-words pr-12 pb-2">
+                  <p className="text-primary whitespace-pre-wrap break-words pb-1 leading-[1.35]">
                     {formatMessageText(message.text)}
+                    {'\u200B'}
+                    <span
+                      className="inline-block select-none pointer-events-none"
+                      style={{ width: `${(isMe ? 62 : 42) + (message.isStarred ? 14 : 0)}px`, height: '14px' }}
+                      aria-hidden="true"
+                    />
                   </p>
                   <div className="flex items-center gap-1 self-end absolute bottom-1 right-2">
                     {message.isStarred && (
@@ -1065,8 +1091,8 @@ const MessageBubble = React.memo<{
           ) : (
             <>
               {message.attachment?.type === 'document' && (
-                <div className="p-2 flex items-center gap-3 bg-black/5 dark:bg-black/20 rounded-md mb-1 border border-black/5 hover:bg-black/10 transition-colors cursor-pointer group">
-                  <div className="w-12 h-12 bg-[#21c063] rounded flex items-center justify-center text-white shadow-sm shrink-0 group-hover:scale-105 transition-transform">
+                <div className="p-2 flex items-center gap-3 bg-black/5 dark:bg-black/20 rounded-[10px] mb-1 border border-black/5 hover:bg-black/10 transition-colors cursor-pointer group">
+                  <div className="w-12 h-12 bg-[#21c063] rounded-lg flex items-center justify-center text-white shadow-sm shrink-0 group-hover:scale-105 transition-transform">
                     <FileText size={24} />
                   </div>
                   <div className="flex-1 min-w-0">
@@ -1093,8 +1119,14 @@ const MessageBubble = React.memo<{
 
               <div className="px-2 py-1 flex flex-col relative">
                 {message.text && (isMe || message.attachment?.type !== 'audio') && (
-                  <p className={`text-[length:var(--msg-font-size)] text-primary whitespace-pre-wrap break-words pr-12 ${hasAttachment ? 'pt-1 pb-4' : 'pb-3'}`}>
+                  <p className={`text-[length:var(--msg-font-size)] text-primary whitespace-pre-wrap break-words leading-[1.35] ${hasAttachment ? 'pt-0.5 pb-1' : 'pb-1'}`}>
                     {formatMessageText(message.text)}
+                    {'\u200B'}
+                    <span
+                      className="inline-block select-none pointer-events-none"
+                      style={{ width: `${(isMe ? 62 : 42) + (message.isStarred ? 14 : 0)}px`, height: '14px' }}
+                      aria-hidden="true"
+                    />
                   </p>
                 )}
 
@@ -1111,15 +1143,7 @@ const MessageBubble = React.memo<{
             </>
           )}
 
-          {!isConsecutive && (
-            <div
-              className={`absolute top-0 ${isMe ? '-right-2 border-l-[10px]' : '-left-2 border-r-[10px]'} border-t-[10px] border-t-transparent`}
-              style={{
-                borderLeftColor: isMe ? 'var(--bubble-me)' : 'transparent',
-                borderRightColor: !isMe ? 'var(--bubble-other)' : 'transparent'
-              }}
-            />
-          )}
+          {!isConsecutive && <BubbleTail isMe={isMe} />}
 
           {/* Reaction Badge on standard bubble */}
           {message.reactions && message.reactions.length > 0 && (
@@ -1157,7 +1181,7 @@ const MessageBubble = React.memo<{
 const TypingBubble: React.FC = () => (
   <div className="flex w-full px-1 py-[2px] justify-start mb-2">
     <div 
-      className="p-1 rounded-lg shadow-sm relative transition-all duration-300 select-none rounded-tl-none"
+      className="p-1.5 wa-bubble relative transition-all duration-300 select-none wa-bubble-tail-other"
       style={{ backgroundColor: 'var(--bubble-other)' }}
     >
       <div className="dot-typing">
@@ -1165,10 +1189,7 @@ const TypingBubble: React.FC = () => (
         <span></span>
         <span></span>
       </div>
-      <div
-        className="absolute top-0 -left-2 border-r-[10px] border-t-[10px] border-t-transparent"
-        style={{ borderRightColor: 'var(--bubble-other)' }}
-      />
+      <BubbleTail isMe={false} />
     </div>
   </div>
 );
@@ -1176,15 +1197,12 @@ const TypingBubble: React.FC = () => (
 const RecordingAudioBubble: React.FC = () => (
   <div className="flex w-full px-1 py-[2px] justify-start mb-2 animate-fade-in">
     <div 
-      className="px-3 py-1.5 rounded-lg shadow-sm relative transition-all duration-300 select-none rounded-tl-none flex items-center gap-2"
+      className="px-3 py-1.5 wa-bubble relative transition-all duration-300 select-none wa-bubble-tail-other flex items-center gap-2"
       style={{ backgroundColor: 'var(--bubble-other)' }}
     >
       <Mic className="w-3.5 h-3.5 text-secondary animate-pulse" />
       <span className="text-[12.5px] text-secondary font-medium italic">recording audio...</span>
-      <div
-        className="absolute top-0 -left-2 border-r-[10px] border-t-[10px] border-t-transparent"
-        style={{ borderRightColor: 'var(--bubble-other)' }}
-      />
+      <BubbleTail isMe={false} />
     </div>
   </div>
 );
