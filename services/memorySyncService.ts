@@ -65,14 +65,11 @@ export async function runManualActiveMemorySync(
     todayDate: string;
     settings?: AppSettings;
     userProfile?: UserProfile;
-    modeOverride?: 'auto' | 'local';
   },
   deps: MemorySyncDeps = {}
 ): Promise<ManualActiveSyncResult> {
-  const { chat, todayDate, settings, userProfile, modeOverride } = params;
+  const { chat, todayDate, settings, userProfile } = params;
   const syncAiFn = deps.syncSessionMemoryFn || syncSessionMemoryDetailed;
-  const effectiveMode: 'auto' | 'local' =
-    modeOverride || settings?.sessionMemoryMode || 'auto';
   const companionName = getCompanionName(userProfile);
   const activeMessages = getActiveChatMessages(chat.messages);
 
@@ -80,8 +77,8 @@ export async function runManualActiveMemorySync(
     const emptyMsg = 'No chat messages yet to update Active Memory from.';
     return {
       ok: false,
-      modeUsed: effectiveMode,
-      providerLabel: effectiveMode === 'local' ? 'In-House Local' : 'Smart Auto',
+      modeUsed: 'auto',
+      providerLabel: 'AI Memory Pipeline',
       messageCountEvaluated: 0,
       latencyMs: 0,
       notice: emptyMsg,
@@ -89,46 +86,16 @@ export async function runManualActiveMemorySync(
     };
   }
 
-  const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
   const rolledExisting = chat.sessionMemory
     ? rolloverSessionMemory(chat.sessionMemory, todayDate).memory
     : undefined;
 
-  // If Local mode is selected and Active Memory has no digest or timeline yet,
-  // allow scanning recent active messages instead of getting stuck at an old anchor.
-  const seedBase =
-    effectiveMode === 'local' &&
-    rolledExisting &&
-    !rolledExisting.activeMemoryDoc &&
-    rolledExisting.todayTimeline.length === 0
-      ? {
-          ...rolledExisting,
-          lastProcessedMessageId: undefined,
-          userEditedAfterMessageId: undefined,
-        }
-      : rolledExisting;
-
   const recentWindow = activeMessages.slice(-120);
-  const localRes = applyLocalSessionUpdate(seedBase, recentWindow, todayDate, {
-    mode: effectiveMode,
+  const localRes = applyLocalSessionUpdate(rolledExisting, recentWindow, todayDate, {
+    mode: 'auto',
     companionName,
     personaName: chat.name,
   });
-
-  if (effectiveMode === 'local') {
-    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
-    const latencyMs = Math.max(1, Math.round(now - t0));
-    const count = recentWindow.length;
-    return {
-      ok: true,
-      memory: localRes.memory,
-      modeUsed: 'local',
-      providerLabel: 'In-House Local (0 AI cost)',
-      messageCountEvaluated: count,
-      latencyMs,
-      notice: `Updated Active Memory (In-House Local · ${count} msgs).`,
-    };
-  }
 
   const todayMessages = recentWindow.filter((m) => !m.date || m.date === todayDate);
   const evalSlice =

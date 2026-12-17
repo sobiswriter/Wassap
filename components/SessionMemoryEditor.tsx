@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Brain,
   MapPin,
@@ -12,9 +12,12 @@ import {
   FlaskConical,
   Loader2,
   Sparkles,
-  Cpu,
   AlertCircle,
   RefreshCw,
+  Edit3,
+  Eye,
+  Compass,
+  Tag,
 } from 'lucide-react';
 import type {
   AppSettings,
@@ -30,11 +33,13 @@ import {
   appendTimelineStep,
   applyLocalSessionUpdate,
   createEmptySessionMemory,
+  formatStructuredMemoryDoc,
   getChatSessionMemoryAnchorId,
   getPendingActiveDelta,
   getYesterdayMessagesForReview,
   mergeAiSessionMemoryResult,
   mergeYesterdayReviewResult,
+  parseStructuredMemoryDoc,
   rolloverSessionMemory,
 } from '../utils/sessionMemory';
 import { runYesterdayMemoryReviewDetailed, syncSessionMemoryDetailed } from '../services/geminiService';
@@ -52,14 +57,35 @@ interface SessionMemoryEditorProps {
 }
 
 interface SessionMemoryTestReport {
-  modeTested: 'local' | 'auto';
   ok: boolean;
   providerLabel: string;
   latencyMs: number;
   messageCountEvaluated: number;
-  autoGateReason?: string;
+  autoGateReason: string;
   previewMemory?: SessionMemoryState;
   error?: string;
+}
+
+const NOTED_TAG_STYLES: Record<string, string> = {
+  preference: 'bg-purple-500/15 text-purple-600 dark:text-purple-300',
+  habit: 'bg-sky-500/15 text-sky-600 dark:text-sky-300',
+  fact: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300',
+  date: 'bg-amber-500/15 text-amber-700 dark:text-amber-300',
+  promise: 'bg-rose-500/15 text-rose-600 dark:text-rose-300',
+  milestone: 'bg-pink-500/15 text-pink-600 dark:text-pink-300',
+};
+
+function splitTagPrefix(entry: string): { tag?: string; body: string } {
+  const m = entry.match(/^\[([A-Za-z]+)\]\s*(.+)$/);
+  if (!m) return { body: entry };
+  return { tag: m[1], body: m[2].trim() };
+}
+
+function linesToArray(text: string): string[] {
+  return text
+    .split('\n')
+    .map((line) => line.replace(/^\s*[-*•]\s*/, '').trim())
+    .filter(Boolean);
 }
 
 export const SessionMemoryEditor: React.FC<SessionMemoryEditorProps> = ({
@@ -73,22 +99,36 @@ export const SessionMemoryEditor: React.FC<SessionMemoryEditorProps> = ({
   onCuratePassiveFromActive,
 }) => {
   const rolled = rolloverSessionMemory(chat.sessionMemory, todayDate).memory;
-  const activeGlobalMode = settings?.sessionMemoryMode || 'auto';
-  const companionName = userProfile?.name && userProfile.name !== 'You' ? userProfile.name : 'User';
-  const pendingDeltaCount = getPendingActiveDelta(chat.messages || [], rolled, todayDate).filter(m => !m.call).length;
+  const parsedRolled = useMemo(() => parseStructuredMemoryDoc(rolled.activeMemoryDoc), [rolled.activeMemoryDoc]);
+  const parsedYesterday = useMemo(
+    () => parseStructuredMemoryDoc(rolled.yesterdayActiveDoc),
+    [rolled.yesterdayActiveDoc]
+  );
 
-  const [location, setLocation] = useState(rolled.currentLocation || '');
-  const [company, setCompany] = useState(rolled.currentCompany || '');
-  const [timelineText, setTimelineText] = useState((rolled.todayTimeline || []).join('\n'));
-  const [activeMemoryDoc, setActiveMemoryDoc] = useState(rolled.activeMemoryDoc || '');
+  const companionName = userProfile?.name && userProfile.name !== 'You' ? userProfile.name : 'User';
+  const pendingDeltaCount = getPendingActiveDelta(chat.messages || [], rolled, todayDate).filter(
+    (m) => !m.call
+  ).length;
+
+  const [location, setLocation] = useState(rolled.currentLocation || parsedRolled.location || '');
+  const [company, setCompany] = useState(rolled.currentCompany || parsedRolled.company || '');
+  const [vibe, setVibe] = useState(parsedRolled.vibe || '');
+  const [timelineText, setTimelineText] = useState(
+    (rolled.todayTimeline.length > 0 ? rolled.todayTimeline : parsedRolled.events).join('\n')
+  );
+  const [plansText, setPlansText] = useState(parsedRolled.plans.join('\n'));
+  const [notedInfoText, setNotedInfoText] = useState(parsedRolled.notedInfo.join('\n'));
   const [yesterdaySummary, setYesterdaySummary] = useState(rolled.yesterdaySummary || '');
-  const [pendingTransition, setPendingTransition] = useState<PendingLocationTransition | undefined>(rolled.pendingTransition);
+  const [pendingTransition, setPendingTransition] = useState<PendingLocationTransition | undefined>(
+    rolled.pendingTransition
+  );
+  const [viewMode, setViewMode] = useState<'structured' | 'edit'>('structured');
   const [savedNotice, setSavedNotice] = useState(false);
 
-  // Diagnostic mode tester state (non-destructive until user clicks Apply)
+  // Foreground manual run & AI sync tester state
   const [showTester, setShowTester] = useState(false);
   const [samplePrompt, setSamplePrompt] = useState('');
-  const [isTestingMode, setIsTestingMode] = useState<'local' | 'auto' | null>(null);
+  const [isTestingAi, setIsTestingAi] = useState(false);
   const [isManualSyncing, setIsManualSyncing] = useState(false);
   const [manualSyncStatus, setManualSyncStatus] = useState<{ ok: boolean; text: string } | null>(null);
   const [isRunningYesterdayDigest, setIsRunningYesterdayDigest] = useState(false);
@@ -103,19 +143,55 @@ export const SessionMemoryEditor: React.FC<SessionMemoryEditorProps> = ({
 
   useEffect(() => {
     const fresh = rolloverSessionMemory(chat.sessionMemory, todayDate).memory;
-    setLocation(fresh.currentLocation || '');
-    setCompany(fresh.currentCompany || '');
-    setTimelineText((fresh.todayTimeline || []).join('\n'));
-    setActiveMemoryDoc(fresh.activeMemoryDoc || '');
+    const parsedFresh = parseStructuredMemoryDoc(fresh.activeMemoryDoc);
+    setLocation(fresh.currentLocation || parsedFresh.location || '');
+    setCompany(fresh.currentCompany || parsedFresh.company || '');
+    setVibe(parsedFresh.vibe || '');
+    setTimelineText((fresh.todayTimeline.length > 0 ? fresh.todayTimeline : parsedFresh.events).join('\n'));
+    setPlansText(parsedFresh.plans.join('\n'));
+    setNotedInfoText(parsedFresh.notedInfo.join('\n'));
     setYesterdaySummary(fresh.yesterdaySummary || '');
     setPendingTransition(fresh.pendingTransition);
     setSavedNotice(false);
   }, [chat.id, chat.sessionMemory, todayDate]);
 
+  const draftStructuredDoc = useMemo(
+    () =>
+      formatStructuredMemoryDoc({
+        location,
+        company,
+        vibe,
+        events: linesToArray(timelineText),
+        plans: linesToArray(plansText),
+        notedInfo: linesToArray(notedInfoText),
+      }),
+    [location, company, vibe, timelineText, plansText, notedInfoText]
+  );
+
+  const syncDraftFromMemory = (nextMemory: SessionMemoryState) => {
+    const parsed = parseStructuredMemoryDoc(nextMemory.activeMemoryDoc);
+    setLocation(nextMemory.currentLocation || parsed.location || '');
+    setCompany(nextMemory.currentCompany || parsed.company || '');
+    setVibe(parsed.vibe || '');
+    setTimelineText((nextMemory.todayTimeline.length > 0 ? nextMemory.todayTimeline : parsed.events).join('\n'));
+    setPlansText(parsed.plans.join('\n'));
+    setNotedInfoText(parsed.notedInfo.join('\n'));
+    if (nextMemory.yesterdaySummary) setYesterdaySummary(nextMemory.yesterdaySummary);
+    setPendingTransition(nextMemory.pendingTransition);
+  };
+
+  const applyAutoFill = (nextMemory: SessionMemoryState) => {
+    syncDraftFromMemory(nextMemory);
+    onSaveSessionMemory(chat.id, nextMemory);
+  };
+
   const handleSave = (overrides?: {
     location?: string;
     company?: string;
+    vibe?: string;
     timelineLines?: string[];
+    plansLines?: string[];
+    notedLines?: string[];
     activeMemoryDoc?: string;
     yesterdaySummary?: string;
     pending?: PendingLocationTransition | undefined;
@@ -124,12 +200,25 @@ export const SessionMemoryEditor: React.FC<SessionMemoryEditorProps> = ({
       ? rolloverSessionMemory(chat.sessionMemory, todayDate).memory
       : createEmptySessionMemory(todayDate);
 
-    const parsedTimeline = (overrides?.timelineLines ?? timelineText.split('\n'))
-      .map(line => line.trim())
-      .filter(Boolean)
-      .slice(-12);
+    const nextLoc = (overrides?.location ?? location).trim();
+    const nextComp = (overrides?.company ?? company).trim();
+    const nextVibe = (overrides?.vibe ?? vibe).trim();
+    const parsedTimeline = (overrides?.timelineLines ?? linesToArray(timelineText)).slice(-12);
+    const parsedPlans = (overrides?.plansLines ?? linesToArray(plansText)).slice(0, 8);
+    const parsedNoted = (overrides?.notedLines ?? linesToArray(notedInfoText)).slice(0, 10);
 
-    const nextActiveDoc = (overrides?.activeMemoryDoc ?? activeMemoryDoc).trim();
+    const nextActiveDoc = (
+      overrides?.activeMemoryDoc ??
+      formatStructuredMemoryDoc({
+        location: nextLoc,
+        company: nextComp,
+        vibe: nextVibe,
+        events: parsedTimeline,
+        plans: parsedPlans,
+        notedInfo: parsedNoted,
+      })
+    ).trim();
+
     const nextYesterday = (overrides?.yesterdaySummary ?? yesterdaySummary).trim();
     const yesterdayWasChanged = nextYesterday !== (base.yesterdaySummary || '').trim();
     const anchorId = getChatSessionMemoryAnchorId(chat);
@@ -146,8 +235,8 @@ export const SessionMemoryEditor: React.FC<SessionMemoryEditorProps> = ({
     const updated: SessionMemoryState = {
       ...base,
       todayDate,
-      currentLocation: (overrides?.location ?? location).trim(),
-      currentCompany: (overrides?.company ?? company).trim(),
+      currentLocation: nextLoc,
+      currentCompany: nextComp,
       todayTimeline: parsedTimeline,
       activeMemoryDoc: nextActiveDoc || undefined,
       pendingTransition: overrides && 'pending' in overrides ? overrides.pending : pendingTransition,
@@ -165,7 +254,7 @@ export const SessionMemoryEditor: React.FC<SessionMemoryEditorProps> = ({
       lastSyncedAt: nowIso,
       userEditedAt: nowIso,
       userEditedAfterMessageId: anchorId,
-      userCorrectionNote: 'User manually updated session scene/timeline/yesterday',
+      userCorrectionNote: 'User manually updated Active Memory scene/sections',
       updatedAt: nowIso,
     };
 
@@ -174,53 +263,8 @@ export const SessionMemoryEditor: React.FC<SessionMemoryEditorProps> = ({
     window.setTimeout(() => setSavedNotice(false), 2200);
   };
 
-  const buildTestMessages = (): Message[] => {
-    const recent = (chat.messages || []).filter(m => !m.isDeleted).slice(-120);
-    const trimmedSample = samplePrompt.trim();
-    if (trimmedSample) {
-      return [
-        ...recent,
-        {
-          id: `test-sample-${Date.now()}`,
-          sender: 'me',
-          text: trimmedSample,
-          timestamp: 'Test',
-          date: todayDate,
-        },
-      ];
-    }
-    if (recent.length > 0) return recent;
-    return [
-      {
-        id: 'test-default-1',
-        sender: 'me',
-        text: 'Heading to the cafe near college to grab coffee.',
-        timestamp: '10:00',
-        date: todayDate,
-      },
-      {
-        id: 'test-default-2',
-        sender: 'other',
-        senderName: chat.name,
-        text: 'Just walked into the cafe now, sitting next to you at the window table.',
-        timestamp: '10:02',
-        date: todayDate,
-      },
-    ];
-  };
-
-  const applyAutoFill = (nextMemory: SessionMemoryState) => {
-    setLocation(nextMemory.currentLocation || '');
-    setCompany(nextMemory.currentCompany || '');
-    setTimelineText((nextMemory.todayTimeline || []).join('\n'));
-    setActiveMemoryDoc(nextMemory.activeMemoryDoc || '');
-    setPendingTransition(nextMemory.pendingTransition);
-    if (nextMemory.yesterdaySummary) setYesterdaySummary(nextMemory.yesterdaySummary);
-    onSaveSessionMemory(chat.id, nextMemory);
-  };
-
   const handleManualActiveSync = async () => {
-    if (isManualSyncing || isTestingMode !== null) return;
+    if (isManualSyncing || isTestingAi) return;
     setIsManualSyncing(true);
     setManualSyncStatus(null);
     try {
@@ -246,37 +290,64 @@ export const SessionMemoryEditor: React.FC<SessionMemoryEditorProps> = ({
     }
   };
 
-  const handleRunTest = async (modeToTest: 'local' | 'auto') => {
-    setIsTestingMode(modeToTest);
+  const buildTestMessages = (): Message[] => {
+    const recent = (chat.messages || []).filter((m) => !m.isDeleted && !m.call).slice(-120);
+    const trimmedSample = samplePrompt.trim();
+    if (trimmedSample) {
+      return [
+        ...recent,
+        {
+          id: `test-sample-${Date.now()}`,
+          sender: 'me',
+          text: trimmedSample,
+          timestamp: 'Test',
+          date: todayDate,
+        },
+      ];
+    }
+    if (recent.length > 0) return recent;
+    return [
+      {
+        id: 'test-default-1',
+        sender: 'me',
+        text: 'Heading to the cafe near college to grab an iced Americano.',
+        timestamp: '10:00',
+        date: todayDate,
+      },
+      {
+        id: 'test-default-2',
+        sender: 'other',
+        senderName: chat.name,
+        text: 'Just walked into the cafe now, sitting next to you at the window table.',
+        timestamp: '10:02',
+        date: todayDate,
+      },
+    ];
+  };
+
+  const handleRunAiTest = async () => {
+    setIsTestingAi(true);
     setTestReport(null);
     const messagesToEvaluate = buildTestMessages();
-    const baseForTest = samplePrompt.trim() ? { ...rolled, lastProcessedMessageId: undefined, lastAiSyncedMessageId: undefined, userEditedAfterMessageId: undefined } : undefined;
-    const t0 = performance.now();
+    const baseForTest = samplePrompt.trim()
+      ? {
+          ...rolled,
+          lastProcessedMessageId: undefined,
+          lastAiSyncedMessageId: undefined,
+          userEditedAfterMessageId: undefined,
+        }
+      : rolled;
 
     try {
-      const localRes = applyLocalSessionUpdate(baseForTest, messagesToEvaluate, todayDate, {
-        mode: modeToTest,
+      const prepRes = applyLocalSessionUpdate(baseForTest, messagesToEvaluate, todayDate, {
+        mode: 'auto',
         companionName,
         personaName: chat.name,
       });
 
-      if (modeToTest === 'local') {
-        const latencyMs = Math.max(1, Math.round(performance.now() - t0));
-        applyAutoFill(localRes.memory);
-        setTestReport({
-          modeTested: 'local',
-          ok: true,
-          providerLabel: 'In-House Local Rules Engine (0 AI tokens) — fields filled & saved',
-          latencyMs,
-          messageCountEvaluated: messagesToEvaluate.length,
-          previewMemory: localRes.memory,
-        });
-        return;
-      }
-
-      const gateSummary = localRes.shouldArmCooldown
-        ? `Cooldown gate ready (${localRes.pendingActiveDelta.length}/${ACTIVE_SYNC_MIN_MESSAGES}+ msgs since checkpoint)`
-        : `Queued (${localRes.pendingActiveDelta.length}/${ACTIVE_SYNC_MIN_MESSAGES} msgs toward 2m rest sync) — manual test run`;
+      const gateSummary = prepRes.shouldArmCooldown
+        ? `Cooldown gate ready (${prepRes.pendingActiveDelta.length}/${ACTIVE_SYNC_MIN_MESSAGES}+ msgs since checkpoint)`
+        : `Queue: ${prepRes.pendingActiveDelta.length}/${ACTIVE_SYNC_MIN_MESSAGES} msgs toward 2m quiet sync — manual AI test`;
 
       const aiRes = await syncSessionMemoryDetailed({
         persona: {
@@ -286,8 +357,8 @@ export const SessionMemoryEditor: React.FC<SessionMemoryEditorProps> = ({
           speechStyle: chat.speechStyle,
           about: chat.about,
         },
-        memory: localRes.memory,
-        deltaMessages: messagesToEvaluate.slice(-40).map(m => ({
+        memory: prepRes.memory,
+        deltaMessages: messagesToEvaluate.slice(-40).map((m) => ({
           sender: m.sender,
           senderName: m.senderName,
           text: m.text,
@@ -295,43 +366,42 @@ export const SessionMemoryEditor: React.FC<SessionMemoryEditorProps> = ({
           isEvent: m.isEvent,
           eventTitle: m.eventTitle,
         })),
-        rolledOverFrom: localRes.rolledOverFrom,
+        rolledOverFrom: prepRes.rolledOverFrom,
         userProfile,
         settings,
       });
 
+      const providerBase = `${aiRes.provider === 'studio' ? 'Gemini AI Studio' : 'Built-in Vertex AI'} (gemini-3.8-flash)`;
+
       if (!aiRes.ok || !aiRes.text) {
         setTestReport({
-          modeTested: 'auto',
           ok: false,
-          providerLabel: `${aiRes.provider === 'studio' ? 'Gemini AI Studio' : 'Built-in Vertex AI'} (gemini-3.8-flash)`,
+          providerLabel: providerBase,
           latencyMs: aiRes.latencyMs,
-          messageCountEvaluated: messagesToEvaluate.length,
+          messageCountEvaluated: Math.min(40, messagesToEvaluate.length),
           autoGateReason: gateSummary,
-          previewMemory: localRes.memory,
-          error: aiRes.error || 'Smart Auto AI call failed.',
+          error: aiRes.error || 'Active AI sync call failed.',
         });
         return;
       }
 
       const merged = mergeAiSessionMemoryResult(
-        localRes.memory,
+        prepRes.memory,
         aiRes.text,
         messagesToEvaluate[messagesToEvaluate.length - 1]?.id
       );
 
       applyAutoFill(merged);
       setTestReport({
-        modeTested: 'auto',
         ok: true,
-        providerLabel: `${aiRes.provider === 'studio' ? 'Gemini AI Studio' : 'Built-in Vertex AI'} (gemini-3.8-flash) — Active Memory & Scene saved`,
+        providerLabel: `${providerBase} — Structured memory.md saved`,
         latencyMs: aiRes.latencyMs,
         messageCountEvaluated: Math.min(40, messagesToEvaluate.length),
         autoGateReason: gateSummary,
         previewMemory: merged,
       });
     } finally {
-      setIsTestingMode(null);
+      setIsTestingAi(false);
     }
   };
 
@@ -361,7 +431,7 @@ export const SessionMemoryEditor: React.FC<SessionMemoryEditorProps> = ({
         },
         yesterdayDate: derivedYesterdayDate,
         todayDate,
-        yesterdayMessages: yesterdayReviewMessages.slice(-40).map(m => ({
+        yesterdayMessages: yesterdayReviewMessages.slice(-40).map((m) => ({
           sender: m.sender,
           senderName: m.senderName,
           text: m.text,
@@ -417,17 +487,15 @@ export const SessionMemoryEditor: React.FC<SessionMemoryEditorProps> = ({
   const handleApplyTestResult = () => {
     if (!testReport?.previewMemory) return;
     const p = testReport.previewMemory;
-    setLocation(p.currentLocation || '');
-    setCompany(p.currentCompany || '');
-    setTimelineText((p.todayTimeline || []).join('\n'));
-    setActiveMemoryDoc(p.activeMemoryDoc || '');
-    setPendingTransition(p.pendingTransition);
-    if (p.yesterdaySummary) setYesterdaySummary(p.yesterdaySummary);
+    const parsedPreview = parseStructuredMemoryDoc(p.activeMemoryDoc);
     handleSave({
-      location: p.currentLocation || '',
-      company: p.currentCompany || '',
-      timelineLines: p.todayTimeline || [],
-      activeMemoryDoc: p.activeMemoryDoc || activeMemoryDoc,
+      location: p.currentLocation || parsedPreview.location || '',
+      company: p.currentCompany || parsedPreview.company || '',
+      vibe: parsedPreview.vibe || '',
+      timelineLines: p.todayTimeline.length > 0 ? p.todayTimeline : parsedPreview.events,
+      plansLines: parsedPreview.plans,
+      notedLines: parsedPreview.notedInfo,
+      activeMemoryDoc: p.activeMemoryDoc || draftStructuredDoc,
       yesterdaySummary: p.yesterdaySummary || yesterdaySummary,
       pending: p.pendingTransition,
     });
@@ -446,13 +514,22 @@ export const SessionMemoryEditor: React.FC<SessionMemoryEditorProps> = ({
   };
 
   const lastSyncTimeStr = formatLastSyncTime(rolled.lastSyncedAt);
+  const currentEventsList = linesToArray(timelineText);
+  const currentPlansList = linesToArray(plansText);
+  const currentNotedList = linesToArray(notedInfoText);
+  const hasAnyStructuredContent =
+    currentEventsList.length > 0 ||
+    currentPlansList.length > 0 ||
+    currentNotedList.length > 0 ||
+    Boolean(vibe.trim());
 
   return (
-    <div className="p-3.5 rounded-xl border app-border bg-[#f0f2f5]/70 dark:bg-[#202c33]/70 space-y-3 text-sm">
+    <div className="p-3 sm:p-3.5 rounded-xl border app-border bg-[#f0f2f5]/70 dark:bg-[#202c33]/70 space-y-3 text-sm min-w-0">
+      {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
           <Brain size={16} className={globalEnabled ? 'text-[#00a884] shrink-0' : 'text-secondary shrink-0'} />
-          <span className="font-semibold text-primary truncate">
+          <span className="font-semibold text-primary leading-snug break-words">
             {chat.name}&apos;s Active Memory (2-Day)
           </span>
         </div>
@@ -468,10 +545,10 @@ export const SessionMemoryEditor: React.FC<SessionMemoryEditorProps> = ({
           )}
           <button
             type="button"
-            disabled={isManualSyncing || isTestingMode !== null}
+            disabled={isManualSyncing || isTestingAi}
             onClick={() => void handleManualActiveSync()}
-            title="Manually update Active Memory (Scene, Events & Notes) right now"
-            className="inline-flex items-center gap-1 min-h-[40px] px-2.5 py-1.5 rounded-lg border app-border bg-white/80 dark:bg-[#111b21]/80 hover:border-[#00a884] text-[#00a884] text-xs font-semibold disabled:opacity-50 transition-colors"
+            title="Manually run AI Active Memory sync (memory.md) right now"
+            className="inline-flex items-center gap-1.5 min-h-[40px] px-2.5 py-1.5 rounded-lg border app-border bg-white/85 dark:bg-[#111b21]/85 hover:border-[#00a884] text-[#00a884] text-xs font-semibold disabled:opacity-50 transition-colors"
           >
             {isManualSyncing ? <Loader2 size={13} className="animate-spin" /> : <RefreshCw size={13} />}
             <span>{isManualSyncing ? 'Updating...' : 'Update Active'}</span>
@@ -479,18 +556,15 @@ export const SessionMemoryEditor: React.FC<SessionMemoryEditorProps> = ({
         </div>
       </div>
 
-      {/* Live engine status strip */}
+      {/* Live AI Architecture Telemetry Strip */}
       <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11px] text-secondary">
-        <span className="inline-flex items-center gap-1 font-medium px-2 py-0.5 rounded-full bg-black/5 dark:bg-white/5 text-primary">
-          {activeGlobalMode === 'local' ? <Cpu size={11} className="text-[#00a884]" /> : <Sparkles size={11} className="text-[#00a884]" />}
-          Mode: {activeGlobalMode === 'local' ? 'In-House Local (0 AI Cost)' : 'Smart Auto (Local + Micro-AI)'}
+        <span className="inline-flex items-center gap-1 font-medium px-2 py-0.5 rounded-full bg-[#00a884]/12 text-[#00a884]">
+          <Sparkles size={11} />
+          AI Pipeline · memory.md
         </span>
-        <span>
-          {activeGlobalMode === 'auto'
-            ? `Queue: ${pendingDeltaCount}/${ACTIVE_SYNC_MIN_MESSAGES} msgs (2m quiet sync)`
-            : lastSyncTimeStr
-              ? `Synced ${lastSyncTimeStr} (In-House Local)`
-              : 'Zero-cost local tracking'}
+        <span className="text-right">
+          Queue: {pendingDeltaCount}/{ACTIVE_SYNC_MIN_MESSAGES} msgs (2m quiet sync)
+          {lastSyncTimeStr ? ` · Synced ${lastSyncTimeStr}` : ''}
         </span>
       </div>
 
@@ -519,10 +593,7 @@ export const SessionMemoryEditor: React.FC<SessionMemoryEditorProps> = ({
               type="button"
               onClick={() => {
                 const nextLoc = pendingTransition.destination;
-                const nextSteps = appendTimelineStep(
-                  timelineText.split('\n').map(s => s.trim()).filter(Boolean),
-                  `Moved to ${nextLoc}`
-                );
+                const nextSteps = appendTimelineStep(currentEventsList, `Moved to ${nextLoc}`);
                 setLocation(nextLoc);
                 setTimelineText(nextSteps.join('\n'));
                 setPendingTransition(undefined);
@@ -547,63 +618,222 @@ export const SessionMemoryEditor: React.FC<SessionMemoryEditorProps> = ({
         </div>
       )}
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-        <div>
-          <label className="flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wider text-secondary mb-1">
-            <MapPin size={12} /> Current Location
-          </label>
-          <input
-            type="text"
-            value={location}
-            onChange={(e) => setLocation(e.target.value)}
-            placeholder="e.g. Cafe near college, My apartment"
-            maxLength={80}
-            className="w-full bg-white dark:bg-[#111b21] border app-border focus:border-[#00a884] rounded-lg px-2.5 py-1.5 text-[calc(var(--msg-font-size)-1.5px)] text-primary outline-none"
-          />
+      {/* Scene Grounding Card (Location, Company & Vibe) */}
+      <div className="p-2.5 rounded-lg border app-border bg-white/80 dark:bg-[#111b21]/80 space-y-2">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          <div>
+            <label className="flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wider text-secondary mb-1">
+              <MapPin size={12} className="text-[#00a884]" /> Current Location
+            </label>
+            <input
+              type="text"
+              value={location}
+              onChange={(e) => setLocation(e.target.value)}
+              placeholder="e.g. Cafe near college, My apartment"
+              maxLength={80}
+              className="w-full min-h-[38px] bg-[#f0f2f5]/70 dark:bg-[#202c33]/70 border app-border focus:border-[#00a884] rounded-lg px-2.5 py-1.5 text-[calc(var(--msg-font-size)-1.5px)] text-primary outline-none"
+            />
+          </div>
+          <div>
+            <label className="flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wider text-secondary mb-1">
+              <Users size={12} className="text-[#00a884]" /> Current Company
+            </label>
+            <input
+              type="text"
+              value={company}
+              onChange={(e) => setCompany(e.target.value)}
+              placeholder="e.g. With you (in person), Alone"
+              maxLength={80}
+              className="w-full min-h-[38px] bg-[#f0f2f5]/70 dark:bg-[#202c33]/70 border app-border focus:border-[#00a884] rounded-lg px-2.5 py-1.5 text-[calc(var(--msg-font-size)-1.5px)] text-primary outline-none"
+            />
+          </div>
         </div>
         <div>
           <label className="flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wider text-secondary mb-1">
-            <Users size={12} /> Current Company
+            <Compass size={12} className="text-[#00a884]" /> Scene Vibe / Activity
           </label>
           <input
             type="text"
-            value={company}
-            onChange={(e) => setCompany(e.target.value)}
-            placeholder="e.g. With you (in person), Alone"
-            maxLength={80}
-            className="w-full bg-white dark:bg-[#111b21] border app-border focus:border-[#00a884] rounded-lg px-2.5 py-1.5 text-[calc(var(--msg-font-size)-1.5px)] text-primary outline-none"
+            value={vibe}
+            onChange={(e) => setVibe(e.target.value)}
+            placeholder="e.g. Late afternoon coffee & study catch-up"
+            maxLength={90}
+            className="w-full min-h-[36px] bg-[#f0f2f5]/70 dark:bg-[#202c33]/70 border app-border focus:border-[#00a884] rounded-lg px-2.5 py-1 text-[calc(var(--msg-font-size)-1.5px)] text-primary outline-none"
           />
         </div>
       </div>
 
-      <div>
-        <label className="flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wider text-secondary mb-1">
-          <Calendar size={12} /> Today ({todayDate}) — One event step per line
-        </label>
-        <textarea
-          value={timelineText}
-          onChange={(e) => setTimelineText(e.target.value)}
-          rows={3}
-          placeholder={'Texted about breakfast\nWent to college\nAt cafe sitting together'}
-          className="w-full bg-white dark:bg-[#111b21] border app-border focus:border-[#00a884] rounded-lg p-2 text-[calc(var(--msg-font-size)-1.5px)] text-primary outline-none resize-y"
-        />
+      {/* Today Structured memory.md Card (Viewer + Structured Section Editor) */}
+      <div className="p-2.5 rounded-lg border app-border bg-white/80 dark:bg-[#111b21]/80 space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <Calendar size={13} className="text-[#00a884] shrink-0" />
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-secondary truncate">
+              Today ({todayDate}) · Structured memory.md
+            </span>
+          </div>
+          <div className="inline-flex rounded-lg border app-border bg-[#f0f2f5] dark:bg-[#202c33] p-0.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setViewMode('structured')}
+              className={`inline-flex items-center gap-1 min-h-[30px] px-2 rounded-md text-[11px] font-semibold transition-colors ${
+                viewMode === 'structured'
+                  ? 'bg-[#00a884] text-white'
+                  : 'text-secondary hover:text-primary'
+              }`}
+            >
+              <Eye size={11} />
+              <span>Structured</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('edit')}
+              className={`inline-flex items-center gap-1 min-h-[30px] px-2 rounded-md text-[11px] font-semibold transition-colors ${
+                viewMode === 'edit'
+                  ? 'bg-[#00a884] text-white'
+                  : 'text-secondary hover:text-primary'
+              }`}
+            >
+              <Edit3 size={11} />
+              <span>Edit Sections</span>
+            </button>
+          </div>
+        </div>
+
+        {viewMode === 'structured' ? (
+          hasAnyStructuredContent ? (
+            <div className="space-y-2.5 text-xs">
+              {currentEventsList.length > 0 && (
+                <div className="space-y-1">
+                  <div className="text-[10px] font-semibold uppercase tracking-wider text-secondary">
+                    ## Events Today
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {currentEventsList.map((step, idx) => (
+                      <span
+                        key={idx}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-[#f0f2f5] dark:bg-[#202c33] border app-border text-[11px] text-primary break-words"
+                      >
+                        <span className="text-[10px] font-semibold text-[#00a884]">{idx + 1}.</span>
+                        <span>{step}</span>
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {currentPlansList.length > 0 && (
+                <div className="space-y-1">
+                  <div className="text-[10px] font-semibold uppercase tracking-wider text-secondary">
+                    ## Plans &amp; Open Threads
+                  </div>
+                  <ul className="space-y-1">
+                    {currentPlansList.map((plan, idx) => (
+                      <li
+                        key={idx}
+                        className="flex items-start gap-1.5 px-2 py-1 rounded-md bg-amber-500/10 border border-amber-500/20 text-[11px] text-primary break-words"
+                      >
+                        <ArrowRight size={11} className="text-amber-500 shrink-0 mt-0.5" />
+                        <span>{plan}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              {currentNotedList.length > 0 && (
+                <div className="space-y-1">
+                  <div className="text-[10px] font-semibold uppercase tracking-wider text-secondary">
+                    ## Noted Info (Feeds AI &amp; Passive Memory)
+                  </div>
+                  <ul className="space-y-1">
+                    {currentNotedList.map((entry, idx) => {
+                      const { tag, body } = splitTagPrefix(entry);
+                      const tagStyle = tag
+                        ? NOTED_TAG_STYLES[tag.toLowerCase()] || 'bg-black/10 dark:bg-white/10 text-primary'
+                        : '';
+                      return (
+                        <li
+                          key={idx}
+                          className="flex flex-wrap items-center gap-1.5 px-2 py-1 rounded-md bg-[#f0f2f5] dark:bg-[#202c33] border app-border text-[11px] text-primary break-words"
+                        >
+                          {tag && (
+                            <span className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-semibold uppercase ${tagStyle}`}>
+                              <Tag size={9} />
+                              {tag}
+                            </span>
+                          )}
+                          <span>{body}</span>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              )}
+            </div>
+          ) : (
+            <p className="text-[11px] text-secondary py-1 leading-relaxed">
+              No structured beats logged yet for Today. Tap <strong className="text-primary font-medium">Update Active</strong> to generate <code className="font-mono">memory.md</code> immediately, or let the 20-msg quiet AI pipeline capture it automatically.
+            </p>
+          )
+        ) : (
+          <div className="space-y-2.5">
+            <div>
+              <label className="text-[11px] font-semibold uppercase tracking-wider text-secondary block mb-1">
+                ## Events Today — One step per line
+              </label>
+              <textarea
+                value={timelineText}
+                onChange={(e) => setTimelineText(e.target.value)}
+                rows={3}
+                placeholder={'Texted about breakfast\nWent to college\nAt cafe studying together'}
+                className="w-full bg-[#f0f2f5]/70 dark:bg-[#202c33]/70 border app-border focus:border-[#00a884] rounded-lg p-2 text-[calc(var(--msg-font-size)-1.5px)] text-primary outline-none resize-y"
+              />
+            </div>
+
+            <div>
+              <label className="text-[11px] font-semibold uppercase tracking-wider text-secondary block mb-1">
+                ## Plans &amp; Open Threads — One item per line
+              </label>
+              <textarea
+                value={plansText}
+                onChange={(e) => setPlansText(e.target.value)}
+                rows={2}
+                placeholder={'Call tonight at 9 PM\nFinish assignment before dinner'}
+                className="w-full bg-[#f0f2f5]/70 dark:bg-[#202c33]/70 border app-border focus:border-[#00a884] rounded-lg p-2 text-[calc(var(--msg-font-size)-1.5px)] text-primary outline-none resize-y"
+              />
+            </div>
+
+            <div>
+              <label className="text-[11px] font-semibold uppercase tracking-wider text-secondary block mb-1">
+                ## Noted Info — Use [Preference], [Habit], [Fact], [Date], [Promise]
+              </label>
+              <textarea
+                value={notedInfoText}
+                onChange={(e) => setNotedInfoText(e.target.value)}
+                rows={3}
+                placeholder={'[Preference] Drinks iced Americano\n[Date] Organic chemistry quiz Friday\n[Habit] Studies late after 10 PM'}
+                className="w-full bg-[#f0f2f5]/70 dark:bg-[#202c33]/70 border app-border focus:border-[#00a884] rounded-lg p-2 text-[calc(var(--msg-font-size)-1.5px)] text-primary outline-none resize-y font-mono text-[11px]"
+              />
+            </div>
+
+            {draftStructuredDoc && (
+              <details className="text-[11px] text-secondary">
+                <summary className="cursor-pointer font-medium hover:text-primary">
+                  Preview generated memory.md Markdown
+                </summary>
+                <pre className="mt-1.5 p-2 rounded bg-[#f0f2f5] dark:bg-[#202c33] border app-border text-[10px] font-mono text-primary whitespace-pre-wrap break-words">
+                  {draftStructuredDoc}
+                </pre>
+              </details>
+            )}
+          </div>
+        )}
       </div>
 
-      <div>
-        <label className="text-[11px] font-semibold uppercase tracking-wider text-secondary block mb-1">
-          Structured Active Note (memory.md — feeds Yesterday &amp; Passive)
-        </label>
-        <textarea
-          value={activeMemoryDoc}
-          onChange={(e) => setActiveMemoryDoc(e.target.value)}
-          rows={3}
-          placeholder={'Scene: Cafe | With you\nEvents: Discussed project notes & upcoming plans\nNoted Clues: Prefers iced Americano; math test Friday'}
-          className="w-full bg-white dark:bg-[#111b21] border app-border focus:border-[#00a884] rounded-lg p-2 text-[calc(var(--msg-font-size)-1.5px)] text-primary outline-none resize-y font-mono text-[11px]"
-        />
-      </div>
-
-      <div>
-        <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+      {/* Yesterday Frozen Card */}
+      <div className="p-2.5 rounded-lg border app-border bg-white/60 dark:bg-[#111b21]/60 space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-1.5 min-w-0">
             <label className="text-[11px] font-semibold uppercase tracking-wider text-secondary">
               Yesterday Recap{rolled.yesterdayDate ? ` (${rolled.yesterdayDate})` : ''}
@@ -624,7 +854,7 @@ export const SessionMemoryEditor: React.FC<SessionMemoryEditorProps> = ({
               type="button"
               disabled={isRunningYesterdayDigest}
               onClick={() => void handleRunYesterdayDigest()}
-              className="inline-flex items-center gap-1 min-h-[32px] px-2.5 py-1 rounded-lg border app-border bg-white/80 dark:bg-[#111b21]/80 hover:border-[#00a884] text-[11px] font-semibold text-[#00a884] disabled:opacity-50 transition-colors"
+              className="inline-flex items-center gap-1 min-h-[34px] px-2.5 py-1 rounded-lg border app-border bg-white/80 dark:bg-[#111b21]/80 hover:border-[#00a884] text-[11px] font-semibold text-[#00a884] disabled:opacity-50 transition-colors"
             >
               {isRunningYesterdayDigest ? <Loader2 size={12} className="animate-spin" /> : <Sparkles size={12} />}
               <span>{isRunningYesterdayDigest ? 'Reviewing...' : 'Run Yesterday Digest'}</span>
@@ -639,12 +869,24 @@ export const SessionMemoryEditor: React.FC<SessionMemoryEditorProps> = ({
           className="w-full bg-white dark:bg-[#111b21] border app-border focus:border-[#00a884] rounded-lg p-2 text-[calc(var(--msg-font-size)-1.5px)] text-primary outline-none resize-none"
         />
         {yesterdayDigestStatus && (
-          <p className={`text-[11px] mt-1 ${yesterdayDigestStatus.ok ? 'text-[#00a884]' : 'text-red-500'}`}>
+          <p className={`text-[11px] ${yesterdayDigestStatus.ok ? 'text-[#00a884]' : 'text-red-500'}`}>
             {yesterdayDigestStatus.text}
           </p>
         )}
+        {parsedYesterday.notedInfo.length > 0 && (
+          <div className="p-2 rounded-lg bg-[#f0f2f5]/70 dark:bg-[#202c33]/70 border app-border space-y-1">
+            <div className="text-[10px] font-semibold uppercase tracking-wider text-secondary">
+              Yesterday&apos;s Key Noted Info
+            </div>
+            <ul className="text-[11px] text-primary space-y-0.5 list-disc list-inside">
+              {parsedYesterday.notedInfo.slice(0, 4).map((note, idx) => (
+                <li key={idx} className="break-words">{note}</li>
+              ))}
+            </ul>
+          </div>
+        )}
         {rolled.yesterdayPendingPlans && rolled.yesterdayPendingPlans.length > 0 && (
-          <div className="mt-2 p-2 rounded-lg bg-white/70 dark:bg-[#111b21]/70 border app-border space-y-1">
+          <div className="p-2 rounded-lg bg-white/70 dark:bg-[#111b21]/70 border app-border space-y-1">
             <div className="text-[10px] font-semibold uppercase tracking-wider text-secondary">
               Carried-Over Plans / Reminders for Today
             </div>
@@ -658,9 +900,10 @@ export const SessionMemoryEditor: React.FC<SessionMemoryEditorProps> = ({
       </div>
 
       <p className="text-[11px] text-secondary leading-snug">
-        Updates prioritize your messages first, then the persona&apos;s reply, then history. Manual corrections act as ground truth for future updates.
+        Updates prioritize your messages first, then the persona&apos;s reply, then history. Manual corrections act as authoritative ground truth.
       </p>
 
+      {/* Bottom Action Bar */}
       <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
         <button
           type="button"
@@ -668,40 +911,40 @@ export const SessionMemoryEditor: React.FC<SessionMemoryEditorProps> = ({
             setTestReport(null);
             onResetSessionMemory(chat.id);
           }}
-          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs text-red-500 hover:bg-red-500/10 transition-colors"
+          className="inline-flex items-center gap-1.5 min-h-[40px] px-2.5 py-1.5 rounded-lg text-xs text-red-500 hover:bg-red-500/10 transition-colors"
         >
           <RotateCcw size={13} /> Reset Memory
         </button>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={() => setShowTester(prev => !prev)}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border app-border text-primary hover:bg-black/5 dark:hover:bg-white/5 transition-colors"
+            onClick={() => setShowTester((prev) => !prev)}
+            className="inline-flex items-center gap-1.5 min-h-[40px] px-2.5 py-1.5 rounded-lg text-xs font-medium border app-border text-primary hover:bg-black/5 dark:hover:bg-white/5 transition-colors"
           >
-            <FlaskConical size={13} className="text-[#00a884]" /> {showTester ? 'Hide Tester' : 'Test Modes'}
+            <FlaskConical size={13} className="text-[#00a884]" /> {showTester ? 'Hide Tester' : 'Test AI Sync'}
           </button>
 
           <button
             type="button"
             onClick={() => handleSave()}
-            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-[#00a884] hover:bg-[#008f6f] text-white transition-colors"
+            className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-[#00a884] hover:bg-[#008f6f] text-white transition-colors"
           >
             <Check size={14} /> {savedNotice ? 'Saved!' : 'Save Correction'}
           </button>
         </div>
       </div>
 
-      {/* Mode Diagnostic & Live Verification Drawer */}
+      {/* AI Sync Diagnostic Drawer */}
       {showTester && (
-        <div className="p-3 rounded-lg border app-border bg-white/80 dark:bg-[#111b21]/80 space-y-2.5 animate-in fade-in duration-150">
-          <div className="flex items-center justify-between gap-2">
+        <div className="p-3 rounded-lg border app-border bg-white/85 dark:bg-[#111b21]/85 space-y-2.5 animate-in fade-in duration-150">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs font-semibold text-primary flex items-center gap-1.5">
               <FlaskConical size={13} className="text-[#00a884]" />
-              Test Smart Auto &amp; In-House Local
+              Test Active AI Sync (memory.md)
             </span>
             <span className="text-[10px] text-secondary">
-              Uses {(chat.messages || []).filter(m => !m.isDeleted).length > 0 ? 'recent chat messages' : 'sample scene'}
+              Uses {(chat.messages || []).filter((m) => !m.isDeleted && !m.call).length > 0 ? 'recent chat messages' : 'sample scene'}
             </span>
           </div>
 
@@ -711,50 +954,38 @@ export const SessionMemoryEditor: React.FC<SessionMemoryEditorProps> = ({
             value={samplePrompt}
             onChange={(e) => setSamplePrompt(e.target.value)}
             placeholder="Optional test prompt (e.g. Just arrived at the library with you)"
-            className="w-full bg-[#f0f2f5] dark:bg-[#202c33] border app-border focus:border-[#00a884] rounded-lg px-2.5 py-1.5 text-xs text-primary outline-none"
+            className="w-full min-h-[38px] bg-[#f0f2f5] dark:bg-[#202c33] border app-border focus:border-[#00a884] rounded-lg px-2.5 py-1.5 text-xs text-primary outline-none"
           />
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-            <button
-              type="button"
-              disabled={isTestingMode !== null}
-              onClick={() => void handleRunTest('local')}
-              className="py-1.5 px-2.5 rounded-lg border border-[#00a884] text-[#00a884] hover:bg-[#00a884]/10 text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors disabled:opacity-50"
-            >
-              {isTestingMode === 'local' ? <Loader2 size={13} className="animate-spin" /> : <Cpu size={13} />}
-              Test In-House Local
-            </button>
-
-            <button
-              type="button"
-              disabled={isTestingMode !== null}
-              onClick={() => void handleRunTest('auto')}
-              className="py-1.5 px-2.5 rounded-lg bg-[#00a884] hover:bg-[#008f6f] text-white text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors disabled:opacity-50"
-            >
-              {isTestingMode === 'auto' ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={13} />}
-              Test Smart Auto (AI)
-            </button>
-          </div>
+          <button
+            type="button"
+            disabled={isTestingAi || isManualSyncing}
+            onClick={() => void handleRunAiTest()}
+            className="w-full min-h-[40px] py-2 px-3 rounded-lg bg-[#00a884] hover:bg-[#008f6f] text-white text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors disabled:opacity-50"
+          >
+            {isTestingAi ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={13} />}
+            Run AI Sync Test
+          </button>
 
           {testReport && (
-            <div className={`p-2.5 rounded-lg border text-xs space-y-1.5 ${
-              testReport.ok
-                ? 'bg-[#00a884]/10 border-[#00a884]/30'
-                : 'bg-red-500/10 border-red-500/30'
-            }`}>
+            <div
+              className={`p-2.5 rounded-lg border text-xs space-y-1.5 ${
+                testReport.ok
+                  ? 'bg-[#00a884]/10 border-[#00a884]/30'
+                  : 'bg-red-500/10 border-red-500/30'
+              }`}
+            >
               <div className="flex items-center justify-between gap-2 font-semibold">
                 <span className={testReport.ok ? 'text-[#00a884]' : 'text-red-500'}>
-                  {testReport.ok
-                    ? `PASS · ${testReport.modeTested === 'local' ? 'In-House Local' : 'Smart Auto (AI)'}`
-                    : `FAILED · ${testReport.modeTested === 'local' ? 'In-House Local' : 'Smart Auto (AI)'}`}
+                  {testReport.ok ? 'PASS · Active AI Sync' : 'FAILED · Active AI Sync'}
                 </span>
-                <span className="text-[11px] text-secondary">{testReport.latencyMs}ms · {testReport.messageCountEvaluated} msgs</span>
+                <span className="text-[11px] text-secondary">
+                  {testReport.latencyMs}ms · {testReport.messageCountEvaluated} msgs
+                </span>
               </div>
 
               <p className="text-[11px] text-secondary">{testReport.providerLabel}</p>
-              {testReport.autoGateReason && (
-                <p className="text-[11px] text-secondary">{testReport.autoGateReason}</p>
-              )}
+              <p className="text-[11px] text-secondary">{testReport.autoGateReason}</p>
 
               {testReport.error && (
                 <p className="text-[11px] text-red-500 flex items-start gap-1">
@@ -765,17 +996,29 @@ export const SessionMemoryEditor: React.FC<SessionMemoryEditorProps> = ({
 
               {testReport.previewMemory && (
                 <div className="p-2 rounded bg-white/80 dark:bg-[#111b21]/80 border app-border text-[11px] space-y-1 text-primary">
-                  <div><strong>Location:</strong> {testReport.previewMemory.currentLocation || 'Not specified'}</div>
+                  <div>
+                    <strong>Location:</strong> {testReport.previewMemory.currentLocation || 'Not specified'}
+                  </div>
                   {testReport.previewMemory.pendingTransition && (
-                    <div><strong>Pending Move:</strong> {testReport.previewMemory.pendingTransition.destination} (turn {testReport.previewMemory.pendingTransition.turnsObserved}/3)</div>
+                    <div>
+                      <strong>Pending Move:</strong> {testReport.previewMemory.pendingTransition.destination} (turn{' '}
+                      {testReport.previewMemory.pendingTransition.turnsObserved}/3)
+                    </div>
                   )}
-                  <div><strong>Company:</strong> {testReport.previewMemory.currentCompany || 'Not specified'}</div>
+                  <div>
+                    <strong>Company:</strong> {testReport.previewMemory.currentCompany || 'Not specified'}
+                  </div>
                   <div>
                     <strong>Timeline:</strong>{' '}
                     {testReport.previewMemory.todayTimeline.length > 0
                       ? testReport.previewMemory.todayTimeline.join(' -> ')
                       : '(None extracted)'}
                   </div>
+                  {testReport.previewMemory.activeMemoryDoc && (
+                    <pre className="mt-1 p-1.5 rounded bg-[#f0f2f5] dark:bg-[#202c33] text-[10px] font-mono whitespace-pre-wrap break-words">
+                      {testReport.previewMemory.activeMemoryDoc}
+                    </pre>
+                  )}
                 </div>
               )}
 

@@ -24,8 +24,10 @@ import {
   buildSessionMemoryExtractorPrompt,
   buildYesterdayReviewPrompt,
   extractPermaCandidatesFromAiJson,
+  formatStructuredMemoryDoc,
   mergeAiSessionMemoryResult,
   mergeYesterdayReviewResult,
+  parseStructuredMemoryDoc,
 } from '../utils/sessionMemory';
 import { parsePersonaBackup } from '../utils/personaBackup';
 import { handleVertexDiary } from '../server/vertexHandler';
@@ -297,7 +299,7 @@ test('applyLocalSessionUpdate enforces >= 20 unsynced delta gate, memory.md prom
   );
   assert.match(mergedActive.activeMemoryDoc || '', /Noted Clues: Prefers black coffee/);
   const block = buildSessionMemoryContextBlock(mergedActive, '2026-12-04', true);
-  assert.match(block || '', /Today's Noted Details: Prefers black coffee/);
+  assert.match(block || '', /Today's Noted Details:\s*\n-\s*Prefers black coffee/);
 });
 
 test('Passive Relationship Memory curates strictly from Active Memory, enforces 18h cadence & 28-fact cap, and preserves pinned/user entries', async (t) => {
@@ -510,7 +512,7 @@ test('buildYesterdayReviewPrompt, extractPermaCandidatesFromAiJson, and mergeYes
 
   const ctx = buildSessionMemoryContextBlock(merged, '2026-12-04', true);
   assert.ok(ctx);
-  assert.match(ctx, /Carried over from Yesterday: Meet at the cafe today afternoon/);
+  assert.match(ctx, /Open Plans & Carried-Over Threads:\s*\n-\s*Meet at the cafe today afternoon/);
 });
 
 test('runYesterdayMemoryReviewDetailed + handleVertexDiary use gemini-4-hydrogen with gemini-3.8-flash fallback and Vercel cap stays <= 12', async (t) => {
@@ -634,7 +636,58 @@ test('parsePersonaBackup roundtrips Phase 3 activeMemoryDoc, yesterdayActiveDoc,
   assert.deepEqual(parsed.dismissedPermaKeys, ['old_dismissed_fact']);
 });
 
-test('runManualActiveMemorySync bypasses 20-message gate in Smart Auto, works in Local mode, and fails loudly without fabricating on AI error', async () => {
+test('structured memory.md parser and serializer support Markdown sections, legacy strings, and AI prompt injection', () => {
+  const markdownDoc = formatStructuredMemoryDoc({
+    location: 'Hilltop Cafe',
+    company: 'With Alex (studying)',
+    vibe: 'Focused afternoon coffee session',
+    events: ['Met at college gate', 'Walked to Hilltop Cafe'],
+    plans: ['Call tonight at 9 PM'],
+    notedInfo: ['[Preference] Drinks iced Americano', '[Date] Organic chem exam Friday'],
+  });
+  assert.match(markdownDoc, /## SCENE/);
+  assert.match(markdownDoc, /## EVENTS/);
+  assert.match(markdownDoc, /## PLANS & OPEN THREADS/);
+  assert.match(markdownDoc, /## NOTED INFO/);
+
+  const parsedNew = parseStructuredMemoryDoc(markdownDoc);
+  assert.equal(parsedNew.location, 'Hilltop Cafe');
+  assert.equal(parsedNew.company, 'With Alex (studying)');
+  assert.equal(parsedNew.vibe, 'Focused afternoon coffee session');
+  assert.deepEqual(parsedNew.events, ['Met at college gate', 'Walked to Hilltop Cafe']);
+  assert.deepEqual(parsedNew.plans, ['Call tonight at 9 PM']);
+  assert.deepEqual(parsedNew.notedInfo, ['[Preference] Drinks iced Americano', '[Date] Organic chem exam Friday']);
+
+  const parsedLegacy = parseStructuredMemoryDoc(
+    'Scene: Library | With Alex\nEvents: Studied notes -> Had tea\nNoted Clues: Prefers green tea; exam next Tuesday'
+  );
+  assert.equal(parsedLegacy.location, 'Library');
+  assert.equal(parsedLegacy.company, 'With Alex');
+  assert.deepEqual(parsedLegacy.events, ['Studied notes', 'Had tea']);
+  assert.deepEqual(parsedLegacy.notedInfo, ['Prefers green tea', 'exam next Tuesday']);
+
+  const block = buildSessionMemoryContextBlock(
+    {
+      todayDate: '2026-12-04',
+      currentLocation: 'Hilltop Cafe',
+      currentCompany: 'With Alex',
+      todayTimeline: ['Met at college gate', 'Walked to Hilltop Cafe'],
+      activeMemoryDoc: markdownDoc,
+      yesterdayDate: '2026-12-03',
+      yesterdaySummary: 'Planned study schedule together.',
+      yesterdayActiveDoc: '## NOTED INFO\n- [Habit] Studies best with lofi music',
+    },
+    '2026-12-04',
+    true
+  );
+  assert.match(block || '', /Vibe="Focused afternoon coffee session"/);
+  assert.match(block || '', /Open Plans & Carried-Over Threads:/);
+  assert.match(block || '', /Call tonight at 9 PM/);
+  assert.match(block || '', /Yesterday's Noted Details:/);
+  assert.match(block || '', /Studies best with lofi music/);
+});
+
+test('runManualActiveMemorySync bypasses 20-message gate, overrides legacy local setting, and fails cleanly on AI error', async () => {
   const baseChat: Chat = {
     id: 'chat-maya-manual',
     name: 'Maya',
@@ -647,9 +700,9 @@ test('runManualActiveMemorySync bypasses 20-message gate in Smart Auto, works in
     ],
   };
 
-  // 1. Local mode completes immediately with zero AI calls
+  // 1. Legacy sessionMemoryMode: 'local' still runs the new AI pipeline instead of stalling locally
   let aiCallCount = 0;
-  const localRes = await runManualActiveMemorySync(
+  const upgradedRes = await runManualActiveMemorySync(
     {
       chat: baseChat,
       todayDate: '2026-12-04',
@@ -657,27 +710,8 @@ test('runManualActiveMemorySync bypasses 20-message gate in Smart Auto, works in
       userProfile: { name: 'Alex', about: '', status: '', avatar: '' },
     },
     {
-      syncSessionMemoryFn: async () => {
-        aiCallCount += 1;
-        return { ok: true, text: '{}', latencyMs: 5, provider: 'vertex' };
-      },
-    }
-  );
-  assert.equal(aiCallCount, 0);
-  assert.equal(localRes.ok, true);
-  assert.equal(localRes.modeUsed, 'local');
-  assert.ok(localRes.memory?.todayDate === '2026-12-04');
-
-  // 2. Smart Auto bypasses 20-message threshold cleanly on manual click
-  const autoRes = await runManualActiveMemorySync(
-    {
-      chat: baseChat,
-      todayDate: '2026-12-04',
-      settings: { aiProvider: 'vertex', theme: 'light', shareUserInfo: true, sessionMemoryMode: 'auto' },
-      userProfile: { name: 'Alex', about: '', status: '', avatar: '' },
-    },
-    {
       syncSessionMemoryFn: async ({ deltaMessages }) => {
+        aiCallCount += 1;
         assert.equal(deltaMessages.length, 2);
         return {
           ok: true,
@@ -688,18 +722,22 @@ test('runManualActiveMemorySync bypasses 20-message gate in Smart Auto, works in
             currentCompany: 'With Alex',
             pendingTransition: null,
             todayTimeline: ['Planned stargazing night', 'Arrived at Hilltop Observatory'],
-            activeMemoryDoc: 'Scene: Hilltop Observatory | With Alex\nEvents: Arrived for stargazing.\nNoted Clues: Alex dislikes horror movies.',
+            activeMemoryDoc:
+              '## SCENE\n- Location: Hilltop Observatory\n- Company: With Alex\n- Vibe: Clear stargazing evening\n\n## EVENTS\n- Arrived near the telescope\n\n## NOTED INFO\n- [Preference] Alex dislikes horror movies',
           }),
         };
       },
     }
   );
-  assert.equal(autoRes.ok, true);
-  assert.equal(autoRes.memory?.currentLocation, 'Hilltop Observatory');
-  assert.equal(autoRes.memory?.lastAiSyncedMessageId, 'm2');
-  assert.match(autoRes.memory?.activeMemoryDoc || '', /dislikes horror movies/);
+  assert.equal(aiCallCount, 1);
+  assert.equal(upgradedRes.ok, true);
+  assert.equal(upgradedRes.modeUsed, 'auto');
+  assert.equal(upgradedRes.memory?.currentLocation, 'Hilltop Observatory');
+  assert.equal(upgradedRes.memory?.lastAiSyncedMessageId, 'm2');
+  assert.match(upgradedRes.memory?.activeMemoryDoc || '', /## NOTED INFO/);
+  assert.match(upgradedRes.memory?.activeMemoryDoc || '', /dislikes horror movies/);
 
-  // 3. Explicit failure returns ok: false without overwriting
+  // 2. Explicit failure returns ok: false without overwriting
   const failRes = await runManualActiveMemorySync(
     {
       chat: baseChat,

@@ -1190,8 +1190,8 @@ const App: React.FC = () => {
             selectedVoiceModel: DEFAULT_VOICE_MODEL,
             enableDynamicOnlinePresence: false,
             sessionMemoryEnabled: true,
-            sessionMemoryMode: 'auto',
             ...parsed,
+            sessionMemoryMode: 'auto',
             selectedModel: normalizeTextModel(parsed.selectedModel),
             selectedImageModel: normalizeImageModel(parsed.selectedImageModel),
             selectedLiveModel: migratedLiveModel,
@@ -1575,7 +1575,6 @@ const App: React.FC = () => {
   ) => {
     const currentSettings = settingsRef.current;
     if (currentSettings.sessionMemoryEnabled === false) return;
-    if ((currentSettings.sessionMemoryMode || 'auto') === 'local') return;
     if (sessionMemorySyncingRef.current.has(chatId)) return;
     if (typeof navigator !== 'undefined' && !navigator.onLine) return;
     const provider = currentSettings.aiProvider || 'vertex';
@@ -1795,9 +1794,8 @@ const App: React.FC = () => {
 
     const todayDate = getDateKey();
     const companionName = userRef.current?.name && userRef.current.name !== 'You' ? userRef.current.name : 'User';
-    const mode = currentSettings.sessionMemoryMode || 'auto';
     const localResult = applyLocalSessionUpdate(chat.sessionMemory, chat.messages, todayDate, {
-      mode,
+      mode: 'auto',
       companionName,
       personaName: chat.name,
       completedTurnToday: options.completedTurnToday,
@@ -1807,7 +1805,6 @@ const App: React.FC = () => {
       commitChatUpdate(prev => prev.map(c => c.id === chatId ? { ...c, sessionMemory: localResult.memory } : c));
     }
 
-    if (mode === 'local') return;
     if (typeof navigator !== 'undefined' && !navigator.onLine) return;
     const provider = currentSettings.aiProvider || 'vertex';
     if (provider === 'vertex' && !currentSettings.isVertexUnlocked) return;

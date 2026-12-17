@@ -1153,24 +1153,15 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
           </div>
 
           {draftSettings.sessionMemoryEnabled !== false && (
-            <div className="ml-[32px] space-y-2">
-              <div>
-                <label className="text-[calc(var(--msg-font-size)-3px)] font-semibold uppercase tracking-wider text-secondary block mb-1">
-                  Tracking Cost Mode
-                </label>
-                <select
-                  aria-label="Active Memory Mode"
-                  value={draftSettings.sessionMemoryMode || 'auto'}
-                  onChange={(e) => setDraftSettings({ ...draftSettings, sessionMemoryMode: e.target.value as 'auto' | 'local' })}
-                  className="w-full text-[calc(var(--msg-font-size)-1.5px)] bg-[#f0f2f5] dark:bg-[#202c33] border app-border rounded-lg px-2.5 py-2 text-primary outline-none focus:border-[#00a884]"
-                >
-                  <option value="auto">Smart Auto (Incremental memory.md sync after 20+ msgs &amp; 2 min rest)</option>
-                  <option value="local">In-House Local Only (Zero AI cost — rule &amp; event based)</option>
-                </select>
+            <div className="ml-[32px] p-2.5 rounded-lg bg-[#f0f2f5] dark:bg-[#202c33] border app-border space-y-1.5">
+              <div className="text-[calc(var(--msg-font-size)-2.5px)] font-semibold text-[#00a884]">
+                AI Living Memory Pipeline (Active)
               </div>
-              <p className="text-[calc(var(--msg-font-size)-3px)] text-secondary leading-snug">
-                View, manually run, or edit each persona&apos;s Active Memory (2-Day) &amp; Passive Memory inside Contact Info.
-              </p>
+              <ul className="text-[calc(var(--msg-font-size)-3px)] text-secondary leading-snug space-y-1 list-disc list-inside">
+                <li>Updates structured <code className="font-mono text-primary">memory.md</code> via AI once 20+ msgs &amp; 2 min quiet rest pass.</li>
+                <li>Freezes Yesterday automatically on Gemini 4 Hydrogen after today&apos;s first reply and feeds Passive Memory.</li>
+                <li>View, edit sections, or trigger instant <strong className="text-primary font-medium">Update Active</strong> inside Contact Info.</li>
+              </ul>
             </div>
           )}
         </div>

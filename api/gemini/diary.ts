@@ -358,12 +358,12 @@ CRITICAL GUARDRAIL: Accept the user's edited state as ground truth. Only incorpo
     return `${who}${time}: ${(m.text || '').slice(0, 280)}`;
   }).join('\n');
 
-  return `You are updating the incremental Active Working Memory (like a codebase memory.md file) for "${personaName}" & "${companionName}" for Today (${memory.todayDate}${memory.yesterdayDate ? `; Yesterday ${memory.yesterdayDate} is handled separately` : ''}).
+  return `You are updating the structured incremental Active Memory file (memory.md) for "${personaName}" & "${companionName}" for Today (${memory.todayDate}${memory.yesterdayDate ? `; Yesterday ${memory.yesterdayDate} is handled separately` : ''}).
 NEVER assume full chat history is shown — you ONLY receive the prior Active Memory snapshot up to the last checkpoint PLUS the new unsynced messages since that checkpoint.
 ${userCorrectionBlock}
 
 EXISTING ACTIVE MEMORY FILE (up to last checkpoint):
-${previousDoc || '(Fresh day — build initial structured note from scene & new messages below)'}
+${previousDoc || '(Fresh day — build initial structured memory.md from scene & new messages below)'}
 State: Location=${JSON.stringify(memory.currentLocation)} | Company=${JSON.stringify(memory.currentCompany)} | Pending=${JSON.stringify(memory.pendingTransition || null)} | Timeline=${JSON.stringify(memory.todayTimeline)}
 
 NEW MESSAGES SINCE LAST CHECKPOINT (${(deltaMessages || []).length} msgs, chronological):
@@ -376,10 +376,20 @@ RULES FOR ACTIVE MEMORY (STRUCTURED, CRISP, NON-BLOATED):
    - Existing pendingTransition -> clear if declined, promote ONLY on confirmed arrival or 2-3 unopposed turns.
    - Explicit arrival ("we're at X") -> update currentLocation & set pendingTransition: null.
 3. Keep "todayTimeline" as 3-8 word chronological chips (max 12 items), merging onto existing steps seamlessly.
-4. "activeMemoryDoc": ALWAYS rewrite a fresh, updated formatted note (under 1000 chars total) merging prior Today context + new movements/events/clues so Scene ALWAYS matches the updated location/company and Events & Noted Clues reflect both retained and newly added info:
-   Scene: <updated currentLocation> | <updated currentCompany>
-   Events: <concise chronological summary combining earlier beats + new turns>
-   Noted Clues: <retained permanent clues + any new personal details, habits, life info, preferences, dates, or plans from the new messages; write "None" only if nothing notable exists>
+4. "activeMemoryDoc": ALWAYS output clean structured Markdown (under 1450 chars total) using these exact section headings so both live conversation AI and long-term Passive Memory can retrieve context instantly:
+   ## SCENE
+   - Location: <updated currentLocation>
+   - Company: <updated currentCompany>
+   - Vibe: <short present mood/activity phrase>
+
+   ## EVENTS
+   - <chronological 3-10 word event beats merging earlier retained beats + new turns (max 6 bullets)>
+
+   ## PLANS & OPEN THREADS
+   - <unresolved plans, promises, or topics mentioned today; drop completed ones (write "- None" only if none)>
+
+   ## NOTED INFO
+   - [<Category: Preference|Habit|Fact|Date|Promise|Milestone>] <concise durable detail retained from earlier today or newly learned; write "- None" only if nothing notable>
 5. Do NOT overwrite "yesterdaySummary". Return STRICT valid JSON only, no markdown fences:
 {"currentLocation":"...","currentCompany":"...","pendingTransition":null,"todayTimeline":["..."],"activeMemoryDoc":"..."}`;
 }
@@ -425,7 +435,7 @@ INSTRUCTIONS:
 2. "endingLocation": Short label where Yesterday ended (User's cues first).
 3. "endingCompany": Short label ("With ${companionName} (together)" / "Alone (texting)").
 4. "pendingPlans": 0-4 ultra-brief unresolved plans carried into Today (e.g. "Call at 8 PM", "Biology exam today").
-5. "yesterdayActiveDoc": Produce a crisp consolidated formatted snapshot for Yesterday (under 850 chars) combining Yesterday's Active Note + tail details so the Passive Relationship Engine can extract long-term habits, personal info, preferences, dates & promises purely from this Active Note.
+5. "yesterdayActiveDoc": Produce clean structured Markdown for Yesterday (under 1300 chars) using sections ## SCENE, ## EVENTS, ## PLANS & OPEN THREADS, and ## NOTED INFO (with [Preference|Habit|Fact|Date|Promise|Milestone] bullets) so live chat & Passive Relationship Memory can retrieve yesterday's key details immediately.
 
 Return STRICT valid JSON only, no markdown fences:
 {"yesterdaySummary":"...","endingLocation":"...","endingCompany":"...","pendingPlans":["..."],"yesterdayActiveDoc":"..."}`;
