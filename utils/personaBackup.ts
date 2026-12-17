@@ -10,7 +10,7 @@ export function parsePersonaBackup(raw: unknown): PersonaBackupData['persona'] {
   const fields = (value: Record<string, any>, keys: string[], type: string) => {
     if (keys.some(key => value[key] !== undefined && typeof value[key] !== type)) fail();
   };
-  fields(data, ['avatar', 'about', 'role', 'speechStyle', 'language', 'systemInstruction', 'imageModel', 'voiceModel', 'lastGeneratedImageMediaId'], 'string');
+  fields(data, ['avatar', 'about', 'role', 'speechStyle', 'language', 'systemInstruction', 'imageModel', 'voiceModel', 'lastGeneratedImageMediaId', 'lastPassiveSyncAt'], 'string');
   if (data.language !== undefined && data.language.length > 160) return fail();
   fields(data, ['memoryEnabled', 'timeAwarenessEnabled'], 'boolean');
   if (data.voiceSettings !== undefined) {
@@ -62,7 +62,8 @@ export function parsePersonaBackup(raw: unknown): PersonaBackupData['persona'] {
     if (!object(sm) || typeof sm.todayDate !== 'string' || typeof sm.currentLocation !== 'string' || typeof sm.currentCompany !== 'string' || !Array.isArray(sm.todayTimeline) || sm.todayTimeline.some((s: unknown) => typeof s !== 'string')) {
       return fail();
     }
-    fields(sm, ['yesterdayDate', 'yesterdaySummary', 'yesterdayReviewDate', 'yesterdayReviewSource', 'lastProcessedMessageId', 'lastAiSyncedMessageId', 'lastSyncedAt', 'lastSyncSource', 'userEditedAt', 'userEditedAfterMessageId', 'userCorrectionNote', 'updatedAt'], 'string');
+    fields(sm, ['activeMemoryDoc', 'yesterdayDate', 'yesterdaySummary', 'yesterdayActiveDoc', 'yesterdayReviewDate', 'yesterdayReviewSource', 'lastProcessedMessageId', 'lastAiSyncedMessageId', 'lastSyncedAt', 'lastSyncSource', 'userEditedAt', 'userEditedAfterMessageId', 'userCorrectionNote', 'updatedAt'], 'string');
+    if (sm.yesterdayReviewSource !== undefined && !['ai-hydrogen', 'local', 'user'].includes(sm.yesterdayReviewSource)) return fail();
     if (sm.yesterdayPendingPlans !== undefined && (!Array.isArray(sm.yesterdayPendingPlans) || sm.yesterdayPendingPlans.some((s: unknown) => typeof s !== 'string'))) return fail();
     if (sm.messagesSinceAiSync !== undefined && !Number.isFinite(sm.messagesSinceAiSync)) return fail();
     if (sm.pendingTransition !== undefined) {

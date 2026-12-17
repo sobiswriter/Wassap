@@ -66,7 +66,9 @@ test('applyLocalSessionUpdate avoids AI calls for trivial small talk and handles
     makeMsg('m4', 'other', 'on my way, sitting next to the window!'),
   ];
   const autoCue = applyLocalSessionUpdate(undefined, sceneShift, '2026-12-04', { mode: 'auto', companionName: 'Alex' });
-  assert.equal(autoCue.shouldAiSync, true, 'Scene/location shift cue triggers lightweight background sync');
+  assert.equal(autoCue.shouldAiSync, false, 'Mid-chat <20-msg turns stay local until >= 20 unsynced messages + 2m rest cooldown');
+  assert.ok(autoCue.memory.todayTimeline.length > 0);
+  assert.match(autoCue.memory.currentLocation, /^cafe$/i);
 
   const localOnly = applyLocalSessionUpdate(undefined, sceneShift, '2026-12-04', { mode: 'local', companionName: 'Alex' });
   assert.equal(localOnly.shouldAiSync, false, 'Local-only mode must never invoke AI');
@@ -87,9 +89,9 @@ test('user manual corrections act as authoritative guardrail and are never clobb
   };
 
   const history = [
-    makeMsg('m1', 'me', 'we were at the cafe earlier'),
-    makeMsg('m4', 'other', 'yeah earlier'),
-    makeMsg('m5', 'me', 'quiet here in the library'),
+    makeMsg('m1', 'me', 'we were at the cafe earlier', { date: '2026-12-04' }),
+    makeMsg('m4', 'other', 'yeah earlier', { date: '2026-12-04' }),
+    makeMsg('m5', 'me', 'quiet here in the library', { date: '2026-12-04' }),
   ];
 
   // Unprocessed delta starts strictly AFTER m4
@@ -170,7 +172,7 @@ test('Studio and local Vertex session-memory endpoints use gemini-3.8-flash with
     });
     assert.ok(studioText);
     assert.equal(captured[0].model, 'gemini-3.8-flash');
-    assert.equal(captured[0].config.maxOutputTokens, 768);
+    assert.equal(captured[0].config.maxOutputTokens, 1024);
     assert.equal(captured[0].config.thinkingConfig, undefined);
 
     const prevCred = process.env.GCP_CLIENT_EMAIL;
@@ -189,7 +191,7 @@ test('Studio and local Vertex session-memory endpoints use gemini-3.8-flash with
       });
       assert.equal(vertexRes.ok, true);
       assert.equal(captured[1].model, 'gemini-3.8-flash');
-      assert.equal(captured[1].config.maxOutputTokens, 768);
+      assert.equal(captured[1].config.maxOutputTokens, 1024);
       assert.equal(captured[1].config.thinkingConfig, undefined);
     } finally {
       if (prevCred === undefined) delete process.env.GCP_CLIENT_EMAIL;
@@ -204,8 +206,9 @@ test('Studio and local Vertex session-memory endpoints use gemini-3.8-flash with
   // Ensure standalone api/gemini/diary.ts mirrors the session-memory guardrail prompt
   const standaloneDiary = readFileSync('api/gemini/diary.ts', 'utf8');
   assert.match(standaloneDiary, /kind === 'session-memory'/);
+  assert.match(standaloneDiary, /kind === 'passive-consolidation'/);
   assert.match(standaloneDiary, /USER AUTHORITATIVE CORRECTION/);
-  assert.match(standaloneDiary, /EVIDENCE PRIORITY, SCENE & PASSIVE PERMANENT MEMORY RULES/);
+  assert.match(standaloneDiary, /RULES FOR ACTIVE MEMORY/);
   assert.match(standaloneDiary, /pendingTransition/);
 
   // Persona backup preserves valid sessionMemory (including pendingTransition) and rejects invalid shapes
@@ -350,7 +353,7 @@ test('Smart Auto immediately updates local scene/timeline on early turns and rep
   assert.ok(autoTurn1.memory.todayTimeline.length >= 1);
   assert.equal(autoTurn1.memory.lastProcessedMessageId, 'm2');
   assert.equal(autoTurn1.memory.lastSyncSource, 'local');
-  assert.equal(autoTurn1.shouldAiSync, true);
+  assert.equal(autoTurn1.shouldAiSync, false);
 
   // Syncing with AI advances lastAiSyncedMessageId independently while preserving data
   const mergedAi = mergeAiSessionMemoryResult(

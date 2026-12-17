@@ -27,7 +27,7 @@ const PanelLoadingFallback: React.FC = () => (
   </div>
 );
 import { INITIAL_CHATS, normalizeTextModel, normalizeImageModel, normalizeLiveModel, DEFAULT_LIVE_MODEL, DEFAULT_IMAGE_MODEL, DEFAULT_VOICE_MODEL, GEMINI_TTS_VOICE_DETAILS } from './constants';
-import { Chat, Message, UserProfile, AppSettings, FileAttachment, MemoryBubble, PermaMemoryItem, MessageStatus, PersonaVoiceSettings, SessionMemoryState, LastGeneratedImageContext, PendingAtcReference } from './types';
+import { Chat, Message, UserProfile, AppSettings, FileAttachment, MemoryBubble, PermaMemoryItem, ClearChatMemoryOptions, MessageStatus, PersonaVoiceSettings, SessionMemoryState, LastGeneratedImageContext, PendingAtcReference } from './types';
 import {
   parseImageCommandFlags,
   findLatestGeneratedPhotoMessage,
@@ -45,11 +45,12 @@ import {
   getInCharacterNetworkGlitchExcuse,
   syncSessionMemoryDetailed,
   runYesterdayMemoryReviewDetailed,
+  runPassiveConsolidationDetailed,
   transcribeLongAudio
 } from './services/geminiService';
 import { formatDateRangeLabel, getLocalDateKey, getTimeGapAndFrequencyContext, getAppNow, getAppDateKey, getAppFormattedTime, getAppTimeContext, resolveChatMessagesDates } from './utils/dates';
-import { applyLocalSessionUpdate, buildSessionMemoryContextBlock, extractPermaCandidatesFromAiJson, mergeAiSessionMemoryResult, mergeYesterdayReviewResult } from './utils/sessionMemory';
-import { buildCombinedRemRecallBlock, buildPermaMemoryContextBlock, mergePermaMemories, normalizePermaMemoryKey } from './utils/permaMemory';
+import { ACTIVE_SYNC_COOLDOWN_MS, applyLocalSessionUpdate, buildSessionMemoryContextBlock, mergeAiSessionMemoryResult, mergeYesterdayReviewResult } from './utils/sessionMemory';
+import { buildCombinedRemRecallBlock, buildPermaMemoryContextBlock, curatePassiveMemoryResult, mergePermaMemories, normalizePermaMemoryKey, shouldRunPassiveConsolidation } from './utils/permaMemory';
 import { cleanSpokenTranscript } from './utils/audio';
 import { prepareAudioForTransmission, buildCachedAudioTranscriptText } from './utils/longAudio';
 import { 
@@ -930,7 +931,14 @@ const App: React.FC = () => {
   const personaTurnTokensRef = React.useRef<Record<string, number>>({});
   const deletedMessageIdsRef = React.useRef<Set<string>>(new Set());
   const sessionMemorySyncingRef = React.useRef<Set<string>>(new Set());
+  const activeMemoryCooldownTimersRef = React.useRef<Record<string, number>>({});
+  const activeMemorySyncPromisesRef = React.useRef<Record<string, Promise<void>>>({});
+  const lastChatActivityAtRef = React.useRef<Record<string, number>>({});
   useEffect(() => { chatsRef.current = chats; globalActiveChats = chats; }, [chats]);
+  useEffect(() => () => {
+    (Object.values(activeMemoryCooldownTimersRef.current) as number[]).forEach(t => window.clearTimeout(t));
+    activeMemoryCooldownTimersRef.current = {};
+  }, []);
 
   const sendNotificationWithChimeRule = (chatId: string, title: string, avatar: string, bodyText: string, extraData?: any) => {
     const isFirstInChain = !activeNotificationSoundChatsRef.current.has(chatId);
@@ -1526,10 +1534,262 @@ const App: React.FC = () => {
   const buildSessionMemoryContext = (chat: Chat) =>
     buildSessionMemoryContextBlock(chat.sessionMemory, getDateKey(), settingsRef.current.sessionMemoryEnabled !== false);
 
-  const triggerSessionMemoryUpdate = React.useCallback(async (chatId: string) => {
+  const clearActiveMemoryCooldownTimer = React.useCallback((chatId: string) => {
+    const existingTimer = activeMemoryCooldownTimersRef.current[chatId];
+    if (existingTimer) {
+      window.clearTimeout(existingTimer);
+      delete activeMemoryCooldownTimersRef.current[chatId];
+    }
+  }, []);
+
+  const recordChatActivity = React.useCallback((chatId: string) => {
+    lastChatActivityAtRef.current[chatId] = Date.now();
+    clearActiveMemoryCooldownTimer(chatId);
+  }, [clearActiveMemoryCooldownTimer]);
+
+  const waitForActiveMemorySync = React.useCallback(async (chatId: string): Promise<boolean> => {
+    const inFlight = activeMemorySyncPromisesRef.current[chatId];
+    if (!inFlight) return false;
+    await Promise.race([
+      inFlight.catch(() => {}),
+      new Promise<void>(resolve => window.setTimeout(resolve, 15000)),
+    ]);
+    return true;
+  }, []);
+
+  const refreshMemoryBlocksInContext = (existingContext: string | undefined, chat: Chat): string | undefined => {
+    const stripped = (existingContext || '')
+      .replace(/\[SESSION WORKING MEMORY — LAST 2 DAYS\][\s\S]*?(?=\n\n\[|$)/g, '')
+      .replace(/\[PERMANENT HUMAN MEMORY & LIFE AWARENESS\][\s\S]*?(?=\n\n\[|$)/g, '')
+      .trim();
+    return combinePersonaContexts(
+      buildPermaMemoryContext(chat),
+      buildSessionMemoryContext(chat),
+      stripped || undefined
+    ) || undefined;
+  };
+
+  const executeActivePassivePipeline = React.useCallback(async (
+    chatId: string,
+    opts: { runYesterdayFreeze?: boolean; runActiveDelta?: boolean; completedTurnToday?: boolean }
+  ) => {
     const currentSettings = settingsRef.current;
     if (currentSettings.sessionMemoryEnabled === false) return;
+    if ((currentSettings.sessionMemoryMode || 'auto') === 'local') return;
     if (sessionMemorySyncingRef.current.has(chatId)) return;
+    if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+    const provider = currentSettings.aiProvider || 'vertex';
+    if (provider === 'vertex' && !currentSettings.isVertexUnlocked) return;
+    if (provider === 'studio' && !currentSettings.apiKey) return;
+
+    const initialChat = chatsRef.current.find(c => c.id === chatId);
+    if (!initialChat) return;
+
+    const todayDate = getDateKey();
+    const companionName = userRef.current?.name && userRef.current.name !== 'You' ? userRef.current.name : 'User';
+    const localResult = applyLocalSessionUpdate(initialChat.sessionMemory, initialChat.messages, todayDate, {
+      mode: 'auto',
+      companionName,
+      personaName: initialChat.name,
+      completedTurnToday: opts.completedTurnToday ?? true,
+    });
+
+    const syncJob = (async () => {
+      sessionMemorySyncingRef.current.add(chatId);
+      try {
+        let frozeYesterdayThisPass = false;
+
+        // Stage A: Start-of-Day Yesterday Recap + Freeze (built from Yesterday Active Memory + unsynced tail)
+        if (opts.runYesterdayFreeze && localResult.needsYesterdayFreeze) {
+          const rolledFromDate = localResult.memory.yesterdayDate || localResult.rolledOverFrom?.date;
+          if (rolledFromDate) {
+            try {
+              const tailMsgs = localResult.unsyncedYesterdayMessages.length > 0
+                ? localResult.unsyncedYesterdayMessages
+                : localResult.yesterdayMessages.slice(-24);
+              const reviewRes = await runYesterdayMemoryReviewDetailed({
+                persona: {
+                  name: initialChat.name,
+                  role: initialChat.role,
+                  language: initialChat.language,
+                  speechStyle: initialChat.speechStyle,
+                  about: initialChat.about,
+                },
+                yesterdayDate: rolledFromDate,
+                todayDate,
+                yesterdayMessages: tailMsgs.map(m => ({
+                  sender: m.sender,
+                  senderName: m.senderName,
+                  text: m.text,
+                  timestamp: m.timestamp,
+                  isEvent: m.isEvent,
+                  eventTitle: m.eventTitle,
+                })),
+                rolledOverFrom: localResult.rolledOverFrom,
+                userProfile: userRef.current,
+                settings: currentSettings,
+              });
+              if (reviewRes.ok && reviewRes.text) {
+                const latestBeforeReview = chatsRef.current.find(c => c.id === chatId);
+                if (latestBeforeReview && latestBeforeReview.sessionMemory?.yesterdayReviewSource !== 'user') {
+                  const reviewedMemory = mergeYesterdayReviewResult(
+                    latestBeforeReview.sessionMemory || localResult.memory,
+                    reviewRes.text,
+                    rolledFromDate,
+                    'ai-hydrogen'
+                  );
+                  frozeYesterdayThisPass = true;
+                  commitChatUpdate(prev => prev.map(c => c.id === chatId ? {
+                    ...c,
+                    sessionMemory: reviewedMemory,
+                  } : c));
+                }
+              } else if (reviewRes.error) {
+                console.warn('Yesterday AI freeze skipped:', reviewRes.error);
+              }
+            } catch (reviewErr) {
+              console.warn('Yesterday AI freeze failed:', reviewErr);
+            }
+          }
+        }
+
+        // Stage B: Today's Incremental Active Memory Update (memory.md + >=20 unsynced messages after 2m cooldown)
+        let updatedActiveThisPass = false;
+        if (opts.runActiveDelta && localResult.shouldArmCooldown && localResult.pendingActiveDelta.length > 0) {
+          const chatForActive = chatsRef.current.find(c => c.id === chatId) || initialChat;
+          const memoryForActive = chatForActive.sessionMemory || localResult.memory;
+          const lastProcessedId = localResult.pendingActiveDelta.at(-1)?.id || memoryForActive.lastProcessedMessageId;
+          const editMarkerAtStart = memoryForActive.userEditedAt;
+
+          const aiResult = await syncSessionMemoryDetailed({
+            persona: {
+              name: chatForActive.name,
+              role: chatForActive.role,
+              language: chatForActive.language,
+              speechStyle: chatForActive.speechStyle,
+              about: chatForActive.about,
+            },
+            memory: memoryForActive,
+            deltaMessages: localResult.pendingActiveDelta.map(m => ({
+              sender: m.sender,
+              senderName: m.senderName,
+              text: m.text,
+              timestamp: m.timestamp,
+              isEvent: m.isEvent,
+              eventTitle: m.eventTitle,
+            })),
+            rolledOverFrom: localResult.rolledOverFrom,
+            userProfile: userRef.current,
+            settings: currentSettings,
+          });
+
+          if (aiResult.ok && aiResult.text) {
+            const latestChat = chatsRef.current.find(c => c.id === chatId);
+            if (latestChat) {
+              const merged = mergeAiSessionMemoryResult(
+                latestChat.sessionMemory || memoryForActive,
+                aiResult.text,
+                lastProcessedId,
+                editMarkerAtStart
+              );
+              updatedActiveThisPass = true;
+              commitChatUpdate(prev => prev.map(c => c.id === chatId ? {
+                ...c,
+                sessionMemory: merged,
+              } : c));
+            }
+          } else if (aiResult.error) {
+            console.warn('Active memory sync skipped:', aiResult.error);
+          }
+        }
+
+        // Stage C: Passive Long-Term Relationship Memory (strictly built FROM Active Memory, 1-2x per 1-2 days)
+        const latestForPassive = chatsRef.current.find(c => c.id === chatId);
+        if (latestForPassive && !latestForPassive.isGroup && (frozeYesterdayThisPass || updatedActiveThisPass)) {
+          const runPassive = shouldRunPassiveConsolidation({
+            mode: 'auto',
+            memory: latestForPassive.sessionMemory,
+            todayDate,
+            lastPassiveSyncAt: latestForPassive.lastPassiveSyncAt,
+            forceFromYesterdayFreeze: frozeYesterdayThisPass,
+          });
+          if (runPassive && latestForPassive.sessionMemory) {
+            const passiveRes = await runPassiveConsolidationDetailed({
+              persona: {
+                name: latestForPassive.name,
+                role: latestForPassive.role,
+                language: latestForPassive.language,
+                speechStyle: latestForPassive.speechStyle,
+                about: latestForPassive.about,
+              },
+              todayDate,
+              memory: latestForPassive.sessionMemory,
+              existingPermaMemories: latestForPassive.permaMemories,
+              dismissedPermaKeys: latestForPassive.dismissedPermaKeys,
+              userProfile: userRef.current,
+              settings: currentSettings,
+            });
+            if (passiveRes.ok && passiveRes.text) {
+              const latestAfterPassive = chatsRef.current.find(c => c.id === chatId);
+              if (latestAfterPassive) {
+                const curated = curatePassiveMemoryResult(latestAfterPassive.permaMemories, passiveRes.text, {
+                  dismissedKeys: latestAfterPassive.dismissedPermaKeys,
+                  defaultSource: frozeYesterdayThisPass ? 'auto-rollover' : 'auto-acute',
+                  todayDate,
+                });
+                const nowIso = new Date().toISOString();
+                commitChatUpdate(prev => prev.map(c => c.id === chatId ? {
+                  ...c,
+                  permaMemories: curated,
+                  lastPassiveSyncAt: nowIso,
+                } : c));
+              }
+            } else if (passiveRes.error) {
+              console.warn('Passive relationship memory skipped:', passiveRes.error);
+            }
+          }
+        }
+      } catch (err) {
+        console.warn('Background memory pipeline error:', err);
+      } finally {
+        sessionMemorySyncingRef.current.delete(chatId);
+        if (activeMemorySyncPromisesRef.current[chatId] === syncJob) {
+          delete activeMemorySyncPromisesRef.current[chatId];
+        }
+      }
+    })();
+
+    activeMemorySyncPromisesRef.current[chatId] = syncJob;
+    await syncJob;
+  }, []);
+
+  const scheduleActiveMemoryCooldownSync = React.useCallback((chatId: string, delayMs = ACTIVE_SYNC_COOLDOWN_MS) => {
+    clearActiveMemoryCooldownTimer(chatId);
+    activeMemoryCooldownTimersRef.current[chatId] = window.setTimeout(() => {
+      delete activeMemoryCooldownTimersRef.current[chatId];
+      const elapsedSinceActivity = Date.now() - (lastChatActivityAtRef.current[chatId] || 0);
+      if (elapsedSinceActivity < ACTIVE_SYNC_COOLDOWN_MS - 1500) {
+        scheduleActiveMemoryCooldownSync(chatId, ACTIVE_SYNC_COOLDOWN_MS - elapsedSinceActivity);
+        return;
+      }
+      if (aiRespondingChatsRef.current.has(chatId) || (callRef.current?.chat.id === chatId && callRef.current.snapshot.status !== 'ended')) {
+        scheduleActiveMemoryCooldownSync(chatId, 15000);
+        return;
+      }
+      void executeActivePassivePipeline(chatId, {
+        runActiveDelta: true,
+        runYesterdayFreeze: false,
+        completedTurnToday: true,
+      });
+    }, Math.max(1000, delayMs));
+  }, [clearActiveMemoryCooldownTimer, executeActivePassivePipeline]);
+
+  const triggerSessionMemoryUpdate = React.useCallback(async (
+    chatId: string,
+    options: { completedTurnToday?: boolean } = {}
+  ) => {
+    const currentSettings = settingsRef.current;
+    if (currentSettings.sessionMemoryEnabled === false) return;
     const chat = chatsRef.current.find(c => c.id === chatId);
     if (!chat) return;
 
@@ -1540,145 +1800,33 @@ const App: React.FC = () => {
       mode,
       companionName,
       personaName: chat.name,
+      completedTurnToday: options.completedTurnToday,
     });
 
     if (JSON.stringify(chat.sessionMemory || null) !== JSON.stringify(localResult.memory)) {
       commitChatUpdate(prev => prev.map(c => c.id === chatId ? { ...c, sessionMemory: localResult.memory } : c));
     }
 
-    if ((!localResult.shouldAiSync && !localResult.needsYesterdayAiReview) || mode === 'local') return;
+    if (mode === 'local') return;
     if (typeof navigator !== 'undefined' && !navigator.onLine) return;
     const provider = currentSettings.aiProvider || 'vertex';
     if (provider === 'vertex' && !currentSettings.isVertexUnlocked) return;
     if (provider === 'studio' && !currentSettings.apiKey) return;
 
-    sessionMemorySyncingRef.current.add(chatId);
-    try {
-      // Stage A: Start-of-Day Full Yesterday AI Review (gemini-4-hydrogen)
-      if (localResult.needsYesterdayAiReview && localResult.yesterdayMessages.length >= 2) {
-        const rolledFromDate = localResult.memory.yesterdayDate || localResult.rolledOverFrom?.date;
-        if (rolledFromDate) {
-          try {
-            const reviewRes = await runYesterdayMemoryReviewDetailed({
-              persona: {
-                name: chat.name,
-                role: chat.role,
-                language: chat.language,
-                speechStyle: chat.speechStyle,
-                about: chat.about,
-              },
-              yesterdayDate: rolledFromDate,
-              todayDate,
-              yesterdayMessages: localResult.yesterdayMessages.map(m => ({
-                sender: m.sender,
-                senderName: m.senderName,
-                text: m.text,
-                timestamp: m.timestamp,
-                isEvent: m.isEvent,
-                eventTitle: m.eventTitle,
-              })),
-              rolledOverFrom: localResult.rolledOverFrom,
-              existingPermaMemories: chat.permaMemories,
-              userProfile: userRef.current,
-              settings: currentSettings,
-            });
-            if (reviewRes.ok && reviewRes.text) {
-              const latestBeforeReview = chatsRef.current.find(c => c.id === chatId);
-              if (latestBeforeReview) {
-                const reviewedMemory = mergeYesterdayReviewResult(
-                  latestBeforeReview.sessionMemory || localResult.memory,
-                  reviewRes.text,
-                  rolledFromDate,
-                  'ai-hydrogen'
-                );
-                const extractedPerma = !latestBeforeReview.isGroup
-                  ? extractPermaCandidatesFromAiJson(reviewRes.text, 'auto-rollover')
-                  : [];
-                const nextPerma = extractedPerma.length > 0
-                  ? mergePermaMemories(latestBeforeReview.permaMemories, extractedPerma, {
-                      dismissedKeys: latestBeforeReview.dismissedPermaKeys,
-                      defaultSource: 'auto-rollover',
-                    })
-                  : latestBeforeReview.permaMemories;
-                commitChatUpdate(prev => prev.map(c => c.id === chatId ? {
-                  ...c,
-                  sessionMemory: reviewedMemory,
-                  ...(nextPerma !== undefined ? { permaMemories: nextPerma } : {}),
-                } : c));
-              }
-            } else if (reviewRes.error) {
-              console.warn('Yesterday AI review skipped:', reviewRes.error);
-            }
-          } catch (reviewErr) {
-            console.warn('Yesterday AI review failed:', reviewErr);
-          }
-        }
-      }
-
-      // Stage B: Today's Acute 20-Message Memory Sync (gemini-3.8-flash)
-      if (!localResult.shouldAiSync || localResult.acuteMessages.length === 0) return;
-      const chatForAcute = chatsRef.current.find(c => c.id === chatId) || chat;
-      const memoryForAcute = chatForAcute.sessionMemory || localResult.memory;
-      const lastProcessedId = localResult.acuteMessages.at(-1)?.id || memoryForAcute.lastProcessedMessageId;
-      const editMarkerAtStart = memoryForAcute.userEditedAt;
-
-      const aiResult = await syncSessionMemoryDetailed({
-        persona: {
-          name: chatForAcute.name,
-          role: chatForAcute.role,
-          language: chatForAcute.language,
-          speechStyle: chatForAcute.speechStyle,
-          about: chatForAcute.about,
-        },
-        memory: memoryForAcute,
-        deltaMessages: localResult.acuteMessages.map(m => ({
-          sender: m.sender,
-          senderName: m.senderName,
-          text: m.text,
-          timestamp: m.timestamp,
-          isEvent: m.isEvent,
-          eventTitle: m.eventTitle,
-        })),
-        rolledOverFrom: localResult.rolledOverFrom,
-        existingPermaMemories: chatForAcute.permaMemories,
-        userProfile: userRef.current,
-        settings: currentSettings,
+    // 1. After the first chat turn of a new day completes, run Yesterday Recap + Freeze + Passive curation
+    if (localResult.needsYesterdayFreeze && options.completedTurnToday) {
+      void executeActivePassivePipeline(chatId, {
+        runYesterdayFreeze: true,
+        runActiveDelta: false,
+        completedTurnToday: true,
       });
-
-      if (!aiResult.ok || !aiResult.text) {
-        if (aiResult.error) {
-          console.warn('Background session memory AI sync skipped:', aiResult.error);
-        }
-        return;
-      }
-      const latestChat = chatsRef.current.find(c => c.id === chatId);
-      if (!latestChat) return;
-      const merged = mergeAiSessionMemoryResult(
-        latestChat.sessionMemory || memoryForAcute,
-        aiResult.text,
-        lastProcessedId,
-        editMarkerAtStart
-      );
-      const extractedPerma = !latestChat.isGroup
-        ? extractPermaCandidatesFromAiJson(aiResult.text, 'auto-acute')
-        : [];
-      const nextPerma = extractedPerma.length > 0
-        ? mergePermaMemories(latestChat.permaMemories, extractedPerma, {
-            dismissedKeys: latestChat.dismissedPermaKeys,
-            defaultSource: 'auto-acute',
-          })
-        : latestChat.permaMemories;
-      commitChatUpdate(prev => prev.map(c => c.id === chatId ? {
-        ...c,
-        sessionMemory: merged,
-        ...(nextPerma !== undefined ? { permaMemories: nextPerma } : {}),
-      } : c));
-    } catch (err) {
-      console.warn('Background session memory sync skipped:', err);
-    } finally {
-      sessionMemorySyncingRef.current.delete(chatId);
     }
-  }, []);
+
+    // 2. Arm 2-minute quiet cooldown ONLY once >= 20 unsynced messages (~10 interactions) accumulate
+    if (localResult.shouldArmCooldown) {
+      scheduleActiveMemoryCooldownSync(chatId);
+    }
+  }, [executeActivePassivePipeline, scheduleActiveMemoryCooldownSync]);
 
   const buildScheduleContext = (chat: Chat) => {
     const schedule = chat.schedule;
@@ -2099,7 +2247,7 @@ CRITICAL RULE: Use this as SUBTLE background context only to influence your mood
 
       setChatStatus(chatId, 'online');
       schedulePersonaOffline(chatId);
-      void triggerSessionMemoryUpdate(chatId);
+      void triggerSessionMemoryUpdate(chatId, { completedTurnToday: true });
     } finally {
       clearChatActiveStatus(chatId);
       aiRespondingChatsRef.current.delete(chatId);
@@ -2573,6 +2721,7 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
     }
 
     const chatId = targetChat.id;
+    recordChatActivity(chatId);
 
     // Immediately cancel any pending offline timer so persona does not go offline mid-conversation
     cancelPersonaOfflineTimer(chatId);
@@ -2871,6 +3020,7 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
     if (callRef.current && callRef.current.snapshot.status !== 'ended') return;
     const chatId = chat.id;
     cancelPersonaOfflineTimer(chatId);
+    recordChatActivity(chatId);
     aiRespondingChatsRef.current.add(chatId);
     let replied = false;
     let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
@@ -2895,6 +3045,10 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
         imagePromptText = prompts.map(message => message.text).filter(Boolean).join(' ');
       }
       if (deadline !== undefined && deadline <= Date.now()) { timedOut = true; return; }
+      if (await waitForActiveMemorySync(chatId)) {
+        const syncedChat = chatsRef.current.find(c => c.id === chatId);
+        if (syncedChat) memoryContext = refreshMemoryBlocksInContext(memoryContext, syncedChat);
+      }
       // Hydrate history with media data immediately so background generation can begin
       const hydratedHistory = await prepareHydratedHistory(updatedHistory, chat.name);
 
@@ -3470,7 +3624,7 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
       if (ownController && personaAbortControllersRef.current[chatId] && personaAbortControllersRef.current[chatId] !== ownController) return;
       if (replied) {
         await completeQueuedTurn(chatId, turnIds);
-        void triggerSessionMemoryUpdate(chatId);
+        void triggerSessionMemoryUpdate(chatId, { completedTurnToday: true });
       }
       else if (timedOut) await releasePendingDeliveryLease(chatId, turnIds);
       else await failQueuedTurn(chat, turnIds);
@@ -3505,7 +3659,10 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
     const commitReply = (update: (previous: Chat[]) => Chat[]) => { if (timedOut) return; replied = true; clearTimeout(deadlineTimer); commitChatUpdate(update); };
     const memberIds = [...(group.memberIds || [])];
     if (memberIds.length === 0) return;
+    recordChatActivity(group.id);
     aiRespondingChatsRef.current.add(group.id);
+    await waitForActiveMemorySync(group.id);
+    const activeGroupSnapshot = chatsRef.current.find(c => c.id === group.id) || group;
 
     const isGroupOnline = isPersonaPresent(chatsRef.current.find(c => c.id === group.id)?.status);
     const isFastOnlineGroup = isGroupOnline;
@@ -3600,7 +3757,7 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
               otherMembers: group.memberIds?.filter(id => id !== responderId).map(id => chats.find(c => c.id === id)?.name || '') || []
             },
             settings,
-            combinePersonaContexts(memoryContext, buildPermaMemoryContext(group), buildPermaMemoryContext(persona), buildSessionMemoryContext(group), buildScheduleContext(persona)),
+            combinePersonaContexts(memoryContext, buildPermaMemoryContext(activeGroupSnapshot), buildPermaMemoryContext(persona), buildSessionMemoryContext(activeGroupSnapshot), buildScheduleContext(persona)),
             isVoiceNote,
             persona.voiceSettings,
             abortController.signal,
@@ -3801,7 +3958,7 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
     
     if (replied) {
       await completeQueuedTurn(group.id, turnIds);
-      void triggerSessionMemoryUpdate(group.id);
+      void triggerSessionMemoryUpdate(group.id, { completedTurnToday: true });
     }
     else if (timedOut) await releasePendingDeliveryLease(group.id, turnIds);
     else if (!(callRef.current && callRef.current.snapshot.status !== 'ended')) await failQueuedTurn(group, turnIds);
@@ -3828,7 +3985,7 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
     if (isMobile) {
       window.history.pushState({ view: 'chat' }, '');
     }
-    window.setTimeout(() => { void triggerSessionMemoryUpdate(id); }, 150);
+    window.setTimeout(() => { void triggerSessionMemoryUpdate(id, { completedTurnToday: false }); }, 150);
   };
 
   handleChatSelectRef.current = handleChatSelect;
@@ -4282,6 +4439,7 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
       sessionMemory: personaData.sessionMemory,
       permaMemories: Array.isArray(personaData.permaMemories) ? personaData.permaMemories : [],
       dismissedPermaKeys: Array.isArray(personaData.dismissedPermaKeys) ? personaData.dismissedPermaKeys : [],
+      lastPassiveSyncAt: personaData.lastPassiveSyncAt,
       memoryEnabled: personaData.memoryEnabled ?? true,
       timeAwarenessEnabled: personaData.timeAwarenessEnabled !== false,
       imageModel: personaData.imageModel,
@@ -4343,14 +4501,23 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
         }
       }
     }
+    clearActiveMemoryCooldownTimer(activeChatId);
     void clearOfflineDataForChat(activeChatId);
     setChats(prev => prev.filter(c => c.id !== activeChatId));
     setActiveChatId('');
     setShowProfilePanel(false);
   };
 
-  const handleClearChat = async (clearMemories: boolean = true) => {
+  const handleClearChat = async (options?: boolean | ClearChatMemoryOptions) => {
     if (!activeChatId) return;
+    const clearOpts: ClearChatMemoryOptions = typeof options === 'boolean'
+      ? { clearActiveMemory: options, clearPassiveMemory: options, clearDiaryMemories: options }
+      : {
+          clearActiveMemory: Boolean(options?.clearActiveMemory),
+          clearPassiveMemory: Boolean(options?.clearPassiveMemory),
+          clearDiaryMemories: Boolean(options?.clearDiaryMemories),
+        };
+    clearActiveMemoryCooldownTimer(activeChatId);
     if (callRef.current?.chat.id === activeChatId) { callRef.current.end(); await callRef.current.whenSaved().catch(() => {}); }
     await getCalls().then(records => Promise.all(records.filter(record => record.chatId === activeChatId).map(record => deleteCall(record.id)))).catch(() => {});
     const targetChat = chatsRef.current.find(c => c.id === activeChatId);
@@ -4399,14 +4566,23 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
       lastMessage: '',
       lastMessageTime: '',
       unreadCount: 0,
-      sessionMemory: undefined,
+      sessionMemory: clearOpts.clearActiveMemory
+        ? undefined
+        : (c.sessionMemory ? {
+            ...c.sessionMemory,
+            lastProcessedMessageId: undefined,
+            lastAiSyncedMessageId: undefined,
+            userEditedAfterMessageId: undefined,
+            messagesSinceAiSync: 0,
+          } : undefined),
       lastGeneratedImageMediaId: undefined,
       lastGeneratedImageContext: undefined,
       pendingAtcReference: undefined,
-      memoryBubbles: clearMemories ? [] : c.memoryBubbles,
-      memoryEnabled: clearMemories ? false : c.memoryEnabled,
-      permaMemories: clearMemories ? [] : c.permaMemories,
-      dismissedPermaKeys: clearMemories ? [] : c.dismissedPermaKeys
+      memoryBubbles: clearOpts.clearDiaryMemories ? [] : c.memoryBubbles,
+      memoryEnabled: clearOpts.clearDiaryMemories ? false : c.memoryEnabled,
+      permaMemories: clearOpts.clearPassiveMemory ? [] : c.permaMemories,
+      dismissedPermaKeys: clearOpts.clearPassiveMemory ? [] : c.dismissedPermaKeys,
+      lastPassiveSyncAt: clearOpts.clearPassiveMemory ? undefined : c.lastPassiveSyncAt
     } : c);
 
     setChats(updated);

@@ -3,7 +3,8 @@ import type {
   Message,
   PermaMemoryCategory,
   PermaMemoryItem,
-  PermaMemoryRecurrence
+  PermaMemoryRecurrence,
+  SessionMemoryState
 } from '../types';
 import {
   formatDateRangeLabel,
@@ -13,7 +14,8 @@ import {
   parseDateKey
 } from './dates';
 
-const MAX_PERMA_MEMORIES = 60;
+const MAX_PERMA_MEMORIES = 28;
+export const PASSIVE_SYNC_COOLDOWN_MS = 18 * 60 * 60 * 1000;
 const DATE_ISO_PATTERN = /\b(\d{4}-\d{2}-\d{2})\b/;
 const MONTH_DAY_PATTERN =
   /\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s*(\d{4}))?\b/i;
@@ -40,7 +42,7 @@ export const PERMA_CATEGORIES: Array<{
 }> = [
   { id: 'date', label: 'Dates & Events', shortLabel: 'Date' },
   { id: 'promise', label: 'Promises & Plans', shortLabel: 'Promise' },
-  { id: 'fact', label: 'Life Facts', shortLabel: 'Fact' },
+  { id: 'fact', label: 'Facts & Habits', shortLabel: 'Fact' },
   { id: 'preference', label: 'Preferences', shortLabel: 'Preference' },
   { id: 'milestone', label: 'Milestones', shortLabel: 'Milestone' },
 ];
@@ -512,4 +514,232 @@ export function inferPermaDraftFromMessage(
     eventDate,
     recurrence,
   };
+}
+
+/**
+ * Formats ONLY Active Memory snapshots (Today + Frozen Yesterday, NEVER raw chat logs)
+ * so the Passive Relationship Engine extracts habits, personal info, life info, preferences,
+ * dates, and promises strictly from structured Active Memory.
+ */
+export function buildPassiveSourceDigest(
+  memory: SessionMemoryState | undefined,
+  todayDate: string
+): string {
+  if (!memory) return '';
+  const parts: string[] = [];
+  if (memory.yesterdayDate || memory.yesterdayActiveDoc || memory.yesterdaySummary) {
+    parts.push(`=== YESTERDAY ACTIVE RECAP (${memory.yesterdayDate || 'recent'}) ===`);
+    if (memory.yesterdayActiveDoc?.trim()) {
+      parts.push(memory.yesterdayActiveDoc.trim());
+    } else if (memory.yesterdaySummary?.trim()) {
+      parts.push(memory.yesterdaySummary.trim());
+    }
+    if (memory.yesterdayPendingPlans && memory.yesterdayPendingPlans.length > 0) {
+      parts.push(`Pending Plans: ${memory.yesterdayPendingPlans.join(' | ')}`);
+    }
+  }
+  const hasTodayContent = Boolean(
+    memory.activeMemoryDoc?.trim() ||
+    memory.todayTimeline.length > 0 ||
+    memory.currentLocation?.trim()
+  );
+  if (hasTodayContent) {
+    parts.push(`=== TODAY ACTIVE MEMORY (${memory.todayDate || todayDate}) ===`);
+    if (memory.activeMemoryDoc?.trim()) {
+      parts.push(memory.activeMemoryDoc.trim());
+    } else {
+      if (memory.currentLocation || memory.currentCompany) {
+        parts.push(`Scene: ${memory.currentLocation || 'Unknown'} | ${memory.currentCompany || 'Unknown'}`);
+      }
+      if (memory.todayTimeline.length > 0) {
+        parts.push(`Events: ${memory.todayTimeline.join(' -> ')}`);
+      }
+    }
+  }
+  return parts.join('\n').trim();
+}
+
+export function shouldRunPassiveConsolidation(args: {
+  mode?: 'auto' | 'local';
+  memory?: SessionMemoryState;
+  todayDate: string;
+  lastPassiveSyncAt?: string;
+  forceFromYesterdayFreeze?: boolean;
+  nowMs?: number;
+}): boolean {
+  const { mode = 'auto', memory, todayDate, lastPassiveSyncAt, forceFromYesterdayFreeze = false, nowMs = Date.now() } = args;
+  if (mode !== 'auto' || !memory) return false;
+  const digest = buildPassiveSourceDigest(memory, todayDate);
+  if (digest.length < 36) return false;
+
+  if (forceFromYesterdayFreeze) {
+    return true;
+  }
+
+  const hasRichActiveToday = Boolean(
+    memory.activeMemoryDoc?.trim() ||
+    (memory.todayTimeline && memory.todayTimeline.length >= 3)
+  );
+  if (!hasRichActiveToday) return false;
+
+  if (!lastPassiveSyncAt) return true;
+  const lastMs = Date.parse(lastPassiveSyncAt);
+  if (Number.isNaN(lastMs)) return true;
+  return (nowMs - lastMs) >= PASSIVE_SYNC_COOLDOWN_MS;
+}
+
+export function buildPassiveConsolidationPrompt(args: {
+  personaName: string;
+  companionName: string;
+  todayDate: string;
+  activeDigest: string;
+  existingPermaMemories?: PermaMemoryItem[];
+  dismissedPermaKeys?: string[];
+}): string {
+  const { personaName, companionName, todayDate, activeDigest, existingPermaMemories = [], dismissedPermaKeys = [] } = args;
+  const existingLines = existingPermaMemories.slice(0, MAX_PERMA_MEMORIES).map(item =>
+    `- id=${item.id} [${item.category}${item.eventDate ? ` · ${item.eventDate}` : ''}${item.pinned ? ' · PINNED' : ''}]: ${item.text}`
+  ).join('\n');
+  const dismissedBlock = dismissedPermaKeys.length > 0
+    ? `\nDO NOT RE-ADD USER-DELETED TOPICS: ${dismissedPermaKeys.slice(0, 15).join(', ')}`
+    : '';
+
+  return `You are the Passive Relationship Memory Curator for "${personaName}" & "${companionName}" (Today: ${todayDate}).
+Read ONLY the structured Active Memory Notes below (never raw chat transcripts) and maintain a lean, crisp, deeply human long-term relationship archive (max ${MAX_PERMA_MEMORIES} facts total — NEVER bloat!).
+
+STRUCTURED ACTIVE MEMORY INPUT:
+${activeDigest}
+
+EXISTING PASSIVE RELATIONSHIP PROFILE (${existingPermaMemories.length}/${MAX_PERMA_MEMORIES}):
+${existingLines || '(Empty profile yet)'}
+${dismissedBlock}
+
+WHAT TO CAPTURE OR UPDATE:
+- Habits & daily routines (sleep schedule, study/work rhythms, gym days, comfort rituals)
+- Personal & life info (hometown, college/job, family/pets, health/allergies, ongoing goals)
+- Preferences & sensitivities (favorite foods/drinks/music/movies, dislikes, stress triggers)
+- Meaningful dates & milestones (birthdays, anniversaries, exams, trips, interviews — resolve YYYY-MM-DD cleanly from ${todayDate})
+- Genuine relationship promises & unresolved plans worth following up on
+
+ANTI-BLOAT & CURATION RULES:
+1. Keep every note ultra-short (under 115 chars) and natural — NEVER store temporary single-day chatter ("had tea at cafe") unless it reveals a recurring habit or personal fact.
+2. When an existing entry evolves or gets more specific (e.g. adds a concrete date or refined habit), put it in "updates" referencing its exact "id" instead of duplicating in "additions".
+3. When an unpinned, non-manual one-off plan/date from weeks ago has clearly passed or was replaced, list its "id" in "removals" to keep the archive crisp.
+4. Category guide: "fact" = personal/life info & habits; "preference" = likes/dislikes/allergies; "date" = birthdays/exams/trips; "promise" = commitments/plans; "milestone" = anniversaries/achievements.
+
+Return STRICT valid JSON only, no markdown fences:
+{"additions":[{"text":"...","category":"fact|preference|date|promise|milestone","eventDate":"YYYY-MM-DD|null","recurrence":"none|yearly|monthly"}],"updates":[{"id":"...","text":"...","eventDate":"YYYY-MM-DD|null","recurrence":"none|yearly|monthly"}],"removals":["..."]}`;
+}
+
+export function curatePassiveMemoryResult(
+  existing: PermaMemoryItem[] | undefined,
+  rawJsonText: string,
+  options: {
+    dismissedKeys?: string[];
+    defaultSource?: PermaMemoryItem['source'];
+    todayDate?: string;
+  } = {}
+): PermaMemoryItem[] {
+  const trimmed = (rawJsonText || '').trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '').trim();
+  let parsed: any = null;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    const match = trimmed.match(/\{[\s\S]*\}/);
+    if (match) {
+      try {
+        parsed = JSON.parse(match[0]);
+      } catch {}
+    }
+  }
+  if (!parsed || typeof parsed !== 'object') {
+    return Array.isArray(existing) ? existing.slice(0, MAX_PERMA_MEMORIES) : [];
+  }
+
+  let list: PermaMemoryItem[] = Array.isArray(existing) ? existing.map(item => ({ ...item })) : [];
+  const nowIso = new Date().toISOString();
+
+  // 1. Removals (only remove auto/unpinned items — never auto-delete user-pinned or manual/pin entries)
+  if (Array.isArray(parsed.removals) && parsed.removals.length > 0) {
+    const removeSet = new Set(parsed.removals.filter((x: unknown): x is string => typeof x === 'string'));
+    list = list.filter(item => {
+      if (!removeSet.has(item.id)) return true;
+      if (item.pinned || item.source === 'manual' || item.source === 'pin') return true;
+      return false;
+    });
+  }
+
+  // 2. Targeted updates by ID (upgrade wording or add date without duplication)
+  if (Array.isArray(parsed.updates)) {
+    for (const upd of parsed.updates) {
+      if (!upd || typeof upd !== 'object' || typeof upd.id !== 'string' || typeof upd.text !== 'string') continue;
+      const idx = list.findIndex(item => item.id === upd.id);
+      if (idx === -1) continue;
+      const cur = list[idx];
+      const cleanText = normalizePermaMemoryText(upd.text).slice(0, 140);
+      if (cleanText.length < 4) continue;
+      const cleanDate =
+        typeof upd.eventDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(upd.eventDate.trim())
+          ? upd.eventDate.trim()
+          : cur.eventDate;
+      const nextRecurrence = typeof upd.recurrence === 'string' ? sanitizePermaRecurrence(upd.recurrence) : cur.recurrence;
+      if (cur.source === 'manual' || cur.source === 'pin') {
+        if (cleanDate && !cur.eventDate) {
+          list[idx] = { ...cur, eventDate: cleanDate, updatedAt: nowIso };
+        }
+        continue;
+      }
+      list[idx] = {
+        ...cur,
+        text: cleanText,
+        eventDate: cleanDate,
+        recurrence: nextRecurrence !== 'none' ? nextRecurrence : cur.recurrence,
+        updatedAt: nowIso,
+      };
+    }
+  }
+
+  // 3. Additions (supports both curated "additions" and fallback "permaMemories")
+  const rawAdditions = Array.isArray(parsed.additions)
+    ? parsed.additions
+    : Array.isArray(parsed.permaMemories)
+      ? parsed.permaMemories
+      : [];
+  const candidates: PermaMemoryCandidate[] = [];
+  for (const raw of rawAdditions) {
+    if (!raw || typeof raw !== 'object' || typeof raw.text !== 'string') continue;
+    const text = normalizePermaMemoryText(raw.text).slice(0, 140);
+    if (text.length < 4) continue;
+    const rawDate = typeof raw.eventDate === 'string' ? raw.eventDate.trim() : '';
+    const eventDate = /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? rawDate : undefined;
+    candidates.push({
+      text,
+      category: sanitizePermaCategory(typeof raw.category === 'string' ? raw.category : undefined),
+      eventDate,
+      recurrence: sanitizePermaRecurrence(typeof raw.recurrence === 'string' ? raw.recurrence : undefined),
+      source: options.defaultSource || 'auto-rollover',
+    });
+  }
+
+  const merged = mergePermaMemories(list, candidates, {
+    dismissedKeys: options.dismissedKeys,
+    defaultSource: options.defaultSource || 'auto-rollover',
+  });
+
+  if (merged.length <= MAX_PERMA_MEMORIES) {
+    return merged;
+  }
+
+  // Anti-bloat trim: preserve pinned & user-created entries first, then urgent dated items, then newest
+  const today = options.todayDate || getLocalDateKey();
+  const ranked = [...merged].sort((a, b) => {
+    const aPin = a.pinned || a.source === 'manual' || a.source === 'pin' ? 1 : 0;
+    const bPin = b.pinned || b.source === 'manual' || b.source === 'pin' ? 1 : 0;
+    if (aPin !== bPin) return bPin - aPin;
+    const aUrg = resolvePermaDateCountdown(a.eventDate, a.recurrence || 'none', today)?.isUrgent ? 1 : 0;
+    const bUrg = resolvePermaDateCountdown(b.eventDate, b.recurrence || 'none', today)?.isUrgent ? 1 : 0;
+    if (aUrg !== bUrg) return bUrg - aUrg;
+    return (b.updatedAt || b.createdAt || '').localeCompare(a.updatedAt || a.createdAt || '');
+  });
+  return ranked.slice(0, MAX_PERMA_MEMORIES);
 }

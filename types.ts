@@ -69,11 +69,13 @@ export interface SessionMemoryState {
   currentLocation: string;
   currentCompany: string;
   todayTimeline: string[];
+  activeMemoryDoc?: string;
   pendingTransition?: PendingLocationTransition;
   yesterdayDate?: string;
   yesterdaySummary?: string;
+  yesterdayActiveDoc?: string;
   yesterdayReviewDate?: string;
-  yesterdayReviewSource?: 'ai-hydrogen' | 'local';
+  yesterdayReviewSource?: 'ai-hydrogen' | 'local' | 'user';
   yesterdayPendingPlans?: string[];
   lastProcessedMessageId?: string;
   lastAiSyncedMessageId?: string;
@@ -84,6 +86,12 @@ export interface SessionMemoryState {
   userEditedAfterMessageId?: string;
   userCorrectionNote?: string;
   updatedAt?: string;
+}
+
+export interface ClearChatMemoryOptions {
+  clearActiveMemory?: boolean;
+  clearPassiveMemory?: boolean;
+  clearDiaryMemories?: boolean;
 }
 
 export interface TimeTrigger {
@@ -200,6 +208,7 @@ export interface Chat {
   sessionMemory?: SessionMemoryState;
   permaMemories?: PermaMemoryItem[];
   dismissedPermaKeys?: string[];
+  lastPassiveSyncAt?: string;
   lastGeneratedImageMediaId?: string;
   lastGeneratedImageContext?: LastGeneratedImageContext;
   pendingAtcReference?: PendingAtcReference;
@@ -285,6 +294,7 @@ export interface PersonaBackupData {
     sessionMemory?: SessionMemoryState;
     permaMemories?: PermaMemoryItem[];
     dismissedPermaKeys?: string[];
+    lastPassiveSyncAt?: string;
     lastGeneratedImageMediaId?: string;
     lastGeneratedImageContext?: LastGeneratedImageContext;
     pendingAtcReference?: PendingAtcReference;

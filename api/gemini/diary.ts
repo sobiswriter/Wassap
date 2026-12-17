@@ -23,7 +23,7 @@ const DEFAULT_GCP_PROJECT = 'gen-lang-client-0100408368';
 const DEFAULT_GCP_REGION = 'global';
 
 interface DiaryPayload {
-  kind?: 'call-summary' | 'session-memory' | 'yesterday-review';
+  kind?: 'call-summary' | 'session-memory' | 'yesterday-review' | 'passive-consolidation';
   persona: {
     name: string;
     role?: string;
@@ -51,6 +51,7 @@ interface DiaryPayload {
     currentLocation: string;
     currentCompany: string;
     todayTimeline: string[];
+    activeMemoryDoc?: string;
     pendingTransition?: {
       destination: string;
       proposedBy: 'me' | 'other';
@@ -58,6 +59,7 @@ interface DiaryPayload {
     };
     yesterdayDate?: string;
     yesterdaySummary?: string;
+    yesterdayActiveDoc?: string;
     userEditedAt?: string;
     userCorrectionNote?: string;
   };
@@ -66,11 +68,16 @@ interface DiaryPayload {
     timeline: string[];
     location: string;
     company: string;
+    activeMemoryDoc?: string;
   };
+  activeDigest?: string;
+  dismissedPermaKeys?: string[];
   existingPermaMemories?: Array<{
+    id?: string;
     text: string;
     category?: string;
     eventDate?: string;
+    pinned?: boolean;
   }>;
 }
 
@@ -331,65 +338,50 @@ function buildSessionMemoryExtractorPrompt(args: {
   rolledOverFrom?: DiaryPayload['rolledOverFrom'];
   existingPermaMemories?: DiaryPayload['existingPermaMemories'];
 }): string {
-  const { personaName, companionName, memory, deltaMessages, rolledOverFrom, existingPermaMemories } = args;
+  const { personaName, companionName, memory, deltaMessages } = args;
   const userCorrectionBlock = memory.userEditedAt
     ? `
 USER AUTHORITATIVE CORRECTION (HIGHEST PRIORITY — DO NOT OVERRIDE):
-The user manually inspected and corrected your session memory at ${memory.userEditedAt}${memory.userCorrectionNote ? ` (${memory.userCorrectionNote})` : ''} because an earlier tracking note was inaccurate.
+The user manually inspected and corrected your session memory at ${memory.userEditedAt}${memory.userCorrectionNote ? ` (${memory.userCorrectionNote})` : ''}.
 Confirmed state from user:
 - currentLocation: ${JSON.stringify(memory.currentLocation)}
 - currentCompany: ${JSON.stringify(memory.currentCompany)}
 - todayTimeline: ${JSON.stringify(memory.todayTimeline)}
 - pendingTransition: ${JSON.stringify(memory.pendingTransition || null)}
-- yesterdaySummary: ${JSON.stringify(memory.yesterdaySummary || '')}
-CRITICAL GUARDRAIL: Accept the user's edited state as ground truth. Only incorporate NEW events/movements that occur inside RECENT MESSAGES below, strictly consistent with the user's correction. NEVER revert or contradict the user's edited fields.`
+- activeMemoryDoc: ${JSON.stringify(memory.activeMemoryDoc || '')}
+CRITICAL GUARDRAIL: Accept the user's edited state as ground truth. Only incorporate NEW events/movements that occur inside NEW MESSAGES SINCE LAST CHECKPOINT below.`
     : '';
-  const rolloverBlock = rolledOverFrom
-    ? `
-DAY ROLLOVER EVENT:
-Yesterday (${rolledOverFrom.date}) just ended. Yesterday's timeline was: ${JSON.stringify(rolledOverFrom.timeline)}. Ending scene was location=${JSON.stringify(rolledOverFrom.location)}, company=${JSON.stringify(rolledOverFrom.company)}.
-Write a concise 1-2 sentence "yesterdaySummary" capturing what happened yesterday and where/with whom the day ended.`
-    : '';
-  const existingPermaBlock = (existingPermaMemories && existingPermaMemories.length > 0)
-    ? `
-ALREADY KNOWN PERMANENT FACTS & DATES (do NOT repeat these unless adding a missing concrete date):
-${existingPermaMemories.slice(0, 20).map(p => `- ${p.text}${p.eventDate ? ` (${p.eventDate})` : ''}`).join('\n')}`
-    : '';
-  const formattedDelta = (deltaMessages || []).slice(-20).map(m => {
+  const previousDoc = (memory.activeMemoryDoc || '').trim();
+  const formattedDelta = (deltaMessages || []).map(m => {
     const who = m.isEvent ? `[EVENT${m.eventTitle ? `: ${m.eventTitle}` : ''}]` : (m.sender === 'me' ? `${companionName} (USER)` : `${m.senderName || personaName} (PERSONA)`);
     const time = m.timestamp ? ` (${m.timestamp})` : '';
-    return `${who}${time}: ${(m.text || '').slice(0, 260)}`;
+    return `${who}${time}: ${(m.text || '').slice(0, 280)}`;
   }).join('\n');
 
-  return `You are an acute human-memory tracker maintaining realistic working continuity AND long-term remembrance for "${personaName}" & "${companionName}".
-Maintain the rolling 2-day state (Today: ${memory.todayDate}${memory.yesterdayDate ? `, Yesterday: ${memory.yesterdayDate}` : ''}).
+  return `You are updating the incremental Active Working Memory (like a codebase memory.md file) for "${personaName}" & "${companionName}" for Today (${memory.todayDate}${memory.yesterdayDate ? `; Yesterday ${memory.yesterdayDate} is handled separately` : ''}).
+NEVER assume full chat history is shown — you ONLY receive the prior Active Memory snapshot up to the last checkpoint PLUS the new unsynced messages since that checkpoint.
 ${userCorrectionBlock}
-${rolloverBlock}
-${existingPermaBlock}
 
-CURRENT TRACKED STATE:
-${JSON.stringify({
-  currentLocation: memory.currentLocation,
-  currentCompany: memory.currentCompany,
-  pendingTransition: memory.pendingTransition || null,
-  todayTimeline: memory.todayTimeline,
-  yesterdaySummary: memory.yesterdaySummary || '',
-})}
+EXISTING ACTIVE MEMORY FILE (up to last checkpoint):
+${previousDoc || '(Fresh day — build initial structured note from scene & new messages below)'}
+State: Location=${JSON.stringify(memory.currentLocation)} | Company=${JSON.stringify(memory.currentCompany)} | Pending=${JSON.stringify(memory.pendingTransition || null)} | Timeline=${JSON.stringify(memory.todayTimeline)}
 
-RECENT CONVERSATION WINDOW (UP TO LAST 20 MESSAGES — chronological):
+NEW MESSAGES SINCE LAST CHECKPOINT (${(deltaMessages || []).length} msgs, chronological):
 ${formattedDelta || '(No new text)'}
 
-EVIDENCE PRIORITY, SCENE & PASSIVE PERMANENT MEMORY RULES:
-1. STRICT EVIDENCE PRIORITY: Determine scene updates first from (1) ${companionName} (USER) messages and [EVENT] entries; if still undetermined, check (2) ${personaName} (PERSONA) messages; otherwise rely on (3) existing tracked state/history.
+RULES FOR ACTIVE MEMORY (STRUCTURED, CRISP, NON-BLOATED):
+1. STRICT EVIDENCE PRIORITY: Determine updates first from (1) ${companionName} (USER) & [EVENT] entries; if undetermined, check (2) ${personaName} (PERSONA); otherwise keep existing Active Memory.
 2. TWO-STAGE LOCATION VERDICT (DO NOT TELEPORT ON MERE PROPOSALS):
-   - If someone only PROPOSES or mentions heading to a place (e.g. "let's go to my place", "wanna go to X?") and has NOT arrived yet, keep "currentLocation" as the CURRENT place and set "pendingTransition": {"destination":"...","proposedBy":"me","turnsObserved":1}.
-   - If "pendingTransition" was already set: clear it (null) if rejected/postponed; promote it to "currentLocation" (and set pendingTransition: null) ONLY if arrival is confirmed ("we're here", "walked in", [EVENT]) OR 2-3 turns have passed smoothly with no objection (otherwise increment turnsObserved).
-   - If arrival/presence at a new place is explicitly stated right now ("we're at X", "just got to X"), update "currentLocation" immediately and set "pendingTransition": null.
-3. Keep "todayTimeline" as short chronological event chips (3-8 words each, max 10 items). Merge small talk; never copy full paragraphs.
-4. Keep "yesterdaySummary" unchanged unless DAY ROLLOVER EVENT is shown above.
-5. PASSIVE PERMA-MEMORY CAPTURE ("permaMemories"): ONLY extract genuinely lasting facts worth remembering weeks/months later — birthdays, anniversaries, upcoming exams/trips/appointments (resolve relative dates like "tomorrow" relative to Today ${memory.todayDate} into YYYY-MM-DD when possible!), explicit promises/commitments, allergies, core likes/dislikes, or life milestones. Return [] when none appear (ignore temporary moods, outfits, or casual meals).
-6. Return STRICT valid JSON only, no markdown fences:
-{"currentLocation":"...","currentCompany":"...","pendingTransition":null,"todayTimeline":["..."],"yesterdaySummary":"...","permaMemories":[{"text":"...","category":"date|promise|fact|preference|milestone","eventDate":"YYYY-MM-DD|null","recurrence":"none|yearly|monthly"}]}`;
+   - Proposal ("let's go to X") -> keep currentLocation, set "pendingTransition": {"destination":"...","proposedBy":"me","turnsObserved":1}.
+   - Existing pendingTransition -> clear if declined, promote ONLY on confirmed arrival or 2-3 unopposed turns.
+   - Explicit arrival ("we're at X") -> update currentLocation & set pendingTransition: null.
+3. Keep "todayTimeline" as 3-8 word chronological chips (max 12 items), merging onto existing steps seamlessly.
+4. "activeMemoryDoc": Write a compact formatted note (under 900 chars total) merging prior Today context + new events in this exact readable structure:
+   Scene: <current location> | <company>
+   Events: <concise summary of Today's progression so far>
+   Noted Clues: <brief bullet or semicolon list ONLY of noteworthy personal details, habits, life info, dates, preferences, promises, or plans revealed today that long-term relationship memory might use later; write "None" if purely casual chat>
+5. Do NOT overwrite "yesterdaySummary". Return STRICT valid JSON only, no markdown fences:
+{"currentLocation":"...","currentCompany":"...","pendingTransition":null,"todayTimeline":["..."],"activeMemoryDoc":"..."}`;
 }
 
 function buildYesterdayReviewPrompt(args: {
@@ -401,45 +393,88 @@ function buildYesterdayReviewPrompt(args: {
   rolledOverFrom?: DiaryPayload['rolledOverFrom'];
   existingPermaMemories?: DiaryPayload['existingPermaMemories'];
 }): string {
-  const { personaName, companionName, yesterdayDate, todayDate, yesterdayMessages, rolledOverFrom, existingPermaMemories } = args;
-  const maxTotalChars = 26000;
+  const { personaName, companionName, yesterdayDate, todayDate, yesterdayMessages, rolledOverFrom } = args;
+  const maxTotalChars = 14000;
   const formattedLines = (yesterdayMessages || []).map(m => {
     const who = m.isEvent ? `[EVENT${m.eventTitle ? `: ${m.eventTitle}` : ''}]` : (m.sender === 'me' ? `${companionName} (USER)` : `${m.senderName || personaName} (PERSONA)`);
     const time = m.timestamp ? ` [${m.timestamp}]` : '';
-    return `${who}${time}: ${(m.text || '').slice(0, 420)}`;
+    return `${who}${time}: ${(m.text || '').slice(0, 320)}`;
   });
   let transcriptText = formattedLines.join('\n');
-  if (transcriptText.length > maxTotalChars && formattedLines.length > 30) {
-    const head = formattedLines.slice(0, Math.floor(formattedLines.length * 0.28));
-    const tail = formattedLines.slice(-Math.floor(formattedLines.length * 0.52));
-    transcriptText = [...head, '... (earlier afternoon trimmed for compactness) ...', ...tail].join('\n').slice(0, maxTotalChars);
+  if (transcriptText.length > maxTotalChars && formattedLines.length > 24) {
+    const head = formattedLines.slice(0, Math.floor(formattedLines.length * 0.35));
+    const tail = formattedLines.slice(-Math.floor(formattedLines.length * 0.55));
+    transcriptText = [...head, '... (earlier portion already reflected in Active Note above) ...', ...tail].join('\n').slice(0, maxTotalChars);
   }
-  const timelineHint = rolledOverFrom
-    ? `\nQuick timeline tracked yesterday: ${JSON.stringify(rolledOverFrom.timeline)} (Ending location=${JSON.stringify(rolledOverFrom.location)}, company=${JSON.stringify(rolledOverFrom.company)})`
-    : '';
-  const knownPerma = (existingPermaMemories && existingPermaMemories.length > 0)
-    ? `\nALREADY STORED PERMANENT MEMORIES (do NOT duplicate):\n${existingPermaMemories.slice(0, 25).map(p => `- ${p.text}${p.eventDate ? ` (${p.eventDate})` : ''}`).join('\n')}`
-    : '';
+  const activeDocHint = rolledOverFrom?.activeMemoryDoc
+    ? `YESTERDAY'S ACTIVE MEMORY FILE (already maintained during yesterday):\n${rolledOverFrom.activeMemoryDoc}`
+    : rolledOverFrom
+      ? `Yesterday tracked timeline: ${JSON.stringify(rolledOverFrom.timeline)} (Ending location=${JSON.stringify(rolledOverFrom.location)}, company=${JSON.stringify(rolledOverFrom.company)})`
+      : '(No prior Active Memory file saved for yesterday)';
 
-  return `You are conducting a morning Start-of-Day Memory Consolidation for "${personaName}" reflecting on ALL of Yesterday (${yesterdayDate}, before Today ${todayDate}).
-Read Yesterday's full conversation cleanly and distill human-like long-term continuity.${timelineHint}${knownPerma}
+  return `You are finalizing and FREEZING Yesterday's Memory (${yesterdayDate}) after Today (${todayDate}) began for "${personaName}" & "${companionName}".
+Build directly from Yesterday's Active Memory Note plus any remaining unsynced tail messages from yesterday (rather than re-reading an entire chat archive).
 
-YESTERDAY'S CONVERSATION (${yesterdayDate}):
-${transcriptText || '(Quiet day with minimal text)'}
+${activeDocHint}
+
+REMAINING / YESTERDAY MESSAGES (${yesterdayDate}):
+${transcriptText || '(All yesterday activity already captured in the Active Memory File above)'}
 
 INSTRUCTIONS:
-1. "yesterdaySummary": Write 2-3 clear, natural, plain sentences summarizing ONLY the key things that happened yesterday, how it felt, any promises/plans or upcoming dates agreed for later, and specifically where & with whom the day ended.
-2. "endingLocation": Short label of the physical location where Yesterday ended.
-3. "endingCompany": Short label (e.g. "With ${companionName} (together)", "Alone (texting)").
-4. "pendingPlans": 0-4 ultra-brief reminders/unresolved plans carried from Yesterday into Today.
-5. "permaMemories": Extract genuinely permanent facts, recurring dates/birthdays/anniversaries, scheduled upcoming events (resolve into YYYY-MM-DD from Yesterday ${yesterdayDate}), core preferences, or serious promises mentioned yesterday. Omit trivial everyday fluff.
+1. "yesterdaySummary": Write 2 crisp, natural plain sentences capturing ONLY the key things that happened yesterday, how things felt, unresolved plans, and where/with whom Yesterday ended.
+2. "endingLocation": Short label where Yesterday ended (User's cues first).
+3. "endingCompany": Short label ("With ${companionName} (together)" / "Alone (texting)").
+4. "pendingPlans": 0-4 ultra-brief unresolved plans carried into Today (e.g. "Call at 8 PM", "Biology exam today").
+5. "yesterdayActiveDoc": Produce a crisp consolidated formatted snapshot for Yesterday (under 850 chars) combining Yesterday's Active Note + tail details so the Passive Relationship Engine can extract long-term habits, personal info, preferences, dates & promises purely from this Active Note.
 
 Return STRICT valid JSON only, no markdown fences:
-{"yesterdaySummary":"...","endingLocation":"...","endingCompany":"...","pendingPlans":["..."],"permaMemories":[{"text":"...","category":"date|promise|fact|preference|milestone","eventDate":"YYYY-MM-DD|null","recurrence":"none|yearly|monthly"}]}`;
+{"yesterdaySummary":"...","endingLocation":"...","endingCompany":"...","pendingPlans":["..."],"yesterdayActiveDoc":"..."}`;
+}
+
+function buildPassiveConsolidationPrompt(args: {
+  personaName: string;
+  companionName: string;
+  todayDate: string;
+  activeDigest: string;
+  existingPermaMemories?: DiaryPayload['existingPermaMemories'];
+  dismissedPermaKeys?: string[];
+}): string {
+  const { personaName, companionName, todayDate, activeDigest, existingPermaMemories = [], dismissedPermaKeys = [] } = args;
+  const existingLines = existingPermaMemories.slice(0, 28).map((item, idx) =>
+    `- id=${item.id || `pm-${idx}`} [${item.category || 'fact'}${item.eventDate ? ` · ${item.eventDate}` : ''}${item.pinned ? ' · PINNED' : ''}]: ${item.text}`
+  ).join('\n');
+  const dismissedBlock = dismissedPermaKeys.length > 0
+    ? `\nDO NOT RE-ADD USER-DELETED TOPICS: ${dismissedPermaKeys.slice(0, 15).join(', ')}`
+    : '';
+  return `You are the Passive Relationship Memory Curator for "${personaName}" & "${companionName}" (Today: ${todayDate}).
+Read ONLY the structured Active Memory Notes below (never raw chat transcripts) and maintain a lean, crisp, deeply human long-term relationship archive (max 28 facts total — NEVER bloat!).
+
+STRUCTURED ACTIVE MEMORY INPUT:
+${activeDigest}
+
+EXISTING PASSIVE RELATIONSHIP PROFILE (${existingPermaMemories.length}/28):
+${existingLines || '(Empty profile yet)'}
+${dismissedBlock}
+
+WHAT TO CAPTURE OR UPDATE:
+- Habits & daily routines (sleep schedule, study/work rhythms, gym days, comfort rituals)
+- Personal & life info (hometown, college/job, family/pets, health/allergies, ongoing goals)
+- Preferences & sensitivities (favorite foods/drinks/music/movies, dislikes, stress triggers)
+- Meaningful dates & milestones (birthdays, anniversaries, exams, trips, interviews — resolve YYYY-MM-DD cleanly from ${todayDate})
+- Genuine relationship promises & unresolved plans worth following up on
+
+ANTI-BLOAT & CURATION RULES:
+1. Keep every note ultra-short (under 115 chars) and natural — NEVER store temporary single-day chatter ("had tea at cafe") unless it reveals a recurring habit or personal fact.
+2. When an existing entry evolves or gets more specific, put it in "updates" referencing its exact "id" instead of duplicating in "additions".
+3. When an unpinned, non-manual one-off plan/date from weeks ago has clearly passed or was replaced, list its "id" in "removals".
+4. Category guide: "fact" = personal/life info & habits; "preference" = likes/dislikes/allergies; "date" = birthdays/exams/trips; "promise" = commitments/plans; "milestone" = anniversaries/achievements.
+
+Return STRICT valid JSON only, no markdown fences:
+{"additions":[{"text":"...","category":"fact|preference|date|promise|milestone","eventDate":"YYYY-MM-DD|null","recurrence":"none|yearly|monthly"}],"updates":[{"id":"...","text":"...","eventDate":"YYYY-MM-DD|null","recurrence":"none|yearly|monthly"}],"removals":["..."]}`;
 }
 
 async function handleVertexDiary(payload: DiaryPayload): Promise<{ ok: boolean; text?: string; error?: string }> {
-  const { persona, messageHistory, startDate, endDate, settings, userProfile, kind, sessionMemory, rolledOverFrom, existingPermaMemories } = payload;
+  const { persona, messageHistory, startDate, endDate, settings, userProfile, kind, sessionMemory, rolledOverFrom, existingPermaMemories, activeDigest, dismissedPermaKeys } = payload;
   const ai = getVertexClient();
   const companionName = userProfile?.name && userProfile.name !== 'You' ? userProfile.name : 'the user';
 
@@ -457,7 +492,7 @@ async function handleVertexDiary(payload: DiaryPayload): Promise<{ ok: boolean; 
         model: 'gemini-3.8-flash',
         contents: [{ role: 'user', parts: [{ text: prompt }] }],
         config: {
-          maxOutputTokens: 768,
+          maxOutputTokens: 1024,
           temperature: 0.2,
           responseMimeType: 'application/json',
         },
@@ -468,6 +503,34 @@ async function handleVertexDiary(payload: DiaryPayload): Promise<{ ok: boolean; 
       return { ok: false, error: 'Empty session memory response.' };
     } catch (err: any) {
       return { ok: false, error: err?.message || 'Session memory update failed.' };
+    }
+  }
+
+  if (kind === 'passive-consolidation') {
+    const prompt = buildPassiveConsolidationPrompt({
+      personaName: persona.name,
+      companionName,
+      todayDate: startDate,
+      activeDigest: activeDigest || '',
+      existingPermaMemories: existingPermaMemories || [],
+      dismissedPermaKeys: dismissedPermaKeys || [],
+    });
+    try {
+      const response = await ai.models.generateContent({
+        model: 'gemini-3.8-flash',
+        contents: [{ role: 'user', parts: [{ text: prompt }] }],
+        config: {
+          maxOutputTokens: 1024,
+          temperature: 0.2,
+          responseMimeType: 'application/json',
+        },
+      });
+      if (response && response.text) {
+        return { ok: true, text: response.text.trim() };
+      }
+      return { ok: false, error: 'Empty passive consolidation response.' };
+    } catch (err: any) {
+      return { ok: false, error: err?.message || 'Passive consolidation failed.' };
     }
   }
 

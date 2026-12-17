@@ -8,6 +8,7 @@ import {
   assemblePersonaImageParts,
 } from '../utils/imageContinuity';
 import { buildSessionMemoryExtractorPrompt, buildYesterdayReviewPrompt, type RolloverResult } from '../utils/sessionMemory';
+import { buildPassiveConsolidationPrompt, buildPassiveSourceDigest } from '../utils/permaMemory';
 import { normalizeTextModel, normalizeImageModel, DEFAULT_DIARY_MODEL, DEFAULT_IMAGE_MODEL, DEFAULT_VOICE_MODEL, getVoiceDescriptor, DEFAULT_VARY_MESSAGE_LENGTH_PROMPT, TRANSCRIPTION_MODEL, TRANSCRIPTION_FALLBACK_MODEL } from "../constants";
 import { getAppTimeContext } from "../utils/dates";
 import { pcmBase64ToWavDataUrl, convertToGeminiVocalTags } from "../utils/audio";
@@ -1657,20 +1658,15 @@ export const syncSessionMemoryDetailed = async (params: {
         body: JSON.stringify({
           kind: 'session-memory',
           persona,
-          messageHistory: deltaMessages.slice(-20),
+          messageHistory: deltaMessages.slice(-80),
           startDate: memory.todayDate,
           endDate: memory.todayDate,
           sessionMemory: memory,
           rolledOverFrom,
-          existingPermaMemories: (existingPermaMemories || []).slice(0, 25).map(p => ({
-            text: p.text,
-            category: p.category,
-            eventDate: p.eventDate,
-          })),
           userProfile,
           settings: { selectedModel: 'gemini-3.8-flash' },
         }),
-        timeoutMs: 20000,
+        timeoutMs: 25000,
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
@@ -1707,7 +1703,7 @@ export const syncSessionMemoryDetailed = async (params: {
       personaName: persona.name,
       companionName,
       memory,
-      deltaMessages: deltaMessages.slice(-20),
+      deltaMessages: deltaMessages.slice(-80),
       rolledOverFrom,
       existingPermaMemories,
     });
@@ -1715,10 +1711,10 @@ export const syncSessionMemoryDetailed = async (params: {
       model: 'gemini-3.8-flash',
       contents: [{ role: 'user', parts: [{ text: prompt }] }],
       config: {
-        maxOutputTokens: 768,
+        maxOutputTokens: 1024,
         temperature: 0.2,
         responseMimeType: 'application/json',
-        httpOptions: { timeout: 20000 },
+        httpOptions: { timeout: 25000 },
       },
     });
     const text = response?.text?.trim() || '';
@@ -1848,6 +1844,124 @@ export const runYesterdayMemoryReviewDetailed = async (params: {
     latencyMs: Date.now() - startedAt,
     provider,
   };
+};
+
+/**
+ * Curates long-term Passive Relationship Memory strictly from formatted Active Memory Notes
+ * (zero raw chat transcripts), merging habits, personal info, dates, preferences & promises.
+ */
+export const runPassiveConsolidationDetailed = async (params: {
+  persona: { name: string; role?: string; language?: string; speechStyle?: string; about?: string };
+  todayDate: string;
+  memory: SessionMemoryState;
+  existingPermaMemories?: PermaMemoryItem[];
+  dismissedPermaKeys?: string[];
+  userProfile?: UserProfile;
+  settings?: AppSettings;
+}): Promise<SessionMemoryAiResult> => {
+  const { persona, todayDate, memory, existingPermaMemories = [], dismissedPermaKeys = [], userProfile, settings } = params;
+  const provider = settings?.aiProvider || 'vertex';
+  const startedAt = Date.now();
+
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return { ok: false, error: 'Device is offline.', latencyMs: 0, provider };
+  }
+
+  const activeDigest = buildPassiveSourceDigest(memory, todayDate);
+  if (activeDigest.length < 30) {
+    return { ok: false, error: 'Active Memory has no new details to curate yet.', latencyMs: 0, provider };
+  }
+
+  if (provider === 'vertex') {
+    if (!settings?.isVertexUnlocked) {
+      return { ok: false, error: 'Built-in Cloud (Vertex AI) is locked. Enter your member passkey in Settings.', latencyMs: 0, provider };
+    }
+    try {
+      const res = await fetchWithTimeout('/api/gemini/diary', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          kind: 'passive-consolidation',
+          persona,
+          messageHistory: [],
+          startDate: todayDate,
+          endDate: todayDate,
+          activeDigest,
+          existingPermaMemories: existingPermaMemories.slice(0, 30).map(p => ({
+            id: p.id,
+            text: p.text,
+            category: p.category,
+            eventDate: p.eventDate,
+            pinned: p.pinned,
+          })),
+          dismissedPermaKeys: dismissedPermaKeys.slice(0, 20),
+          userProfile,
+          settings: { selectedModel: 'gemini-3.8-flash' },
+        }),
+        timeoutMs: 25000,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        return {
+          ok: false,
+          error: data?.error || `Passive consolidation failed (HTTP ${res.status}).`,
+          latencyMs: Date.now() - startedAt,
+          provider,
+        };
+      }
+      const text = typeof data?.text === 'string' && data.text.trim() ? data.text.trim() : '';
+      return text
+        ? { ok: true, text, latencyMs: Date.now() - startedAt, provider }
+        : { ok: false, error: 'Empty passive memory JSON returned from Vertex AI.', latencyMs: Date.now() - startedAt, provider };
+    } catch (err: any) {
+      return {
+        ok: false,
+        error: err?.message || 'Network/timeout error contacting Vertex AI passive-consolidation endpoint.',
+        latencyMs: Date.now() - startedAt,
+        provider,
+      };
+    }
+  }
+
+  const finalKey = settings?.apiKey || (import.meta as any).env?.VITE_GEMINI_API_KEY;
+  if (!finalKey) {
+    return { ok: false, error: 'No Gemini AI Studio API key set in Settings.', latencyMs: 0, provider };
+  }
+
+  try {
+    const ai = new GoogleGenAI({ apiKey: finalKey });
+    const companionName = userProfile?.name && userProfile.name !== 'You' ? userProfile.name : 'the user';
+    const prompt = buildPassiveConsolidationPrompt({
+      personaName: persona.name,
+      companionName,
+      todayDate,
+      activeDigest,
+      existingPermaMemories,
+      dismissedPermaKeys,
+    });
+    const response = await ai.models.generateContent({
+      model: 'gemini-3.8-flash',
+      contents: [{ role: 'user', parts: [{ text: prompt }] }],
+      config: {
+        maxOutputTokens: 1024,
+        temperature: 0.2,
+        responseMimeType: 'application/json',
+        httpOptions: { timeout: 25000 },
+      },
+    });
+    const text = response?.text?.trim() || '';
+    return text
+      ? { ok: true, text, latencyMs: Date.now() - startedAt, provider }
+      : { ok: false, error: 'Empty passive consolidation response from Gemini AI Studio.', latencyMs: Date.now() - startedAt, provider };
+  } catch (err: any) {
+    return {
+      ok: false,
+      error: err?.message || 'Gemini AI Studio passive consolidation failed.',
+      latencyMs: Date.now() - startedAt,
+      provider,
+    };
+  }
 };
 
 export const syncSessionMemoryWithAI = async (params: {

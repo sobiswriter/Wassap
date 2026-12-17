@@ -3,32 +3,41 @@ import {
   BookmarkCheck,
   Calendar,
   Edit3,
+  Loader2,
   Pin,
   Plus,
   Repeat,
+  Sparkles,
   Trash2,
   X,
   Check,
 } from 'lucide-react';
 import type {
+  AppSettings,
   Chat,
   PermaMemoryCategory,
   PermaMemoryItem,
   PermaMemoryRecurrence,
+  UserProfile,
 } from '../types';
 import { getAppDateKey } from '../utils/dates';
 import {
   PERMA_CATEGORIES,
+  buildPassiveSourceDigest,
+  curatePassiveMemoryResult,
   mergePermaMemories,
   normalizePermaMemoryKey,
   normalizePermaMemoryText,
   resolvePermaDateCountdown,
 } from '../utils/permaMemory';
+import { runPassiveConsolidationDetailed } from '../services/geminiService';
 
 interface PermaMemoryPanelProps {
   chat: Chat;
   todayDate?: string;
-  onUpdatePermaMemories: (items: PermaMemoryItem[], dismissedKeys?: string[]) => void;
+  settings?: AppSettings;
+  userProfile?: UserProfile;
+  onUpdatePermaMemories: (items: PermaMemoryItem[], dismissedKeys?: string[], lastPassiveSyncAt?: string) => void;
 }
 
 const SOURCE_LABELS: Record<PermaMemoryItem['source'], string> = {
@@ -52,6 +61,8 @@ const CATEGORY_BADGE_CLASSES: Record<PermaMemoryCategory, string> = {
 export const PermaMemoryPanel: React.FC<PermaMemoryPanelProps> = ({
   chat,
   todayDate = getAppDateKey(),
+  settings,
+  userProfile,
   onUpdatePermaMemories,
 }) => {
   const items = chat.permaMemories || [];
@@ -65,6 +76,53 @@ export const PermaMemoryPanel: React.FC<PermaMemoryPanelProps> = ({
   const [draftDate, setDraftDate] = useState('');
   const [draftRecurrence, setDraftRecurrence] = useState<PermaMemoryRecurrence>('none');
   const [draftPinned, setDraftPinned] = useState(false);
+  const [isCuratingFromActive, setIsCuratingFromActive] = useState(false);
+  const [curateStatus, setCurateStatus] = useState<{ ok: boolean; text: string } | null>(null);
+
+  const activeDigestAvailable = useMemo(
+    () => buildPassiveSourceDigest(chat.sessionMemory, todayDate).length >= 36,
+    [chat.sessionMemory, todayDate]
+  );
+
+  const handleCurateFromActive = async () => {
+    if (!chat.sessionMemory || isCuratingFromActive) return;
+    setIsCuratingFromActive(true);
+    setCurateStatus(null);
+    try {
+      const res = await runPassiveConsolidationDetailed({
+        persona: {
+          name: chat.name,
+          role: chat.role,
+          language: chat.language,
+          speechStyle: chat.speechStyle,
+          about: chat.about,
+        },
+        todayDate,
+        memory: chat.sessionMemory,
+        existingPermaMemories: items,
+        dismissedPermaKeys: dismissedKeys,
+        userProfile,
+        settings,
+      });
+      if (!res.ok || !res.text) {
+        setCurateStatus({ ok: false, text: res.error || 'Could not curate from Active Memory.' });
+        return;
+      }
+      const next = curatePassiveMemoryResult(items, res.text, {
+        dismissedKeys,
+        defaultSource: 'auto-rollover',
+        todayDate,
+      });
+      const nowIso = new Date().toISOString();
+      onUpdatePermaMemories(next, dismissedKeys, nowIso);
+      setCurateStatus({
+        ok: true,
+        text: `Curated strictly from Active Memory (${next.length}/28 facts · ${res.latencyMs}ms).`,
+      });
+    } finally {
+      setIsCuratingFromActive(false);
+    }
+  };
 
   const countsByCategory = useMemo(() => {
     const counts: Record<PermaMemoryCategory, number> = {
@@ -207,22 +265,42 @@ export const PermaMemoryPanel: React.FC<PermaMemoryPanelProps> = ({
           <BookmarkCheck size={16} className="text-[#00a884] shrink-0" />
           <div className="min-w-0">
             <div className="font-semibold text-primary truncate">
-              {chat.name}&apos;s Permanent Facts &amp; Dates
+              {chat.name}&apos;s Passive Relationship Memory ({items.length}/28)
             </div>
             <p className="text-[11px] text-secondary leading-snug">
-              Always injected passively into replies and searchable with @rem.
+              Curated 1–2x/day strictly from Active Memory notes. Injected naturally &amp; searchable via @rem.
             </p>
           </div>
         </div>
-        <button
-          type="button"
-          onClick={() => (showEditor ? resetEditor() : openAddForm())}
-          className="inline-flex items-center gap-1.5 min-h-[40px] px-3 py-1.5 rounded-lg bg-[#00a884] hover:bg-[#008f6f] text-white text-xs font-semibold shrink-0 transition-colors"
-        >
-          {showEditor ? <X size={14} /> : <Plus size={14} />}
-          <span>{showEditor ? 'Close' : 'Remember'}</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+          {activeDigestAvailable && (
+            <button
+              type="button"
+              disabled={isCuratingFromActive}
+              onClick={() => void handleCurateFromActive()}
+              title="Extract habits, personal facts, dates & preferences strictly from Active Memory notes"
+              className="inline-flex items-center gap-1 min-h-[40px] px-2.5 py-1.5 rounded-lg border app-border bg-white/80 dark:bg-[#111b21]/80 hover:border-[#00a884] text-[#00a884] text-xs font-semibold disabled:opacity-50 transition-colors"
+            >
+              {isCuratingFromActive ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={13} />}
+              <span>{isCuratingFromActive ? 'Curating...' : 'Sync from Active'}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => (showEditor ? resetEditor() : openAddForm())}
+            className="inline-flex items-center gap-1.5 min-h-[40px] px-3 py-1.5 rounded-lg bg-[#00a884] hover:bg-[#008f6f] text-white text-xs font-semibold shrink-0 transition-colors"
+          >
+            {showEditor ? <X size={14} /> : <Plus size={14} />}
+            <span>{showEditor ? 'Close' : 'Remember'}</span>
+          </button>
+        </div>
       </div>
+
+      {curateStatus && (
+        <p className={`text-[11px] ${curateStatus.ok ? 'text-[#00a884]' : 'text-red-500'}`}>
+          {curateStatus.text}
+        </p>
+      )}
 
       {/* Category Filter Pills */}
       <div className="flex flex-wrap items-center gap-1.5">

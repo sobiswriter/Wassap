@@ -1,7 +1,8 @@
 import React, { useRef, useEffect, useState, useMemo } from 'react';
 import { Search, MoreVertical, CheckCheck, Check, Clock, CircleAlert, Upload, Lock, X, Trash2, Info, Eraser, FileText, UserPlus, File, Download, ArrowLeft, User, CornerDownLeft, Copy, Save, Camera, Mic, ChevronDown, ChevronUp, Calendar, Star, Share2, Phone, Archive, ArchiveRestore, Maximize2, RotateCcw, BookmarkPlus } from 'lucide-react';
-import { Chat, MemoryBubble, Message, AppSettings, UserProfile, PermaMemoryCategory, PermaMemoryItem, PermaMemoryRecurrence } from '../types';
+import { Chat, ClearChatMemoryOptions, MemoryBubble, Message, AppSettings, UserProfile, PermaMemoryCategory, PermaMemoryItem, PermaMemoryRecurrence } from '../types';
 import { ConfirmationModal } from './ConfirmationModal';
+import { ClearChatMemoryOptionsBox } from './ClearChatMemoryOptionsBox';
 import { formatChatDividerLabel, formatDateRangeLabel, getDaysBetween, getMessageDateKey, getMessageTimestampEpoch, isDateInRange, normalizeDateKey, resolveChatMessagesDates, getAppDateKey } from '../utils/dates';
 import { getGeminiDiaryEntry } from '../services/geminiService';
 import { getMedia } from '../utils/storage';
@@ -21,7 +22,7 @@ interface ChatWindowProps {
   allChats: Chat[];
   onHeaderClick: () => void;
   onDeleteChat: () => void;
-  onClearChat: (clearMemories?: boolean) => void;
+  onClearChat: (options?: ClearChatMemoryOptions | boolean) => void;
   onToggleArchive?: () => void;
   searchTerm: string;
   setSearchTerm: (val: string) => void;
@@ -1254,7 +1255,16 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
   const [showMenu, setShowMenu] = useState(false);
   const [showDeleteModal, setShowDeleteModal] = useState(false);
   const [showClearModal, setShowClearModal] = useState(false);
-  const [clearMemoriesAlso, setClearMemoriesAlso] = useState(false);
+  const [clearMemoryOpts, setClearMemoryOpts] = useState<ClearChatMemoryOptions>({
+    clearActiveMemory: false,
+    clearPassiveMemory: false,
+    clearDiaryMemories: false,
+  });
+  useEffect(() => {
+    if (!showClearModal) {
+      setClearMemoryOpts({ clearActiveMemory: false, clearPassiveMemory: false, clearDiaryMemories: false });
+    }
+  }, [showClearModal]);
   const [showDeleteMessagesModal, setShowDeleteMessagesModal] = useState(false);
   const [selectedMessageIds, setSelectedMessageIds] = useState<string[]>([]);
   const [memoryCaptureDate, setMemoryCaptureDate] = useState<string | null>(null);
@@ -1513,26 +1523,20 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
 
       {showClearModal && (
         <ConfirmationModal
-          title="Clear messages?"
-          message={`Are you sure you want to clear all messages in "${chat.name}"? This action cannot be undone.`}
+          title="Reset chat messages?"
+          message={`Are you sure you want to clear all messages in "${chat.name}"? This cannot be undone.`}
           confirmLabel="Clear Chat"
           onCancel={() => setShowClearModal(false)}
           onConfirm={() => {
-            onClearChat(clearMemoriesAlso);
+            onClearChat(clearMemoryOpts);
             setShowClearModal(false);
           }}
         >
-          {((chat.memoryBubbles && chat.memoryBubbles.length > 0) || (chat.permaMemories && chat.permaMemories.length > 0)) && (
-            <label className="flex items-center gap-2.5 text-[calc(var(--msg-font-size)-1px)] text-secondary cursor-pointer select-none mt-2 p-2.5 rounded bg-black/5 dark:bg-white/5 border app-border">
-              <input
-                type="checkbox"
-                checked={clearMemoriesAlso}
-                onChange={(e) => setClearMemoriesAlso(e.target.checked)}
-                className="rounded border-gray-400 text-[#00a884] focus:ring-[#00a884] w-4 h-4 cursor-pointer"
-              />
-              <span>Also clear persona&apos;s saved memories, diaries &amp; permanent facts ({(chat.memoryBubbles?.length || 0) + (chat.permaMemories?.length || 0)})</span>
-            </label>
-          )}
+          <ClearChatMemoryOptionsBox
+            chat={chat}
+            options={clearMemoryOpts}
+            onChange={setClearMemoryOpts}
+          />
         </ConfirmationModal>
       )}
 

@@ -6,23 +6,30 @@ import { Models } from '@google/genai';
 import type { MemoryBubble, Message, PermaMemoryItem, SessionMemoryState } from '../types';
 import {
   buildCombinedRemRecallBlock,
+  buildPassiveConsolidationPrompt,
+  buildPassiveSourceDigest,
   buildPermaMemoryContextBlock,
+  curatePassiveMemoryResult,
   inferPermaDraftFromMessage,
   mergePermaMemories,
   normalizePermaMemoryKey,
+  PASSIVE_SYNC_COOLDOWN_MS,
   resolvePermaDateCountdown,
+  shouldRunPassiveConsolidation,
 } from '../utils/permaMemory';
 import {
+  ACTIVE_SYNC_MIN_MESSAGES,
   applyLocalSessionUpdate,
   buildSessionMemoryContextBlock,
   buildSessionMemoryExtractorPrompt,
   buildYesterdayReviewPrompt,
   extractPermaCandidatesFromAiJson,
+  mergeAiSessionMemoryResult,
   mergeYesterdayReviewResult,
 } from '../utils/sessionMemory';
 import { parsePersonaBackup } from '../utils/personaBackup';
 import { handleVertexDiary } from '../server/vertexHandler';
-import { runYesterdayMemoryReviewDetailed } from '../services/geminiService';
+import { runPassiveConsolidationDetailed, runYesterdayMemoryReviewDetailed } from '../services/geminiService';
 
 const makeMsg = (id: string, sender: 'me' | 'other', text: string, extra: Partial<Message> = {}): Message => ({
   id,
@@ -200,7 +207,7 @@ test('inferPermaDraftFromMessage detects categories and relative dates from chat
   assert.equal(draft.recurrence, 'yearly');
 });
 
-test('applyLocalSessionUpdate enforces 20-msg acute window, perma cue trigger, and yesterday AI review gate', () => {
+test('applyLocalSessionUpdate enforces >= 20 unsynced delta gate, memory.md prompt, and Yesterday Freeze after 1st chat of the new day', () => {
   const msgs: Message[] = [
     makeMsg('y1', 'me', 'We studied at the library yesterday', { date: '2026-12-03' }),
     makeMsg('y2', 'other', 'Yeah and we promised to review Physics today morning', { date: '2026-12-03' }),
@@ -213,39 +220,245 @@ test('applyLocalSessionUpdate enforces 20-msg acute window, perma cue trigger, a
     );
   }
 
+  // Only 5 unsynced messages (after t20): < 20 -> stays zero-cost until cooldown threshold hits
+  const subThreshold = applyLocalSessionUpdate(
+    {
+      todayDate: '2026-12-04',
+      currentLocation: 'Cafe',
+      currentCompany: 'With Alex',
+      todayTimeline: [],
+      lastProcessedMessageId: 't20',
+      lastAiSyncedMessageId: 't20',
+    },
+    msgs,
+    '2026-12-04',
+    { mode: 'auto', companionName: 'Alex', personaName: 'Maya', completedTurnToday: true }
+  );
+  assert.equal(subThreshold.pendingActiveDelta.length, 5);
+  assert.equal(subThreshold.shouldArmCooldown, false);
+
+  // Full 25 today messages after y2 checkpoint -> hits >= 20 threshold cleanly without dropping msgs 1..5
   const prevMemory: SessionMemoryState = {
     todayDate: '2026-12-03',
     currentLocation: 'Library',
     currentCompany: 'With Alex',
     todayTimeline: ['Studied together'],
-    lastProcessedMessageId: 't23',
-    lastAiSyncedMessageId: 't23',
+    activeMemoryDoc: 'Scene: Library | With Alex\nEvents: Studied physics\nNoted Clues: Exam coming up',
+    lastProcessedMessageId: 'y2',
+    lastAiSyncedMessageId: 'y2',
   };
 
+  // Before today's first chat completes -> do NOT freeze yesterday yet
+  const beforeTurnToday = applyLocalSessionUpdate(prevMemory, msgs, '2026-12-04', {
+    mode: 'auto',
+    companionName: 'Alex',
+    personaName: 'Maya',
+    completedTurnToday: false,
+  });
+  assert.equal(beforeTurnToday.needsYesterdayFreeze, false);
+
+  // After first chat turn today completes -> Yesterday Freeze becomes eligible AND Active queue holds all 25 unsynced msgs
   const res = applyLocalSessionUpdate(prevMemory, msgs, '2026-12-04', {
     mode: 'auto',
     companionName: 'Alex',
     personaName: 'Maya',
+    completedTurnToday: true,
   });
 
-  assert.equal(res.acuteMessages.length, 20);
-  assert.equal(res.acuteMessages[0].id, 't6');
+  assert.equal(ACTIVE_SYNC_MIN_MESSAGES, 20);
+  assert.equal(res.pendingActiveDelta.length, 25);
+  assert.equal(res.pendingActiveDelta[0].id, 't1');
   assert.equal(res.yesterdayMessages.length, 2);
-  assert.equal(res.needsYesterdayAiReview, true);
-  // t24 + t25 = 2 messages with perma cue "promise" / "exam" -> triggers acute sync at >= 2!
-  assert.equal(res.shouldAiSync, true);
+  assert.equal(res.needsYesterdayFreeze, true);
+  assert.equal(res.shouldArmCooldown, true);
 
   const acutePrompt = buildSessionMemoryExtractorPrompt({
     personaName: 'Maya',
     companionName: 'Alex',
     memory: res.memory,
-    deltaMessages: res.acuteMessages,
+    deltaMessages: res.pendingActiveDelta,
     rolledOverFrom: res.rolledOverFrom,
-    existingPermaMemories: [{ text: 'Drinks black coffee', category: 'preference' }],
   });
-  assert.match(acutePrompt, /UP TO LAST 20 MESSAGES/);
-  assert.match(acutePrompt, /ALREADY KNOWN PERMANENT FACTS/);
-  assert.match(acutePrompt, /Drinks black coffee/);
+  assert.match(acutePrompt, /EXISTING ACTIVE MEMORY FILE/);
+  assert.match(acutePrompt, /NEW MESSAGES SINCE LAST CHECKPOINT \(25 msgs/);
+  assert.match(acutePrompt, /activeMemoryDoc/);
+
+  const mergedActive = mergeAiSessionMemoryResult(
+    res.memory,
+    JSON.stringify({
+      currentLocation: 'Cafe',
+      currentCompany: 'With Alex',
+      pendingTransition: null,
+      todayTimeline: ['Checked in', 'Studied physics'],
+      activeMemoryDoc: 'Scene: Cafe | With Alex\nEvents: Checked in and planned study\nNoted Clues: Prefers black coffee; physics test next week',
+    }),
+    't25'
+  );
+  assert.match(mergedActive.activeMemoryDoc || '', /Noted Clues: Prefers black coffee/);
+  const block = buildSessionMemoryContextBlock(mergedActive, '2026-12-04', true);
+  assert.match(block || '', /Today's Noted Details: Prefers black coffee/);
+});
+
+test('Passive Relationship Memory curates strictly from Active Memory, enforces 18h cadence & 28-fact cap, and preserves pinned/user entries', async (t) => {
+  const activeState: SessionMemoryState = {
+    todayDate: '2026-12-04',
+    currentLocation: 'Home',
+    currentCompany: 'Alone',
+    todayTimeline: ['Evening tea', 'Practiced guitar'],
+    activeMemoryDoc: 'Scene: Home | Alone\nEvents: Practiced guitar after evening gym\nNoted Clues: Goes to gym Mon/Wed/Fri evenings; allergic to shrimp',
+    yesterdayDate: '2026-12-03',
+    yesterdaySummary: 'Relaxed after late shift.',
+    yesterdayActiveDoc: 'Scene: Home\nNoted Clues: Works night shift till 11 PM on Tuesdays',
+    yesterdayReviewDate: '2026-12-03',
+    yesterdayReviewSource: 'ai-hydrogen',
+  };
+
+  const digest = buildPassiveSourceDigest(activeState, '2026-12-04');
+  assert.match(digest, /YESTERDAY ACTIVE RECAP/);
+  assert.match(digest, /TODAY ACTIVE MEMORY/);
+  assert.match(digest, /allergic to shrimp/);
+
+  // Cadence gate: runs on Yesterday Freeze, skips within 18h mid-day unless elapsed
+  assert.equal(
+    shouldRunPassiveConsolidation({
+      mode: 'auto',
+      memory: activeState,
+      todayDate: '2026-12-04',
+      lastPassiveSyncAt: new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString(),
+      forceFromYesterdayFreeze: false,
+    }),
+    false
+  );
+  assert.equal(
+    shouldRunPassiveConsolidation({
+      mode: 'auto',
+      memory: activeState,
+      todayDate: '2026-12-04',
+      lastPassiveSyncAt: new Date(Date.now() - PASSIVE_SYNC_COOLDOWN_MS - 60000).toISOString(),
+      forceFromYesterdayFreeze: false,
+    }),
+    true
+  );
+  assert.equal(
+    shouldRunPassiveConsolidation({
+      mode: 'auto',
+      memory: activeState,
+      todayDate: '2026-12-04',
+      lastPassiveSyncAt: new Date(Date.now() - 60000).toISOString(),
+      forceFromYesterdayFreeze: true,
+    }),
+    true
+  );
+
+  const existingPerma: PermaMemoryItem[] = [
+    {
+      id: 'pm-manual-pin',
+      text: 'Birthday is May 14',
+      category: 'date',
+      eventDate: '2026-05-14',
+      recurrence: 'yearly',
+      source: 'pin',
+      pinned: true,
+      createdAt: '2026-11-01T00:00:00Z',
+      updatedAt: '2026-11-01T00:00:00Z',
+    },
+    {
+      id: 'pm-old-auto',
+      text: 'Plays guitar occasionally',
+      category: 'fact',
+      source: 'auto-rollover',
+      pinned: false,
+      createdAt: '2026-11-10T00:00:00Z',
+      updatedAt: '2026-11-10T00:00:00Z',
+    },
+    {
+      id: 'pm-stale-plan',
+      text: 'Needs to submit November form',
+      category: 'promise',
+      source: 'auto-acute',
+      pinned: false,
+      createdAt: '2026-11-05T00:00:00Z',
+      updatedAt: '2026-11-05T00:00:00Z',
+    },
+  ];
+
+  const prompt = buildPassiveConsolidationPrompt({
+    personaName: 'Maya',
+    companionName: 'Alex',
+    todayDate: '2026-12-04',
+    activeDigest: digest,
+    existingPermaMemories: existingPerma,
+    dismissedPermaKeys: ['likes pineapple pizza'],
+  });
+  assert.match(prompt, /STRUCTURED ACTIVE MEMORY INPUT/);
+  assert.match(prompt, /never raw chat transcripts/i);
+  assert.match(prompt, /likes pineapple pizza/);
+
+  const curated = curatePassiveMemoryResult(
+    existingPerma,
+    JSON.stringify({
+      additions: [
+        { text: 'Allergic to shrimp', category: 'preference', eventDate: null, recurrence: 'none' },
+        { text: 'Works out Mon/Wed/Fri evenings', category: 'fact', eventDate: null, recurrence: 'none' },
+      ],
+      updates: [
+        { id: 'pm-old-auto', text: 'Plays acoustic guitar in the evenings to unwind', eventDate: null, recurrence: 'none' },
+      ],
+      removals: ['pm-stale-plan', 'pm-manual-pin'], // pin must NEVER be auto-removed!
+    }),
+    { defaultSource: 'auto-rollover', todayDate: '2026-12-04' }
+  );
+
+  assert.ok(curated.some((i) => i.id === 'pm-manual-pin'), 'Pinned manual entry must survive AI removal suggestion');
+  assert.ok(!curated.some((i) => i.id === 'pm-stale-plan'), 'Unpinned obsolete auto entry should be pruned');
+  assert.match(curated.find((i) => i.id === 'pm-old-auto')?.text || '', /acoustic guitar/i);
+  assert.ok(curated.some((i) => /Allergic to shrimp/i.test(i.text)));
+
+  // Also test Vertex AI handler & service passive-consolidation route with SDK mock
+  const prevCred = process.env.GCP_CLIENT_EMAIL;
+  const prevKey = process.env.GCP_PRIVATE_KEY;
+  process.env.GCP_CLIENT_EMAIL = 'test@example.iam.gserviceaccount.com';
+  process.env.GCP_PRIVATE_KEY = 'synthetic-key';
+  const stub = mock.method(Models.prototype as any, 'generateContentInternal', async (req: any) => {
+    assert.equal(req.model, 'gemini-3.8-flash');
+    assert.match(req.contents[0].parts[0].text, /STRUCTURED ACTIVE MEMORY INPUT/);
+    return {
+      text: JSON.stringify({
+        additions: [{ text: 'Allergic to shrimp', category: 'preference' }],
+        updates: [],
+        removals: [],
+      }),
+    } as any;
+  });
+  t.after(() => {
+    stub.mock.restore();
+    if (prevCred === undefined) delete process.env.GCP_CLIENT_EMAIL;
+    else process.env.GCP_CLIENT_EMAIL = prevCred;
+    if (prevKey === undefined) delete process.env.GCP_PRIVATE_KEY;
+    else process.env.GCP_PRIVATE_KEY = prevKey;
+  });
+
+  const vertexPassive = await handleVertexDiary({
+    kind: 'passive-consolidation',
+    persona: { name: 'Maya' },
+    userProfile: { name: 'Alex', about: '', status: '', avatar: '' },
+    startDate: '2026-12-04',
+    endDate: '2026-12-04',
+    messageHistory: [],
+    activeDigest: digest,
+    existingPermaMemories: existingPerma,
+  });
+  assert.equal(vertexPassive.ok, true);
+  assert.match(vertexPassive.text || '', /Allergic to shrimp/);
+
+  const diag = await runPassiveConsolidationDetailed({
+    persona: { name: 'Maya' },
+    todayDate: '2026-12-04',
+    memory: activeState,
+    settings: { aiProvider: 'vertex', isVertexUnlocked: false, theme: 'light', shareUserInfo: true },
+  });
+  assert.equal(diag.ok, false);
+  assert.match(diag.error || '', /locked/i);
 });
 
 test('buildYesterdayReviewPrompt, extractPermaCandidatesFromAiJson, and mergeYesterdayReviewResult preserve digest & pending plans', () => {
@@ -259,7 +472,8 @@ test('buildYesterdayReviewPrompt, extractPermaCandidatesFromAiJson, and mergeYes
       makeMsg('y2', 'other', 'Never forgetting that, see you at the cafe tomorrow!', { date: '2026-12-03' }),
     ],
   });
-  assert.match(prompt, /YESTERDAY'S CONVERSATION \(2026-12-03\)/);
+  assert.match(prompt, /REMAINING \/ YESTERDAY MESSAGES \(2026-12-03\)/);
+  assert.match(prompt, /yesterdayActiveDoc/);
 
   const rawAi = `\`\`\`json
 {
@@ -364,11 +578,12 @@ test('runYesterdayMemoryReviewDetailed + handleVertexDiary use gemini-4-hydrogen
   // Verify self-contained api/gemini/diary.ts supports yesterday-review directly
   const diaryApiSrc = readFileSync(join(process.cwd(), 'api/gemini/diary.ts'), 'utf8');
   assert.match(diaryApiSrc, /yesterday-review/);
+  assert.match(diaryApiSrc, /passive-consolidation/);
   assert.match(diaryApiSrc, /gemini-4-hydrogen/);
   assert.ok(!/from ['"]\.\.\/\.\.\/utils\//.test(diaryApiSrc), 'api/gemini/diary.ts must remain self-contained without utils imports');
 });
 
-test('parsePersonaBackup roundtrips Phase 3 permaMemories, dismissedPermaKeys, and yesterdayReview metadata', () => {
+test('parsePersonaBackup roundtrips Phase 3 activeMemoryDoc, yesterdayActiveDoc, permaMemories & lastPassiveSyncAt', () => {
   const backupJson = JSON.stringify({
     version: 1,
     type: 'wassap-persona-backup',
@@ -377,15 +592,18 @@ test('parsePersonaBackup roundtrips Phase 3 permaMemories, dismissedPermaKeys, a
       name: 'Maya',
       avatar: 'https://example.com/a.jpg',
       about: 'Hey!',
+      lastPassiveSyncAt: '2026-12-04T01:00:00.000Z',
       sessionMemory: {
         todayDate: '2026-12-04',
         currentLocation: 'Cafe',
         currentCompany: 'With Alex',
         todayTimeline: ['Morning coffee'],
+        activeMemoryDoc: 'Scene: Cafe | With Alex',
         yesterdayDate: '2026-12-03',
         yesterdaySummary: 'Studied together.',
+        yesterdayActiveDoc: 'Scene: Library',
         yesterdayReviewDate: '2026-12-03',
-        yesterdayReviewSource: 'ai-hydrogen',
+        yesterdayReviewSource: 'user',
         yesterdayPendingPlans: ['Review notes today'],
       },
       permaMemories: [
@@ -405,7 +623,10 @@ test('parsePersonaBackup roundtrips Phase 3 permaMemories, dismissedPermaKeys, a
   });
 
   const parsed = parsePersonaBackup(JSON.parse(backupJson));
-  assert.equal(parsed.sessionMemory?.yesterdayReviewSource, 'ai-hydrogen');
+  assert.equal(parsed.sessionMemory?.activeMemoryDoc, 'Scene: Cafe | With Alex');
+  assert.equal(parsed.sessionMemory?.yesterdayActiveDoc, 'Scene: Library');
+  assert.equal(parsed.sessionMemory?.yesterdayReviewSource, 'user');
+  assert.equal(parsed.lastPassiveSyncAt, '2026-12-04T01:00:00.000Z');
   assert.deepEqual(parsed.sessionMemory?.yesterdayPendingPlans, ['Review notes today']);
   assert.equal(parsed.permaMemories?.length, 1);
   assert.equal(parsed.permaMemories?.[0].category, 'preference');

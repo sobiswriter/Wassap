@@ -5,13 +5,14 @@ import {
   Plus, Clock, RefreshCw, UserX, Brain, BookmarkCheck, Edit3, CalendarDays, Smile, Download, Upload,
   Mic, Volume2, Loader2, Play, Sparkles, Wand2, Square, HelpCircle, AlertCircle, Copy
 } from 'lucide-react';
-import { Chat, MemoryBubble, PermaMemoryItem, PersonaSchedule, PersonaScheduleBlock, PersonaTemplate, AppSettings, PersonaVoiceSettings, VoiceNoteFrequency, CustomVoiceItem, PersonaBackupData, UserProfile } from '../types';
+import { Chat, ClearChatMemoryOptions, MemoryBubble, PermaMemoryItem, PersonaSchedule, PersonaScheduleBlock, PersonaTemplate, AppSettings, PersonaVoiceSettings, VoiceNoteFrequency, CustomVoiceItem, PersonaBackupData, UserProfile } from '../types';
 import { PermaMemoryPanel } from './PermaMemoryPanel';
-import { mergePermaMemories, type PermaMemoryCandidate } from '../utils/permaMemory';
+import { curatePassiveMemoryResult, shouldRunPassiveConsolidation } from '../utils/permaMemory';
+import { ClearChatMemoryOptionsBox } from './ClearChatMemoryOptionsBox';
 import { ConfirmationModal } from './ConfirmationModal';
 import { formatDateRangeLabel, getDaysBetween, getLocalDateKey, normalizeDateKey, getAppNow, getAppDateKey } from '../utils/dates';
 import { DEFAULT_TEMPLATES, GEMINI_TTS_VOICES, DEFAULT_VOICE_SETTINGS, GEMINI_TTS_VOICE_DETAILS, AVAILABLE_IMAGE_MODELS, DEFAULT_IMAGE_MODEL, normalizeImageModel, AVAILABLE_VOICE_MODELS, DEFAULT_VOICE_MODEL, VOICE_STYLE_PRESETS, DEFAULT_VARY_MESSAGE_LENGTH_PROMPT, VARY_MESSAGE_LENGTH_PRESETS } from '../constants';
-import { generateGeminiVoiceNote, getGeminiResponse } from '../services/geminiService';
+import { generateGeminiVoiceNote, getGeminiResponse, runPassiveConsolidationDetailed } from '../services/geminiService';
 import { getSavedCustomVoices, saveCustomVoice, deleteCustomVoiceComplete, craftCustomVoice, replicateCustomVoice, VOICE_DESIGN_INSPIRATIONS, isDesignedVoice, isReplicatedVoice, getVoiceAudioPreview } from '../utils/customVoices';
 import { convertAudioTo24kMonoWav } from '../utils/audioResampler';
 import { createMicrophoneRecorder } from '../utils/audio';
@@ -27,7 +28,7 @@ interface ProfilePanelProps {
   onClose: () => void;
   onUpdate: (updates: Partial<Chat>) => void;
   onDeleteChat?: () => void;
-  onClearChat?: (clearMemories?: boolean) => void;
+  onClearChat?: (options?: ClearChatMemoryOptions | boolean) => void;
   onRefreshPersona: (chatId: string) => void;
   onTestAutomation?: (chatId: string, testType: 'inactivity' | 'time', contextOverride?: string) => void;
   settings?: AppSettings;
@@ -114,7 +115,16 @@ export const ProfilePanel: React.FC<ProfilePanelProps> = ({
   const sharedMediaSummary = useMemo(() => collectChatSharedMedia(chat), [chat]);
   const [showDeleteModal, setShowDeleteModal] = useState(false);
   const [showClearModal, setShowClearModal] = useState(false);
-  const [clearMemoriesAlso, setClearMemoriesAlso] = useState(false);
+  const [clearMemoryOpts, setClearMemoryOpts] = useState<ClearChatMemoryOptions>({
+    clearActiveMemory: false,
+    clearPassiveMemory: false,
+    clearDiaryMemories: false,
+  });
+  useEffect(() => {
+    if (!showClearModal) {
+      setClearMemoryOpts({ clearActiveMemory: false, clearPassiveMemory: false, clearDiaryMemories: false });
+    }
+  }, [showClearModal]);
   const [memoryStartDate, setMemoryStartDate] = useState(getLocalDateKey());
   const [memoryEndDate, setMemoryEndDate] = useState(getLocalDateKey());
   const [memoryTitle, setMemoryTitle] = useState('');
@@ -671,6 +681,7 @@ export const ProfilePanel: React.FC<ProfilePanelProps> = ({
         sessionMemory: chat.sessionMemory,
         permaMemories: chat.permaMemories,
         dismissedPermaKeys: chat.dismissedPermaKeys,
+        lastPassiveSyncAt: chat.lastPassiveSyncAt,
         imageModel: formData.imageModel,
         voiceModel: formData.voiceModel,
       }
@@ -902,29 +913,23 @@ export const ProfilePanel: React.FC<ProfilePanelProps> = ({
 
       {showClearModal && (
         <ConfirmationModal
-          title="Clear chat history?"
-          message={`Are you sure you want to clear all messages in "${chat.name}"? This action cannot be undone.`}
+          title="Reset chat history?"
+          message={`Are you sure you want to clear all messages in "${chat.name}"? This cannot be undone.`}
           confirmLabel="Clear Chat"
           onCancel={() => setShowClearModal(false)}
           onConfirm={() => {
-            onClearChat?.(clearMemoriesAlso);
-            if (clearMemoriesAlso) {
+            onClearChat?.(clearMemoryOpts);
+            if (clearMemoryOpts.clearDiaryMemories) {
               setFormData(prev => ({ ...prev, memoryBubbles: [] }));
             }
             setShowClearModal(false);
           }}
         >
-          {((chat.memoryBubbles && chat.memoryBubbles.length > 0) || (chat.permaMemories && chat.permaMemories.length > 0)) && (
-            <label className="flex items-center gap-2.5 text-[calc(var(--msg-font-size)-1px)] text-secondary cursor-pointer select-none mt-2 p-2.5 rounded bg-black/5 dark:bg-white/5 border app-border">
-              <input
-                type="checkbox"
-                checked={clearMemoriesAlso}
-                onChange={(e) => setClearMemoriesAlso(e.target.checked)}
-                className="rounded border-gray-400 text-[#00a884] focus:ring-[#00a884] w-4 h-4 cursor-pointer"
-              />
-              <span>Also clear persona&apos;s saved memories, diaries &amp; permanent facts ({(chat.memoryBubbles?.length || 0) + (chat.permaMemories?.length || 0)})</span>
-            </label>
-          )}
+          <ClearChatMemoryOptionsBox
+            chat={chat}
+            options={clearMemoryOpts}
+            onChange={setClearMemoryOpts}
+          />
         </ConfirmationModal>
       )}
 
@@ -1427,14 +1432,42 @@ export const ProfilePanel: React.FC<ProfilePanelProps> = ({
                 userProfile={userProfile}
                 onSaveSessionMemory={(_id, memory) => onUpdate({ sessionMemory: memory })}
                 onResetSessionMemory={() => onUpdate({ sessionMemory: undefined })}
-                onMergePermaCandidates={(candidates: PermaMemoryCandidate[]) => {
-                  if (!candidates.length || chat.isGroup) return;
-                  onUpdate({
-                    permaMemories: mergePermaMemories(chat.permaMemories, candidates, {
+                onCuratePassiveFromActive={async (updatedMemory) => {
+                  if (chat.isGroup) return;
+                  const tDate = getAppDateKey(settings);
+                  if (!shouldRunPassiveConsolidation({
+                    mode: 'auto',
+                    memory: updatedMemory,
+                    todayDate: tDate,
+                    lastPassiveSyncAt: chat.lastPassiveSyncAt,
+                    forceFromYesterdayFreeze: true,
+                  })) return;
+                  const res = await runPassiveConsolidationDetailed({
+                    persona: {
+                      name: chat.name,
+                      role: chat.role,
+                      language: chat.language,
+                      speechStyle: chat.speechStyle,
+                      about: chat.about,
+                    },
+                    todayDate: tDate,
+                    memory: updatedMemory,
+                    existingPermaMemories: chat.permaMemories,
+                    dismissedPermaKeys: chat.dismissedPermaKeys,
+                    userProfile,
+                    settings,
+                  });
+                  if (res.ok && res.text) {
+                    const curated = curatePassiveMemoryResult(chat.permaMemories, res.text, {
                       dismissedKeys: chat.dismissedPermaKeys,
                       defaultSource: 'auto-rollover',
-                    }),
-                  });
+                      todayDate: tDate,
+                    });
+                    onUpdate({
+                      permaMemories: curated,
+                      lastPassiveSyncAt: new Date().toISOString(),
+                    });
+                  }
                 }}
               />
             </div>
@@ -1469,10 +1502,13 @@ export const ProfilePanel: React.FC<ProfilePanelProps> = ({
                 <PermaMemoryPanel
                   chat={chat}
                   todayDate={getAppDateKey(settings)}
-                  onUpdatePermaMemories={(items, dismissedKeys) =>
+                  settings={settings}
+                  userProfile={userProfile}
+                  onUpdatePermaMemories={(items, dismissedKeys, lastPassiveSyncAt) =>
                     onUpdate({
                       permaMemories: items,
                       ...(dismissedKeys !== undefined ? { dismissedPermaKeys: dismissedKeys } : {}),
+                      ...(lastPassiveSyncAt !== undefined ? { lastPassiveSyncAt } : {}),
                     })
                   }
                 />

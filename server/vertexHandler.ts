@@ -1,5 +1,6 @@
 import { personaLanguageInstruction } from '../utils/personaLanguage';
 import { buildSessionMemoryExtractorPrompt, buildYesterdayReviewPrompt } from '../utils/sessionMemory';
+import { buildPassiveConsolidationPrompt } from '../utils/permaMemory';
 import { fetchRemoteMedia } from './remoteMedia';
 import { GoogleGenAI } from '@google/genai';
 import { HumaneSettings, UserProfile, AppSettings, PersonaVoiceSettings, LastGeneratedImageContext } from '../types';
@@ -59,7 +60,7 @@ export interface ChatPayload {
 }
 
 export interface DiaryPayload {
-  kind?: 'call-summary' | 'session-memory' | 'yesterday-review';
+  kind?: 'call-summary' | 'session-memory' | 'yesterday-review' | 'passive-consolidation';
   persona: {
     name: string;
     role?: string;
@@ -87,6 +88,7 @@ export interface DiaryPayload {
     currentLocation: string;
     currentCompany: string;
     todayTimeline: string[];
+    activeMemoryDoc?: string;
     pendingTransition?: {
       destination: string;
       proposedBy: 'me' | 'other';
@@ -94,6 +96,7 @@ export interface DiaryPayload {
     };
     yesterdayDate?: string;
     yesterdaySummary?: string;
+    yesterdayActiveDoc?: string;
     userEditedAt?: string;
     userCorrectionNote?: string;
   };
@@ -102,11 +105,16 @@ export interface DiaryPayload {
     timeline: string[];
     location: string;
     company: string;
+    activeMemoryDoc?: string;
   };
+  activeDigest?: string;
+  dismissedPermaKeys?: string[];
   existingPermaMemories?: Array<{
+    id?: string;
     text: string;
     category?: string;
     eventDate?: string;
+    pinned?: boolean;
   }>;
 }
 
@@ -838,7 +846,7 @@ ${JSON.stringify(messageHistory)}`;
 }
 
 export async function handleVertexDiary(payload: DiaryPayload): Promise<{ ok: boolean; text?: string; error?: string }> {
-  const { persona, messageHistory, startDate, endDate, settings, userProfile, kind, sessionMemory, rolledOverFrom, existingPermaMemories } = payload;
+  const { persona, messageHistory, startDate, endDate, settings, userProfile, kind, sessionMemory, rolledOverFrom, existingPermaMemories, activeDigest, dismissedPermaKeys } = payload;
   const ai = getVertexClient();
   const companionName = userProfile?.name && userProfile.name !== 'You' ? userProfile.name : 'the user';
 
@@ -856,7 +864,7 @@ export async function handleVertexDiary(payload: DiaryPayload): Promise<{ ok: bo
         model: 'gemini-3.8-flash',
         contents: [{ role: 'user', parts: [{ text: prompt }] }],
         config: {
-          maxOutputTokens: 768,
+          maxOutputTokens: 1024,
           temperature: 0.2,
           responseMimeType: 'application/json',
         },
@@ -867,6 +875,41 @@ export async function handleVertexDiary(payload: DiaryPayload): Promise<{ ok: bo
       return { ok: false, error: 'Empty session memory response.' };
     } catch (err: any) {
       return { ok: false, error: err?.message || 'Session memory update failed.' };
+    }
+  }
+
+  if (kind === 'passive-consolidation') {
+    const prompt = buildPassiveConsolidationPrompt({
+      personaName: persona.name,
+      companionName,
+      todayDate: startDate,
+      activeDigest: activeDigest || '',
+      existingPermaMemories: (existingPermaMemories || []).map((p, idx) => ({
+        id: p.id || `pm-${idx}`,
+        text: p.text,
+        category: (p.category as any) || 'fact',
+        eventDate: p.eventDate,
+        pinned: p.pinned,
+        createdAt: '',
+      })),
+      dismissedPermaKeys: dismissedPermaKeys || [],
+    });
+    try {
+      const response = await ai.models.generateContent({
+        model: 'gemini-3.8-flash',
+        contents: [{ role: 'user', parts: [{ text: prompt }] }],
+        config: {
+          maxOutputTokens: 1024,
+          temperature: 0.2,
+          responseMimeType: 'application/json',
+        },
+      });
+      if (response && response.text) {
+        return { ok: true, text: response.text.trim() };
+      }
+      return { ok: false, error: 'Empty passive consolidation response.' };
+    } catch (err: any) {
+      return { ok: false, error: err?.message || 'Passive consolidation failed.' };
     }
   }
 
