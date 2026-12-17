@@ -375,15 +375,15 @@ RULES FOR ACTIVE MEMORY (STRUCTURED, CRISP, NON-BLOATED):
    - Proposal ("let's go to X") -> keep currentLocation, set "pendingTransition": {"destination":"...","proposedBy":"me","turnsObserved":1}.
    - Existing pendingTransition -> clear if declined, promote ONLY on confirmed arrival or 2-3 unopposed turns.
    - Explicit arrival ("we're at X") -> update currentLocation & set pendingTransition: null.
-3. Keep "todayTimeline" as 3-8 word chronological chips (max 12 items), merging onto existing steps seamlessly.
-4. "activeMemoryDoc": ALWAYS output clean structured Markdown (under 1450 chars total) using these exact section headings so both live conversation AI and long-term Passive Memory can retrieve context instantly:
+3. ACCUMULATION RULE (DO NOT ERASE EARLIER DAY EVENTS): Keep "todayTimeline" as chronological 3-8 word event chips (up to 24 items covering Morning -> Afternoon -> Evening -> Night). NEVER discard earlier activities from today when a new 20-message batch arrives — merge only exact duplicate chatter on the same beat and append all new activities chronologically so the entire day stays complete for Yesterday Freeze & Passive Memory.
+4. "activeMemoryDoc": ALWAYS output clean structured Markdown (under 2600 chars total) preserving earlier retained sections + newly added beats using these exact section headings so both live conversation AI and long-term Passive Memory can retrieve context instantly:
    ## SCENE
    - Location: <updated currentLocation>
    - Company: <updated currentCompany>
    - Vibe: <short present mood/activity phrase>
 
    ## EVENTS
-   - <chronological 3-10 word event beats merging earlier retained beats + new turns (max 6 bullets)>
+   - <chronological 3-12 word event beats keeping ALL earlier retained day activities + new turns (up to 18 bullets across the whole day)>
 
    ## PLANS & OPEN THREADS
    - <unresolved plans, promises, or topics mentioned today; drop completed ones (write "- None" only if none)>
@@ -435,7 +435,7 @@ INSTRUCTIONS:
 2. "endingLocation": Short label where Yesterday ended (User's cues first).
 3. "endingCompany": Short label ("With ${companionName} (together)" / "Alone (texting)").
 4. "pendingPlans": 0-4 ultra-brief unresolved plans carried into Today (e.g. "Call at 8 PM", "Biology exam today").
-5. "yesterdayActiveDoc": Produce clean structured Markdown for Yesterday (under 1300 chars) using sections ## SCENE, ## EVENTS, ## PLANS & OPEN THREADS, and ## NOTED INFO (with [Preference|Habit|Fact|Date|Promise|Milestone] bullets) so live chat & Passive Relationship Memory can retrieve yesterday's key details immediately.
+5. "yesterdayActiveDoc": Produce clean structured Markdown for Yesterday (under 2200 chars) preserving Yesterday's complete activity sequence and details using sections ## SCENE, ## EVENTS (up to 18 chronological beats), ## PLANS & OPEN THREADS, and ## NOTED INFO (with [Preference|Habit|Fact|Date|Promise|Milestone] bullets) so live chat & Passive Relationship Memory can retrieve yesterday's key details immediately.
 
 Return STRICT valid JSON only, no markdown fences:
 {"yesterdaySummary":"...","endingLocation":"...","endingCompany":"...","pendingPlans":["..."],"yesterdayActiveDoc":"..."}`;

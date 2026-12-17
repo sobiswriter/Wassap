@@ -6,10 +6,10 @@ import {
   type PermaMemoryCandidate,
 } from './permaMemory';
 
-const MAX_TIMELINE_STEPS = 12;
+const MAX_TIMELINE_STEPS = 24;
 export const ACTIVE_SYNC_MIN_MESSAGES = 20;
 export const ACTIVE_SYNC_COOLDOWN_MS = 2 * 60 * 1000;
-const MAX_ACTIVE_DOC_CHARS = 1600;
+const MAX_ACTIVE_DOC_CHARS = 2800;
 const TRANSITION_VERDICT_TURNS = 3;
 const SCENE_SHIFT_CUE_PATTERN = /\b(went|going|go to|headed|heading|arrived|reached|came|coming|left|leaving|staying|stay|meet|met|meeting|sitting|walked|walking|drove|driving|cafe|coffee|college|university|school|class|campus|library|gym|apartment|flat|house|home|room|kitchen|bedroom|living\s+room|balcony|rooftop|hostel|dorm|office|mall|park|restaurant|market|store|supermarket|shop|theater|cinema|movie|hospital|clinic|beach|station|airport|club|bar|party|studio|dinner|lunch|breakfast|bed|sleep|sleeping|wake|woke|study|studying|cook|cooking|eat|eating|watch|watching|play|playing|work|working|chill|chilling|hang\s+out|hanging\s+out|stopped\s+by|picked\s+up|alone|with you|with me|beside|next to|together|outside|indoors|train|bus|car|uber|cab)\b/i;
 const PERMA_CUE_PATTERN = /\b(birthday|bday|anniversary|exam|test|interview|flight|appointment|wedding|concert|deadline|promise|swear|remember\s+this|don'?t\s+forget|always\s+remember|favorite|favourite|allergic|allergy|born\s+on|tomorrow|next\s+(?:week|month|year|mon|tue|wed|thu|fri|sat|sun|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|on\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)|202\d-\d{2}-\d{2})\b/i;
@@ -535,10 +535,10 @@ export function getPendingActiveDelta(
     : -1;
   const maxIdx = Math.max(editIdx, aiIdx);
   const delta = maxIdx >= 0 ? active.slice(maxIdx + 1) : active;
-  if (!todayDate) return delta.slice(-80);
+  if (!todayDate) return delta.slice(-150);
   const normToday = normalizeDateKey(todayDate, '');
   const filtered = delta.filter(m => !m.date || normalizeDateKey(m.date, normToday) === normToday);
-  return filtered.slice(-80);
+  return filtered.slice(-150);
 }
 
 /** @deprecated Alias kept for callers migrating to incremental memory.md deltas */
@@ -789,15 +789,15 @@ RULES FOR STRUCTURED ACTIVE MEMORY (CRISP, SCANNABLE BY AI, NON-BLOATED):
    - Proposal ("let's go to X") -> keep currentLocation, set "pendingTransition": {"destination":"...","proposedBy":"me","turnsObserved":1}.
    - Existing pendingTransition -> clear if declined, promote ONLY on confirmed arrival or 2-3 unopposed turns.
    - Explicit arrival ("we're at X") -> update currentLocation & set pendingTransition: null.
-3. Keep "todayTimeline" as 3-8 word chronological chips (max 12 items), merging onto existing steps seamlessly.
-4. "activeMemoryDoc": ALWAYS output clean structured Markdown (under 1450 chars total) using these exact section headings so both live conversation AI and long-term Passive Memory can retrieve context instantly:
+3. ACCUMULATION RULE (DO NOT ERASE EARLIER DAY EVENTS): Keep "todayTimeline" as chronological 3-8 word event chips (up to 24 items covering Morning -> Afternoon -> Evening -> Night). NEVER discard earlier activities from today when a new 20-message batch arrives — merge only exact duplicate chatter on the same beat and append all new activities chronologically so the entire day stays complete for Yesterday Freeze & Passive Memory.
+4. "activeMemoryDoc": ALWAYS output clean structured Markdown (under 2600 chars total) preserving earlier retained sections + newly added beats using these exact section headings so both live conversation AI and long-term Passive Memory can retrieve context instantly:
    ## SCENE
    - Location: <updated currentLocation>
    - Company: <updated currentCompany>
    - Vibe: <short present mood/activity phrase>
 
    ## EVENTS
-   - <chronological 3-10 word event beats merging earlier retained beats + new turns (max 6 bullets)>
+   - <chronological 3-12 word event beats keeping ALL earlier retained day activities + new turns (up to 18 bullets across the whole day)>
 
    ## PLANS & OPEN THREADS
    - <unresolved plans, promises, or topics mentioned today; drop completed ones (write "- None" only if none)>
@@ -851,7 +851,7 @@ INSTRUCTIONS:
 2. "endingLocation": Short label where Yesterday ended (User's cues first).
 3. "endingCompany": Short label ("With ${companionName} (together)" / "Alone (texting)").
 4. "pendingPlans": 0-4 ultra-brief unresolved plans carried into Today (e.g. "Call at 8 PM", "Biology exam today").
-5. "yesterdayActiveDoc": Produce clean structured Markdown for Yesterday (under 1300 chars) using sections ## SCENE, ## EVENTS, ## PLANS & OPEN THREADS, and ## NOTED INFO (with [Preference|Habit|Fact|Date|Promise|Milestone] bullets) so live chat & Passive Relationship Memory can retrieve yesterday's key details immediately.
+5. "yesterdayActiveDoc": Produce clean structured Markdown for Yesterday (under 2200 chars) preserving Yesterday's complete activity sequence and details using sections ## SCENE, ## EVENTS (up to 18 chronological beats), ## PLANS & OPEN THREADS, and ## NOTED INFO (with [Preference|Habit|Fact|Date|Promise|Milestone] bullets) so live chat & Passive Relationship Memory can retrieve yesterday's key details immediately.
 
 Return STRICT valid JSON only, no markdown fences:
 {"yesterdaySummary":"...","endingLocation":"...","endingCompany":"...","pendingPlans":["..."],"yesterdayActiveDoc":"..."}`;
@@ -1189,7 +1189,7 @@ export function formatStructuredMemoryDoc(doc: Partial<StructuredActiveMemoryDoc
     sections.push(sceneLines.join('\n'));
   }
 
-  const cleanEvents = (doc.events || []).map((e) => stripListMarker(e)).filter((e) => e && !NONE_BULLET_PATTERN.test(e)).slice(-12);
+    const cleanEvents = (doc.events || []).map((e) => stripListMarker(e)).filter((e) => e && !NONE_BULLET_PATTERN.test(e)).slice(-20);
   if (cleanEvents.length > 0) {
     sections.push(`## EVENTS\n${cleanEvents.map((e) => `- ${compactTimelineText(e, 110)}`).join('\n')}`);
   }

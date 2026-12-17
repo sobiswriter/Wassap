@@ -859,3 +859,162 @@ test('runManualPassiveMemorySync chains Active Memory first when missing, and cu
   assert.equal(directRes.ok, true);
   assert.equal(directRes.chainedActiveUpdate, false);
 });
+
+test('multi-batch 20-message cycles retain >12 morning-to-night events and preserve yesterdayActiveDoc until Yesterday Freeze runs', () => {
+  // Simulate 3 full 20-message cycles on Day 1 producing 16 cumulative events
+  const morningDoc = formatStructuredMemoryDoc({
+    location: 'College Campus',
+    company: 'With Alex',
+    events: [
+      'Woke up and had toast',
+      'Rushed to morning bus',
+      'Attended Data Structures lecture',
+      'Grabbed tea in canteen',
+      'Met lab partner outside block B',
+      'Submitted physics lab file',
+    ],
+    notedInfo: ['[Habit] Drinks green tea before class'],
+  });
+
+  const day1Batch1 = mergeAiSessionMemoryResult(
+    {
+      todayDate: '2026-12-03',
+      currentLocation: 'College Campus',
+      currentCompany: 'With Alex',
+      todayTimeline: [],
+    },
+    JSON.stringify({
+      currentLocation: 'Blue Tokai Cafe',
+      currentCompany: 'With Alex',
+      pendingTransition: null,
+      todayTimeline: [
+        'Woke up and had toast',
+        'Rushed to morning bus',
+        'Attended Data Structures lecture',
+        'Grabbed tea in canteen',
+        'Met lab partner outside block B',
+        'Submitted physics lab file',
+        'Walked to Blue Tokai Cafe',
+        'Ordered iced latte together',
+      ],
+      activeMemoryDoc: morningDoc,
+    }),
+    'd1-20'
+  );
+
+  const eveningDoc = formatStructuredMemoryDoc({
+    location: 'Rooftop Diner',
+    company: 'With Alex',
+    vibe: 'Warm post-dinner walk home',
+    events: [
+      'Woke up and had toast',
+      'Rushed to morning bus',
+      'Attended Data Structures lecture',
+      'Grabbed tea in canteen',
+      'Met lab partner outside block B',
+      'Submitted physics lab file',
+      'Walked to Blue Tokai Cafe',
+      'Ordered iced latte together',
+      'Practiced guitar at hostel',
+      'Went to evening gym session',
+      'Shower and dressed for dinner',
+      'Met Alex at Rooftop Diner',
+      'Shared wood-fired margherita pizza',
+      'Strolled past lakeside park',
+      'Dropped Alex off at gate',
+      'Got back to apartment at midnight',
+    ],
+    plans: ['Revise OS deadlocks tomorrow morning'],
+    notedInfo: [
+      '[Habit] Drinks green tea before class',
+      '[Preference] Loves wood-fired margherita pizza',
+    ],
+  });
+
+  const day1Batch3 = mergeAiSessionMemoryResult(
+    day1Batch1,
+    JSON.stringify({
+      currentLocation: 'My Apartment',
+      currentCompany: 'Alone (texting)',
+      pendingTransition: null,
+      todayTimeline: [
+        'Woke up and had toast',
+        'Rushed to morning bus',
+        'Attended Data Structures lecture',
+        'Grabbed tea in canteen',
+        'Met lab partner outside block B',
+        'Submitted physics lab file',
+        'Walked to Blue Tokai Cafe',
+        'Ordered iced latte together',
+        'Practiced guitar at hostel',
+        'Went to evening gym session',
+        'Shower and dressed for dinner',
+        'Met Alex at Rooftop Diner',
+        'Shared wood-fired margherita pizza',
+        'Strolled past lakeside park',
+        'Dropped Alex off at gate',
+        'Got back to apartment at midnight',
+      ],
+      activeMemoryDoc: eveningDoc,
+    }),
+    'd1-60'
+  );
+
+  assert.equal(day1Batch3.todayTimeline.length, 16);
+  assert.equal(day1Batch3.todayTimeline[0], 'Woke up and had toast');
+  assert.equal(day1Batch3.todayTimeline[15], 'Got back to apartment at midnight');
+  assert.equal(parseStructuredMemoryDoc(day1Batch3.activeMemoryDoc).events.length, 16);
+
+  // Simulate midnight rollover triggered on chat-open BEFORE Day 2 turn 1 completes
+  const day1Msgs: Message[] = [
+    makeMsg('d1-60', 'me', 'Got home safe!', { date: '2026-12-03', timestamp: '23:50' }),
+    makeMsg('d1-61', 'other', 'Glad you reached home safe, also forgot to tell you my cat is named Milo!', {
+      date: '2026-12-03',
+      timestamp: '23:55',
+    }),
+  ];
+  const onOpenDay2 = applyLocalSessionUpdate(day1Batch3, day1Msgs, '2026-12-04', {
+    mode: 'auto',
+    companionName: 'Alex',
+    personaName: 'Maya',
+    completedTurnToday: false,
+  });
+  assert.equal(onOpenDay2.needsYesterdayFreeze, false);
+  assert.equal(onOpenDay2.memory.todayDate, '2026-12-04');
+  assert.equal(onOpenDay2.memory.activeMemoryDoc, '');
+  assert.match(onOpenDay2.memory.yesterdayActiveDoc || '', /Woke up and had toast/);
+  assert.match(onOpenDay2.memory.yesterdayActiveDoc || '', /Got back to apartment at midnight/);
+
+  // Now Day 2 turn 1 completes -> rollover already saved earlier, so rolledOverFrom fallback from yesterdayActiveDoc must feed Yesterday Review + unsynced tail d1-61!
+  const afterDay2Turn1 = applyLocalSessionUpdate(
+    onOpenDay2.memory,
+    [...day1Msgs, makeMsg('d2-1', 'me', 'Good morning!', { date: '2026-12-04', timestamp: '08:00' })],
+    '2026-12-04',
+    {
+      mode: 'auto',
+      companionName: 'Alex',
+      personaName: 'Maya',
+      completedTurnToday: true,
+    }
+  );
+  assert.equal(afterDay2Turn1.needsYesterdayFreeze, true);
+  assert.deepEqual(afterDay2Turn1.unsyncedYesterdayMessages.map((m) => m.id), ['d1-61']);
+
+  const yesterdayPrompt = buildYesterdayReviewPrompt({
+    personaName: 'Maya',
+    companionName: 'Alex',
+    yesterdayDate: '2026-12-03',
+    todayDate: '2026-12-04',
+    yesterdayMessages: afterDay2Turn1.unsyncedYesterdayMessages,
+    rolledOverFrom: afterDay2Turn1.rolledOverFrom || {
+      date: '2026-12-03',
+      timeline: [],
+      location: afterDay2Turn1.memory.currentLocation,
+      company: afterDay2Turn1.memory.currentCompany,
+      activeMemoryDoc: afterDay2Turn1.memory.yesterdayActiveDoc,
+    },
+  });
+  assert.match(yesterdayPrompt, /Woke up and had toast/);
+  assert.match(yesterdayPrompt, /Shared wood-fired margherita pizza/);
+  assert.match(yesterdayPrompt, /cat is named Milo/);
+});

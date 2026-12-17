@@ -1604,8 +1604,21 @@ const App: React.FC = () => {
           if (rolledFromDate) {
             try {
               const tailMsgs = localResult.unsyncedYesterdayMessages.length > 0
-                ? localResult.unsyncedYesterdayMessages
-                : localResult.yesterdayMessages.slice(-24);
+                ? localResult.unsyncedYesterdayMessages.slice(-80)
+                : localResult.yesterdayMessages.slice(-60);
+              // Even if date rollover already saved on chat-open before turn 1 completed,
+              // reconstruct yesterday's Active Memory doc so gemini-4-hydrogen always derives from it.
+              const rolledOverInput = localResult.rolledOverFrom || (
+                localResult.memory.yesterdayActiveDoc || localResult.memory.yesterdaySummary
+                  ? {
+                      date: rolledFromDate,
+                      timeline: [],
+                      location: localResult.memory.currentLocation || '',
+                      company: localResult.memory.currentCompany || '',
+                      activeMemoryDoc: localResult.memory.yesterdayActiveDoc || localResult.memory.yesterdaySummary,
+                    }
+                  : undefined
+              );
               const reviewRes = await runYesterdayMemoryReviewDetailed({
                 persona: {
                   name: initialChat.name,
@@ -1624,7 +1637,7 @@ const App: React.FC = () => {
                   isEvent: m.isEvent,
                   eventTitle: m.eventTitle,
                 })),
-                rolledOverFrom: localResult.rolledOverFrom,
+                rolledOverFrom: rolledOverInput,
                 userProfile: userRef.current,
                 settings: currentSettings,
               });
@@ -1819,9 +1832,14 @@ const App: React.FC = () => {
       });
     }
 
-    // 2. Arm 2-minute quiet cooldown ONLY once >= 20 unsynced messages (~10 interactions) accumulate
+    // 2. Arm 2-minute quiet cooldown ONLY once >= 20 unsynced messages (~10 interactions) accumulate.
+    // On a freshly opened session with no in-session activity timestamp yet, catch up after 10s quiet.
     if (localResult.shouldArmCooldown) {
-      scheduleActiveMemoryCooldownSync(chatId);
+      const hasRecentSessionActivity = Boolean(lastChatActivityAtRef.current[chatId]);
+      scheduleActiveMemoryCooldownSync(
+        chatId,
+        !options.completedTurnToday && !hasRecentSessionActivity ? 10000 : ACTIVE_SYNC_COOLDOWN_MS
+      );
     }
   }, [executeActivePassivePipeline, scheduleActiveMemoryCooldownSync]);
 
