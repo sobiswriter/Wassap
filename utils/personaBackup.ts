@@ -62,7 +62,7 @@ export function parsePersonaBackup(raw: unknown): PersonaBackupData['persona'] {
     if (!object(sm) || typeof sm.todayDate !== 'string' || typeof sm.currentLocation !== 'string' || typeof sm.currentCompany !== 'string' || !Array.isArray(sm.todayTimeline) || sm.todayTimeline.some((s: unknown) => typeof s !== 'string')) {
       return fail();
     }
-    fields(sm, ['activeMemoryDoc', 'yesterdayDate', 'yesterdaySummary', 'yesterdayActiveDoc', 'yesterdayReviewDate', 'yesterdayReviewSource', 'lastProcessedMessageId', 'lastAiSyncedMessageId', 'lastSyncedAt', 'lastSyncSource', 'userEditedAt', 'userEditedAfterMessageId', 'userCorrectionNote', 'updatedAt'], 'string');
+    fields(sm, ['activeMemoryDoc', 'yesterdayDate', 'yesterdaySummary', 'yesterdayActiveDoc', 'yesterdayReviewDate', 'yesterdayReviewSource', 'pendingPassiveActiveDoc', 'pendingPassiveSourceDate', 'lastProcessedMessageId', 'lastAiSyncedMessageId', 'lastSyncedAt', 'lastSyncSource', 'userEditedAt', 'userEditedAfterMessageId', 'userCorrectionNote', 'updatedAt'], 'string');
     if (sm.yesterdayReviewSource !== undefined && !['ai-hydrogen', 'local', 'user'].includes(sm.yesterdayReviewSource)) return fail();
     if (sm.yesterdayPendingPlans !== undefined && (!Array.isArray(sm.yesterdayPendingPlans) || sm.yesterdayPendingPlans.some((s: unknown) => typeof s !== 'string'))) return fail();
     if (sm.messagesSinceAiSync !== undefined && !Number.isFinite(sm.messagesSinceAiSync)) return fail();

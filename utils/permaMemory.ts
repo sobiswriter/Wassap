@@ -527,6 +527,10 @@ export function buildPassiveSourceDigest(
 ): string {
   if (!memory) return '';
   const parts: string[] = [];
+  if (memory.pendingPassiveActiveDoc?.trim()) {
+    parts.push(`=== ARCHIVED ACTIVE MEMORY (${memory.pendingPassiveSourceDate || 'recent'}) ===`);
+    parts.push(memory.pendingPassiveActiveDoc.trim());
+  }
   if (memory.yesterdayDate || memory.yesterdayActiveDoc || memory.yesterdaySummary) {
     parts.push(`=== YESTERDAY ACTIVE RECAP (${memory.yesterdayDate || 'recent'}) ===`);
     if (memory.yesterdayActiveDoc?.trim()) {
@@ -567,25 +571,18 @@ export function shouldRunPassiveConsolidation(args: {
   forceFromYesterdayFreeze?: boolean;
   nowMs?: number;
 }): boolean {
-  const { mode = 'auto', memory, todayDate, lastPassiveSyncAt, forceFromYesterdayFreeze = false, nowMs = Date.now() } = args;
+  const { mode = 'auto', memory, todayDate, forceFromYesterdayFreeze = false } = args;
   if (mode !== 'auto' || !memory) return false;
   const digest = buildPassiveSourceDigest(memory, todayDate);
   if (digest.length < 36) return false;
 
+  // Run automatically ONLY once per rollover / Yesterday Freeze (or pending skipped-day archive),
+  // rather than on mid-day timed cycles.
   if (forceFromYesterdayFreeze) {
     return true;
   }
 
-  const hasRichActiveToday = Boolean(
-    memory.activeMemoryDoc?.trim() ||
-    (memory.todayTimeline && memory.todayTimeline.length >= 3)
-  );
-  if (!hasRichActiveToday) return false;
-
-  if (!lastPassiveSyncAt) return true;
-  const lastMs = Date.parse(lastPassiveSyncAt);
-  if (Number.isNaN(lastMs)) return true;
-  return (nowMs - lastMs) >= PASSIVE_SYNC_COOLDOWN_MS;
+  return Boolean(memory.pendingPassiveActiveDoc?.trim() || memory.pendingPassiveSourceDate);
 }
 
 export function buildPassiveConsolidationPrompt(args: {
@@ -614,18 +611,19 @@ EXISTING PASSIVE RELATIONSHIP PROFILE (${existingPermaMemories.length}/${MAX_PER
 ${existingLines || '(Empty profile yet)'}
 ${dismissedBlock}
 
-WHAT TO CAPTURE OR UPDATE:
-- Habits & daily routines (sleep schedule, study/work rhythms, gym days, comfort rituals)
-- Personal & life info (hometown, college/job, family/pets, health/allergies, ongoing goals)
-- Preferences & sensitivities (favorite foods/drinks/music/movies, dislikes, stress triggers)
-- Meaningful dates & milestones (birthdays, anniversaries, exams, trips, interviews — resolve YYYY-MM-DD cleanly from ${todayDate})
-- Genuine relationship promises & unresolved plans worth following up on
+WHAT TO CAPTURE OR UPDATE (PERMANENT, TIME-INDEPENDENT FACTS ONLY):
+- Identity traits & core personality (values, insecurities, coping style, introversion/extroversion, love languages, deep quirks)
+- Origins & life background (hometown, roots, family members/pets, education/career field, languages spoken, lasting life direction)
+- Enduring interests, tastes & sensitivities (long-term hobbies, favorite music/artists/films/books/foods, lifelong dislikes, health/allergies)
+- Permanent recurring annual dates & major life milestones ONLY (birthdays, anniversaries, graduation, moving cities — use "recurrence": "yearly" for birthdays/anniversaries resolved cleanly from ${todayDate})
 
-ANTI-BLOAT & CURATION RULES:
-1. Keep every note ultra-short (under 115 chars) and natural — NEVER store temporary single-day chatter ("had tea at cafe") unless it reveals a recurring habit or personal fact.
-2. When an existing entry evolves or gets more specific (e.g. adds a concrete date or refined habit), put it in "updates" referencing its exact "id" instead of duplicating in "additions".
-3. When an unpinned, non-manual one-off plan/date from weeks ago has clearly passed or was replaced, list its "id" in "removals" to keep the archive crisp.
-4. Category guide: "fact" = personal/life info & habits; "preference" = likes/dislikes/allergies; "date" = birthdays/exams/trips; "promise" = commitments/plans; "milestone" = anniversaries/achievements.
+STRICT DURABILITY & ANTI-BLOAT GATE:
+1. SIX-MONTH TEST: Before adding ANY item, ask: "Will this still genuinely define ${companionName} or this bond 6+ months from now?" If NO — or if you are uncertain whether it was just a casual one-off remark — DO NOT add it.
+2. NEVER STORE TIME-GATED OR SHORT-TERM CHATTER: Reject classes, upcoming exams/tests/interviews/flights/appointments, daily routines/errands ("call mom at 8 PM", "lab report at 11 AM"), single hangouts/trips, dinner plans, or passing moods — short-term plans belong strictly inside 2-day Active Memory, never here.
+3. Keep every accepted note ultra-short (under 115 chars) and crisp.
+4. When an existing entry evolves or gains a permanent date/specificity, put it in "updates" referencing its exact "id" instead of duplicating in "additions".
+5. When an unpinned, non-manual temporary item from the past has clearly expired or is time-gated clutter, list its "id" in "removals" to keep the archive lean.
+6. Category guide: "fact" = origins, background, identity traits & health; "preference" = enduring interests, tastes, dislikes & allergies; "date" = birthdays & recurring annual dates; "promise" = lasting relationship vows/long-term commitments only; "milestone" = major permanent life events.
 
 Return STRICT valid JSON only, no markdown fences:
 {"additions":[{"text":"...","category":"fact|preference|date|promise|milestone","eventDate":"YYYY-MM-DD|null","recurrence":"none|yearly|monthly"}],"updates":[{"id":"...","text":"...","eventDate":"YYYY-MM-DD|null","recurrence":"none|yearly|monthly"}],"removals":["..."]}`;

@@ -321,17 +321,7 @@ test('Passive Relationship Memory curates strictly from Active Memory, enforces 
   assert.match(digest, /TODAY ACTIVE MEMORY/);
   assert.match(digest, /allergic to shrimp/);
 
-  // Cadence gate: runs on Yesterday Freeze, skips within 18h mid-day unless elapsed
-  assert.equal(
-    shouldRunPassiveConsolidation({
-      mode: 'auto',
-      memory: activeState,
-      todayDate: '2026-12-04',
-      lastPassiveSyncAt: new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString(),
-      forceFromYesterdayFreeze: false,
-    }),
-    false
-  );
+  // Cadence gate: NO mid-day timed Passive triggers; runs automatically ONLY on Yesterday Freeze or skipped-day archive backlog
   assert.equal(
     shouldRunPassiveConsolidation({
       mode: 'auto',
@@ -340,7 +330,7 @@ test('Passive Relationship Memory curates strictly from Active Memory, enforces 
       lastPassiveSyncAt: new Date(Date.now() - PASSIVE_SYNC_COOLDOWN_MS - 60000).toISOString(),
       forceFromYesterdayFreeze: false,
     }),
-    true
+    false
   );
   assert.equal(
     shouldRunPassiveConsolidation({
@@ -352,6 +342,44 @@ test('Passive Relationship Memory curates strictly from Active Memory, enforces 
     }),
     true
   );
+
+  // Skipped-day archive protection: skipping 2+ days clears >1-day-old Yesterday from live scene,
+  // but stashes un-consolidated Active Memory in pendingPassiveActiveDoc so Passive never skips a day.
+  const skippedRoll = applyLocalSessionUpdate(
+    {
+      todayDate: '2026-12-01',
+      currentLocation: 'Jaipur',
+      currentCompany: 'With family',
+      todayTimeline: ['Shared hometown stories'],
+      activeMemoryDoc: '## NOTED INFO\n- [Fact] Grew up in Jaipur',
+    },
+    [makeMsg('skip-1', 'me', 'Hey I am back!', { date: '2026-12-05' })],
+    '2026-12-05',
+    { mode: 'auto', companionName: 'Alex', personaName: 'Maya', completedTurnToday: true }
+  );
+  assert.equal(skippedRoll.memory.yesterdayDate, undefined);
+  assert.equal(skippedRoll.memory.activeMemoryDoc, '');
+  assert.match(skippedRoll.memory.pendingPassiveActiveDoc || '', /Grew up in Jaipur/);
+  assert.equal(skippedRoll.needsPassiveRolloverCheck, true);
+  assert.equal(
+    shouldRunPassiveConsolidation({
+      mode: 'auto',
+      memory: skippedRoll.memory,
+      todayDate: '2026-12-05',
+      forceFromYesterdayFreeze: false,
+    }),
+    true
+  );
+  assert.match(buildPassiveSourceDigest(skippedRoll.memory, '2026-12-05'), /Grew up in Jaipur/);
+
+  const strictPrompt = buildPassiveConsolidationPrompt({
+    personaName: 'Maya',
+    companionName: 'Alex',
+    todayDate: '2026-12-05',
+    activeDigest: buildPassiveSourceDigest(skippedRoll.memory, '2026-12-05'),
+  });
+  assert.match(strictPrompt, /SIX-MONTH TEST/);
+  assert.match(strictPrompt, /NEVER STORE TIME-GATED/);
 
   const existingPerma: PermaMemoryItem[] = [
     {

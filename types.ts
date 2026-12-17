@@ -77,6 +77,8 @@ export interface SessionMemoryState {
   yesterdayReviewDate?: string;
   yesterdayReviewSource?: 'ai-hydrogen' | 'local' | 'user';
   yesterdayPendingPlans?: string[];
+  pendingPassiveActiveDoc?: string;
+  pendingPassiveSourceDate?: string;
   lastProcessedMessageId?: string;
   lastAiSyncedMessageId?: string;
   messagesSinceAiSync?: number;

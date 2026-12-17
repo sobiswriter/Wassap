@@ -254,7 +254,7 @@ export const PermaMemoryPanel: React.FC<PermaMemoryPanelProps> = ({
               {chat.name}&apos;s Passive Memory ({items.length}/28)
             </div>
             <p className="text-[11px] text-secondary leading-snug">
-              Curated 1–2x/day strictly from Active Memory notes. Injected naturally &amp; searchable via @rem.
+              Updated once daily at rollover strictly from Active Memory (enduring traits, origins, interests &amp; key dates · @rem).
             </p>
           </div>
         </div>

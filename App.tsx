@@ -1571,7 +1571,7 @@ const App: React.FC = () => {
 
   const executeActivePassivePipeline = React.useCallback(async (
     chatId: string,
-    opts: { runYesterdayFreeze?: boolean; runActiveDelta?: boolean; completedTurnToday?: boolean }
+    opts: { runYesterdayFreeze?: boolean; runPassiveCheck?: boolean; runActiveDelta?: boolean; completedTurnToday?: boolean }
   ) => {
     const currentSettings = settingsRef.current;
     if (currentSettings.sessionMemoryEnabled === false) return;
@@ -1715,9 +1715,13 @@ const App: React.FC = () => {
           }
         }
 
-        // Stage C: Passive Long-Term Relationship Memory (strictly built FROM Active Memory, 1-2x per 1-2 days)
+        // Stage C: Passive Long-Term Relationship Memory (strictly built FROM Active Memory once per rollover / skipped-day backlog)
         const latestForPassive = chatsRef.current.find(c => c.id === chatId);
-        if (latestForPassive && !latestForPassive.isGroup && (frozeYesterdayThisPass || updatedActiveThisPass)) {
+        const shouldAttemptPassive =
+          frozeYesterdayThisPass ||
+          Boolean(opts.runPassiveCheck) ||
+          Boolean(localResult.needsPassiveRolloverCheck);
+        if (latestForPassive && !latestForPassive.isGroup && shouldAttemptPassive) {
           const runPassive = shouldRunPassiveConsolidation({
             mode: 'auto',
             memory: latestForPassive.sessionMemory,
@@ -1746,7 +1750,7 @@ const App: React.FC = () => {
               if (latestAfterPassive) {
                 const curated = curatePassiveMemoryResult(latestAfterPassive.permaMemories, passiveRes.text, {
                   dismissedKeys: latestAfterPassive.dismissedPermaKeys,
-                  defaultSource: frozeYesterdayThisPass ? 'auto-rollover' : 'auto-acute',
+                  defaultSource: 'auto-rollover',
                   todayDate,
                 });
                 const nowIso = new Date().toISOString();
@@ -1754,11 +1758,26 @@ const App: React.FC = () => {
                   ...c,
                   permaMemories: curated,
                   lastPassiveSyncAt: nowIso,
+                  sessionMemory: c.sessionMemory ? {
+                    ...c.sessionMemory,
+                    pendingPassiveActiveDoc: undefined,
+                    pendingPassiveSourceDate: undefined,
+                  } : c.sessionMemory,
                 } : c));
               }
             } else if (passiveRes.error) {
               console.warn('Passive relationship memory skipped:', passiveRes.error);
             }
+          } else if (latestForPassive.sessionMemory && (latestForPassive.sessionMemory.pendingPassiveActiveDoc || latestForPassive.sessionMemory.pendingPassiveSourceDate)) {
+            // Digest had < 36 chars (no substantive active facts to review); clear pending backlog flag cleanly.
+            commitChatUpdate(prev => prev.map(c => c.id === chatId && c.sessionMemory ? {
+              ...c,
+              sessionMemory: {
+                ...c.sessionMemory,
+                pendingPassiveActiveDoc: undefined,
+                pendingPassiveSourceDate: undefined,
+              },
+            } : c));
           }
         }
       } catch (err) {
@@ -1823,10 +1842,11 @@ const App: React.FC = () => {
     if (provider === 'vertex' && !currentSettings.isVertexUnlocked) return;
     if (provider === 'studio' && !currentSettings.apiKey) return;
 
-    // 1. After the first chat turn of a new day completes, run Yesterday Recap + Freeze + Passive curation
-    if (localResult.needsYesterdayFreeze && options.completedTurnToday) {
+    // 1. After the first chat turn of a new day completes, run Yesterday Freeze + once-daily Passive curation (including any skipped-day archive)
+    if ((localResult.needsYesterdayFreeze || localResult.needsPassiveRolloverCheck) && options.completedTurnToday) {
       void executeActivePassivePipeline(chatId, {
-        runYesterdayFreeze: true,
+        runYesterdayFreeze: localResult.needsYesterdayFreeze,
+        runPassiveCheck: localResult.needsPassiveRolloverCheck,
         runActiveDelta: false,
         completedTurnToday: true,
       });

@@ -130,6 +130,8 @@ export function rolloverSessionMemory(
 
   if (diffDays === 1) {
     const localYesterday = buildLocalYesterdaySummary(prevTimeline, prevLocation, prevCompany);
+    const yesterdayDocToCarry = existing.activeMemoryDoc || existing.yesterdayActiveDoc;
+    const hasRolloverSubstance = Boolean(yesterdayDocToCarry?.trim() || localYesterday);
     return {
       memory: {
         todayDate: normalizedToday,
@@ -140,10 +142,14 @@ export function rolloverSessionMemory(
         pendingTransition: undefined,
         yesterdayDate: normalizedPrev,
         yesterdaySummary: localYesterday || existing.yesterdaySummary,
-        yesterdayActiveDoc: existing.activeMemoryDoc || existing.yesterdayActiveDoc,
+        yesterdayActiveDoc: yesterdayDocToCarry,
         yesterdayReviewDate: undefined,
         yesterdayReviewSource: undefined,
         yesterdayPendingPlans: undefined,
+        pendingPassiveActiveDoc: existing.pendingPassiveActiveDoc,
+        pendingPassiveSourceDate: hasRolloverSubstance
+          ? normalizedPrev
+          : existing.pendingPassiveSourceDate,
         lastProcessedMessageId: existing.lastProcessedMessageId,
         lastAiSyncedMessageId: existing.lastAiSyncedMessageId,
         messagesSinceAiSync: 0,
@@ -160,10 +166,29 @@ export function rolloverSessionMemory(
         timeline: prevTimeline,
         location: prevLocation,
         company: prevCompany,
-        activeMemoryDoc: existing.activeMemoryDoc || existing.yesterdayActiveDoc,
+        activeMemoryDoc: yesterdayDocToCarry,
       },
     };
   }
+
+  // Skipped 2+ days (diffDays > 1): keep the live 2-day roleplay scene clean,
+  // but stash any un-consolidated Active Memory so Passive Memory never skips a day.
+  const missedParts: string[] = [];
+  if (diffDays > 1) {
+    if (existing.pendingPassiveActiveDoc?.trim()) {
+      missedParts.push(existing.pendingPassiveActiveDoc.trim());
+    }
+    if (existing.yesterdayActiveDoc?.trim() && existing.yesterdayReviewDate !== existing.yesterdayDate) {
+      missedParts.push(existing.yesterdayActiveDoc.trim());
+    }
+    const prevActiveSnapshot =
+      existing.activeMemoryDoc?.trim() ||
+      buildLocalYesterdaySummary(prevTimeline, prevLocation, prevCompany);
+    if (prevActiveSnapshot) {
+      missedParts.push(prevActiveSnapshot);
+    }
+  }
+  const combinedPendingArchive = missedParts.join('\n\n').slice(0, MAX_ACTIVE_DOC_CHARS).trim();
 
   return {
     memory: {
@@ -179,6 +204,8 @@ export function rolloverSessionMemory(
       yesterdayReviewDate: undefined,
       yesterdayReviewSource: undefined,
       yesterdayPendingPlans: undefined,
+      pendingPassiveActiveDoc: diffDays < 0 ? existing.pendingPassiveActiveDoc : (combinedPendingArchive || undefined),
+      pendingPassiveSourceDate: diffDays < 0 ? existing.pendingPassiveSourceDate : (combinedPendingArchive ? normalizedPrev : undefined),
       lastProcessedMessageId: existing.lastProcessedMessageId,
       lastAiSyncedMessageId: existing.lastAiSyncedMessageId,
       messagesSinceAiSync: 0,
@@ -512,6 +539,7 @@ export interface LocalSessionUpdateResult {
   unsyncedYesterdayMessages: Message[];
   shouldArmCooldown: boolean;
   needsYesterdayFreeze: boolean;
+  needsPassiveRolloverCheck: boolean;
   /** @deprecated Legacy alias kept for compatibility; reflects cooldown eligibility (>= 20 unsynced messages) */
   shouldAiSync: boolean;
   /** @deprecated Legacy alias kept for compatibility */
@@ -617,8 +645,13 @@ export function applyLocalSessionUpdate(
     firstTurnCompletedToday &&
     (yesterdayMessages.length >= 2 || Boolean(memory.yesterdayActiveDoc || memory.yesterdaySummary))
   );
+  const hasPendingPassiveBacklog = Boolean(
+    mode === 'auto' &&
+    firstTurnCompletedToday &&
+    (memory.pendingPassiveActiveDoc?.trim() || memory.pendingPassiveSourceDate)
+  );
 
-  if (localUnprocessed.length === 0 && pendingActiveDelta.length === 0 && !rollover.rolledOver && !needsYesterdayFreeze) {
+  if (localUnprocessed.length === 0 && pendingActiveDelta.length === 0 && !rollover.rolledOver && !needsYesterdayFreeze && !hasPendingPassiveBacklog) {
     return {
       memory,
       unprocessedMessages: [],
@@ -629,6 +662,7 @@ export function applyLocalSessionUpdate(
       shouldArmCooldown: false,
       shouldAiSync: false,
       needsYesterdayFreeze: false,
+      needsPassiveRolloverCheck: false,
       needsYesterdayAiReview: false,
       rolledOverFrom: rollover.rolledOverFrom,
     };
@@ -715,10 +749,16 @@ export function applyLocalSessionUpdate(
       shouldArmCooldown: false,
       shouldAiSync: false,
       needsYesterdayFreeze: false,
+      needsPassiveRolloverCheck: false,
       needsYesterdayAiReview: false,
       rolledOverFrom: rollover.rolledOverFrom,
     };
   }
+
+  const finalNeedsPassiveRollover = Boolean(
+    finalNeedsYesterdayFreeze ||
+    (finalFirstTurnCompletedToday && (memory.pendingPassiveActiveDoc?.trim() || memory.pendingPassiveSourceDate))
+  );
 
   const nonCallPendingCount = pendingActiveDelta.filter(m => !m.call).length;
   const shouldArmCooldown = nonCallPendingCount >= ACTIVE_SYNC_MIN_MESSAGES;
@@ -737,6 +777,7 @@ export function applyLocalSessionUpdate(
     shouldArmCooldown,
     shouldAiSync: shouldArmCooldown,
     needsYesterdayFreeze: finalNeedsYesterdayFreeze,
+    needsPassiveRolloverCheck: finalNeedsPassiveRollover,
     needsYesterdayAiReview: finalNeedsYesterdayFreeze,
     rolledOverFrom: rollover.rolledOverFrom,
   };
