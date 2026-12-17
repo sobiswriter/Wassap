@@ -1273,7 +1273,9 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
     messageId: string;
     text: string;
     category: PermaMemoryCategory;
+    tier: 'permanent' | 'temporary';
     eventDate: string;
+    eventTime: string;
     recurrence: PermaMemoryRecurrence;
     pinned: boolean;
   } | null>(null);
@@ -1617,6 +1619,36 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
               className="w-full bg-[#f0f2f5] dark:bg-[#202c33] border app-border focus:border-[#00a884] rounded-xl p-3 text-sm text-primary outline-none resize-none"
             />
 
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => setPermaCaptureDraft(prev => prev ? { ...prev, tier: 'permanent' } : prev)}
+                className={`min-h-[38px] px-2.5 py-1.5 rounded-xl text-xs font-semibold border transition-colors ${
+                  permaCaptureDraft.tier === 'permanent'
+                    ? 'bg-[#00a884] text-white border-[#00a884]'
+                    : 'bg-[#f0f2f5] dark:bg-[#202c33] text-secondary app-border hover:text-primary'
+                }`}
+              >
+                Permanent Core
+              </button>
+              <button
+                type="button"
+                onClick={() => setPermaCaptureDraft(prev => prev ? {
+                  ...prev,
+                  tier: 'temporary',
+                  recurrence: 'none',
+                  eventDate: prev.eventDate || getAppDateKey(settings),
+                } : prev)}
+                className={`min-h-[38px] px-2.5 py-1.5 rounded-xl text-xs font-semibold border transition-colors ${
+                  permaCaptureDraft.tier === 'temporary'
+                    ? 'bg-amber-500 text-white border-amber-500'
+                    : 'bg-[#f0f2f5] dark:bg-[#202c33] text-secondary app-border hover:text-primary'
+                }`}
+              >
+                Temporary Reminder
+              </button>
+            </div>
+
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
               <div>
                 <label className="block text-[11px] font-semibold uppercase tracking-wider text-secondary mb-1">
@@ -1637,7 +1669,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
               </div>
               <div>
                 <label className="block text-[11px] font-semibold uppercase tracking-wider text-secondary mb-1">
-                  Date (Optional)
+                  {permaCaptureDraft.tier === 'temporary' ? 'Schedule Date (Required)' : 'Date (Optional)'}
                 </label>
                 <input
                   aria-label="Date"
@@ -1647,23 +1679,45 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
                   className="w-full min-h-[42px] bg-[#f0f2f5] dark:bg-[#202c33] border app-border focus:border-[#00a884] rounded-xl px-2.5 text-xs text-primary outline-none"
                 />
               </div>
-              <div>
-                <label className="block text-[11px] font-semibold uppercase tracking-wider text-secondary mb-1">
-                  Repeat
-                </label>
-                <select
-                  aria-label="Repeat"
-                  value={permaCaptureDraft.recurrence}
-                  disabled={!permaCaptureDraft.eventDate}
-                  onChange={(e) => setPermaCaptureDraft(prev => prev ? { ...prev, recurrence: e.target.value as PermaMemoryRecurrence } : prev)}
-                  className="w-full min-h-[42px] bg-[#f0f2f5] dark:bg-[#202c33] border app-border focus:border-[#00a884] rounded-xl px-2.5 text-xs text-primary outline-none disabled:opacity-50"
-                >
-                  <option value="none">One-time</option>
-                  <option value="yearly">Yearly</option>
-                  <option value="monthly">Monthly</option>
-                </select>
-              </div>
+              {permaCaptureDraft.tier === 'temporary' ? (
+                <div>
+                  <label className="block text-[11px] font-semibold uppercase tracking-wider text-secondary mb-1">
+                    Time (Optional)
+                  </label>
+                  <input
+                    aria-label="Time"
+                    type="text"
+                    maxLength={24}
+                    placeholder="e.g. 11:00 AM"
+                    value={permaCaptureDraft.eventTime}
+                    onChange={(e) => setPermaCaptureDraft(prev => prev ? { ...prev, eventTime: e.target.value } : prev)}
+                    className="w-full min-h-[42px] bg-[#f0f2f5] dark:bg-[#202c33] border app-border focus:border-[#00a884] rounded-xl px-2.5 text-xs text-primary outline-none"
+                  />
+                </div>
+              ) : (
+                <div>
+                  <label className="block text-[11px] font-semibold uppercase tracking-wider text-secondary mb-1">
+                    Repeat
+                  </label>
+                  <select
+                    aria-label="Repeat"
+                    value={permaCaptureDraft.recurrence}
+                    disabled={!permaCaptureDraft.eventDate}
+                    onChange={(e) => setPermaCaptureDraft(prev => prev ? { ...prev, recurrence: e.target.value as PermaMemoryRecurrence } : prev)}
+                    className="w-full min-h-[42px] bg-[#f0f2f5] dark:bg-[#202c33] border app-border focus:border-[#00a884] rounded-xl px-2.5 text-xs text-primary outline-none disabled:opacity-50"
+                  >
+                    <option value="none">One-time</option>
+                    <option value="yearly">Yearly</option>
+                    <option value="monthly">Monthly</option>
+                  </select>
+                </div>
+              )}
             </div>
+            {permaCaptureDraft.tier === 'temporary' && (
+              <p className="text-[11px] text-amber-600 dark:text-amber-400">
+                Auto-deletes once the scheduled date passes so permanent memory stays clean.
+              </p>
+            )}
 
             <label className="inline-flex items-center gap-2 min-h-[40px] text-xs text-primary cursor-pointer select-none">
               <input
@@ -1685,7 +1739,10 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
               </button>
               <button
                 type="button"
-                disabled={normalizePermaMemoryText(permaCaptureDraft.text).length < 4}
+                disabled={
+                  normalizePermaMemoryText(permaCaptureDraft.text).length < 4 ||
+                  (permaCaptureDraft.tier === 'temporary' && !/^\d{4}-\d{2}-\d{2}$/.test(permaCaptureDraft.eventDate.trim()))
+                }
                 onClick={() => {
                   const cleanText = normalizePermaMemoryText(permaCaptureDraft.text).slice(0, 180);
                   if (cleanText.length < 4) return;
@@ -1693,12 +1750,16 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
                   const cleanDate = /^\d{4}-\d{2}-\d{2}$/.test(permaCaptureDraft.eventDate.trim())
                     ? permaCaptureDraft.eventDate.trim()
                     : undefined;
+                  if (permaCaptureDraft.tier === 'temporary' && !cleanDate) return;
+                  const cleanTime = permaCaptureDraft.eventTime.replace(/\s+/g, ' ').trim().slice(0, 24);
                   onSavePermaMemory(chat.id, {
                     id: `perma-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
                     text: cleanText,
                     category: permaCaptureDraft.category,
+                    ...(permaCaptureDraft.tier === 'temporary' ? { tier: 'temporary' as const } : {}),
                     eventDate: cleanDate,
-                    recurrence: cleanDate ? permaCaptureDraft.recurrence : 'none',
+                    ...(permaCaptureDraft.tier === 'temporary' && cleanTime ? { eventTime: cleanTime } : {}),
+                    recurrence: permaCaptureDraft.tier === 'temporary' ? 'none' : (cleanDate ? permaCaptureDraft.recurrence : 'none'),
                     source: 'pin',
                     sourceMessageId: permaCaptureDraft.messageId,
                     pinned: permaCaptureDraft.pinned,
@@ -1711,7 +1772,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
                 className="inline-flex items-center gap-1.5 min-h-[42px] px-4 py-2 rounded-xl bg-[#00a884] hover:bg-[#008f6f] disabled:opacity-50 text-white text-xs font-semibold"
               >
                 <BookmarkPlus size={15} />
-                <span>Save Forever</span>
+                <span>{permaCaptureDraft.tier === 'temporary' ? 'Save Reminder' : 'Save Forever'}</span>
               </button>
             </div>
           </div>
@@ -1808,6 +1869,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
                       setPermaCaptureDraft({
                         messageId: msg.id,
                         ...draft,
+                        eventTime: '',
                         pinned: true,
                       });
                     }

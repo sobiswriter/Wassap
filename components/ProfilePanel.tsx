@@ -7,7 +7,7 @@ import {
 } from 'lucide-react';
 import { Chat, ClearChatMemoryOptions, MemoryBubble, PermaMemoryItem, PersonaSchedule, PersonaScheduleBlock, PersonaTemplate, AppSettings, PersonaVoiceSettings, VoiceNoteFrequency, CustomVoiceItem, PersonaBackupData, UserProfile } from '../types';
 import { PermaMemoryPanel } from './PermaMemoryPanel';
-import { curatePassiveMemoryResult, shouldRunPassiveConsolidation } from '../utils/permaMemory';
+import { curatePassiveMemoryResult, pruneExpiredTemporaryPermaMemories, shouldRunPassiveConsolidation } from '../utils/permaMemory';
 import { ClearChatMemoryOptionsBox } from './ClearChatMemoryOptionsBox';
 import { ConfirmationModal } from './ConfirmationModal';
 import { formatDateRangeLabel, getDaysBetween, getLocalDateKey, normalizeDateKey, getAppNow, getAppDateKey } from '../utils/dates';
@@ -1487,11 +1487,14 @@ export const ProfilePanel: React.FC<ProfilePanelProps> = ({
                   <h4 className="text-[calc(var(--msg-font-size)+0.5px)] text-primary font-medium truncate">
                     Sentience: Passive Memory
                   </h4>
-                  {(chat.permaMemories?.length || 0) > 0 && (
-                    <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-[#00a884]/15 text-[#00a884] shrink-0">
-                      {chat.permaMemories!.length}
-                    </span>
-                  )}
+                  {(() => {
+                    const activeCount = pruneExpiredTemporaryPermaMemories(chat.permaMemories, getAppDateKey(settings)).items.length;
+                    return activeCount > 0 ? (
+                      <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-[#00a884]/15 text-[#00a884] shrink-0">
+                        {activeCount}
+                      </span>
+                    ) : null;
+                  })()}
                 </div>
               </div>
               {showPermaMemory ? <ChevronDown size={20} className="text-secondary shrink-0" /> : <ChevronRight size={20} className="text-secondary shrink-0" />}

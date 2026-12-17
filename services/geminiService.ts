@@ -1888,11 +1888,14 @@ export const runPassiveConsolidationDetailed = async (params: {
           startDate: todayDate,
           endDate: todayDate,
           activeDigest,
-          existingPermaMemories: existingPermaMemories.slice(0, 30).map(p => ({
+          existingPermaMemories: existingPermaMemories.slice(0, 44).map(p => ({
             id: p.id,
             text: p.text,
             category: p.category,
+            tier: p.tier,
             eventDate: p.eventDate,
+            eventTime: p.eventTime,
+            expiresAfterDate: p.expiresAfterDate,
             pinned: p.pinned,
           })),
           dismissedPermaKeys: dismissedPermaKeys.slice(0, 20),

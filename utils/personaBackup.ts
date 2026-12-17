@@ -77,7 +77,8 @@ export function parsePersonaBackup(raw: unknown): PersonaBackupData['persona'] {
     for (const item of data.permaMemories) {
       if (!object(item) || typeof item.id !== 'string' || typeof item.text !== 'string' || typeof item.category !== 'string' || typeof item.createdAt !== 'string') return fail();
       if (!['date', 'promise', 'fact', 'preference', 'milestone'].includes(item.category)) return fail();
-      fields(item, ['eventDate', 'recurrence', 'source', 'sourceMessageId', 'updatedAt'], 'string');
+      fields(item, ['tier', 'eventDate', 'eventTime', 'expiresAfterDate', 'recurrence', 'source', 'sourceMessageId', 'updatedAt'], 'string');
+      if (item.tier !== undefined && !['permanent', 'temporary'].includes(item.tier)) return fail();
       if (item.recurrence !== undefined && !['none', 'yearly', 'monthly'].includes(item.recurrence)) return fail();
       fields(item, ['pinned'], 'boolean');
     }

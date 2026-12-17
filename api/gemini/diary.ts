@@ -76,7 +76,10 @@ interface DiaryPayload {
     id?: string;
     text: string;
     category?: string;
+    tier?: 'permanent' | 'temporary';
     eventDate?: string;
+    eventTime?: string;
+    expiresAfterDate?: string;
     pinned?: boolean;
   }>;
 }
@@ -450,38 +453,62 @@ function buildPassiveConsolidationPrompt(args: {
   dismissedPermaKeys?: string[];
 }): string {
   const { personaName, companionName, todayDate, activeDigest, existingPermaMemories = [], dismissedPermaKeys = [] } = args;
-  const existingLines = existingPermaMemories.slice(0, 28).map((item, idx) =>
-    `- id=${item.id || `pm-${idx}`} [${item.category || 'fact'}${item.eventDate ? ` · ${item.eventDate}` : ''}${item.pinned ? ' · PINNED' : ''}]: ${item.text}`
+  const activeExisting = (existingPermaMemories || []).filter((item) => {
+    if (item.tier !== 'temporary') return true;
+    const cutoff = item.expiresAfterDate || item.eventDate;
+    if (cutoff && /^\d{4}-\d{2}-\d{2}$/.test(cutoff) && cutoff < todayDate) return false;
+    return true;
+  });
+  const permExisting = activeExisting.filter((item) => item.tier !== 'temporary');
+  const tempExisting = activeExisting.filter((item) => item.tier === 'temporary');
+
+  const permLines = permExisting.slice(0, 28).map((item, idx) =>
+    `- id=${item.id || `pm-${idx}`} [PERMANENT · ${item.category || 'fact'}${item.eventDate ? ` · ${item.eventDate}` : ''}${item.pinned ? ' · PINNED' : ''}]: ${item.text}`
+  ).join('\n');
+  const tempLines = tempExisting.slice(0, 16).map((item, idx) =>
+    `- id=${item.id || `tmp-${idx}`} [TEMPORARY · ${item.eventDate || 'undated'}${item.eventTime ? ` @ ${item.eventTime}` : ''}${item.expiresAfterDate ? ` (until ${item.expiresAfterDate})` : ''}]: ${item.text}`
   ).join('\n');
   const dismissedBlock = dismissedPermaKeys.length > 0
     ? `\nDO NOT RE-ADD USER-DELETED TOPICS: ${dismissedPermaKeys.slice(0, 15).join(', ')}`
     : '';
   return `You are the Passive Relationship Memory Curator for "${personaName}" & "${companionName}" (Today: ${todayDate}).
-Read ONLY the structured Active Memory Notes below (never raw chat transcripts) and maintain a lean, crisp, deeply human long-term relationship archive (max 28 facts total — NEVER bloat!).
+Read ONLY the structured Active Memory Notes below (never raw chat transcripts) and maintain TWO strictly structured memory tiers:
+1) PERMANENT CORE ARCHIVE (max 28 facts): enduring, time-independent traits & permanent dates.
+2) TEMPORARY DATED SCHEDULE (max 16 reminders): concrete time-bound upcoming events/deadlines/plans that auto-delete once their date passes.
 
 STRUCTURED ACTIVE MEMORY INPUT:
 ${activeDigest}
 
-EXISTING PASSIVE RELATIONSHIP PROFILE (${existingPermaMemories.length}/28):
-${existingLines || '(Empty profile yet)'}
+EXISTING PERMANENT CORE (${permExisting.length}/28):
+${permLines || '(Empty permanent archive yet)'}
+
+EXISTING TEMPORARY DATED SCHEDULE (${tempExisting.length}/16):
+${tempLines || '(No upcoming temporary reminders)'}
 ${dismissedBlock}
 
-WHAT TO CAPTURE OR UPDATE (PERMANENT, TIME-INDEPENDENT FACTS ONLY):
-- Identity traits & core personality (values, insecurities, coping style, introversion/extroversion, love languages, deep quirks)
-- Origins & life background (hometown, roots, family members/pets, education/career field, languages spoken, lasting life direction)
-- Enduring interests, tastes & sensitivities (long-term hobbies, favorite music/artists/films/books/foods, lifelong dislikes, health/allergies)
-- Permanent recurring annual dates & major life milestones ONLY (birthdays, anniversaries, graduation, moving cities — use "recurrence": "yearly" for birthdays/anniversaries resolved cleanly from ${todayDate})
+TIER 1 — PERMANENT ("tier": "permanent") — STRICT 6-MONTH TEST:
+- Capture ONLY things that will still matter 6+ months from now:
+  * Identity traits & core personality (values, coping style, deep quirks, love languages)
+  * Origins & background (hometown, family/pets, career/degree field, languages spoken)
+  * Enduring interests, tastes & health/allergies (favorite music/drinks/films, lifelong dislikes)
+  * Permanent recurring annual dates & major milestones (birthdays, anniversaries, graduation — use "recurrence": "yearly")
+- NEVER put classes, exams, tests, lab deadlines, call/dinner errands, trips, or passing moods in "permanent"!
 
-STRICT DURABILITY & ANTI-BLOAT GATE:
-1. SIX-MONTH TEST: Before adding ANY item, ask: "Will this still genuinely define ${companionName} or this bond 6+ months from now?" If NO — or if you are uncertain whether it was just a casual one-off remark — DO NOT add it.
-2. NEVER STORE TIME-GATED OR SHORT-TERM CHATTER: Reject classes, upcoming exams/tests/interviews/flights/appointments, daily routines/errands ("call mom at 8 PM", "lab report at 11 AM"), single hangouts/trips, dinner plans, or passing moods — short-term plans belong strictly inside 2-day Active Memory, never here.
-3. Keep every accepted note ultra-short (under 115 chars) and crisp.
-4. When an existing entry evolves or gains a permanent date/specificity, put it in "updates" referencing its exact "id" instead of duplicating in "additions".
-5. When an unpinned, non-manual temporary item from the past has clearly expired or is time-gated clutter, list its "id" in "removals".
-6. Category guide: "fact" = origins, background, identity traits & health; "preference" = enduring interests, tastes, dislikes & allergies; "date" = birthdays & recurring annual dates; "promise" = lasting relationship vows/long-term commitments only; "milestone" = major permanent life events.
+TIER 2 — TEMPORARY DATED SCHEDULE ("tier": "temporary") — STRONGLY STRUCTURED:
+- Capture upcoming time-bound items strictly when a concrete date exists (or can be cleanly resolved relative to ${todayDate}):
+  * Upcoming exams, quizzes, lab reports, interviews, classes/lectures, appointments, single trips, promised calls/dinners/errands
+- EVERY temporary entry MUST set:
+  * "tier": "temporary"
+  * "eventDate": "YYYY-MM-DD" (REQUIRED — resolve "tomorrow", "Dec 20", "this Friday" into exact YYYY-MM-DD from ${todayDate}; skip vague undated remarks!)
+  * "eventTime": "HH:MM" or crisp time string if known (e.g. "11:00", "20:00", null if unknown)
+  * "expiresAfterDate": "YYYY-MM-DD" (null unless multi-day event like a 3-day trip ending later than eventDate)
+  * "recurrence": "none"
+- NEVER capture transient passing moods ("felt sleepy", "tired today") in EITHER tier!
+- When Active Memory shows an existing temporary reminder/errand was completed, canceled, or already passed before ${todayDate}, put its exact "id" in "removals".
+- Keep every note ultra-short (under 115 chars). When an existing item in either tier evolves (e.g., gets a time or refined date), use "updates" with its "id".
 
 Return STRICT valid JSON only, no markdown fences:
-{"additions":[{"text":"...","category":"fact|preference|date|promise|milestone","eventDate":"YYYY-MM-DD|null","recurrence":"none|yearly|monthly"}],"updates":[{"id":"...","text":"...","eventDate":"YYYY-MM-DD|null","recurrence":"none|yearly|monthly"}],"removals":["..."]}`;
+{"additions":[{"text":"...","tier":"permanent|temporary","category":"fact|preference|date|promise|milestone","eventDate":"YYYY-MM-DD|null","eventTime":"HH:MM|null","expiresAfterDate":"YYYY-MM-DD|null","recurrence":"none|yearly|monthly"}],"updates":[{"id":"...","text":"...","tier":"permanent|temporary","eventDate":"YYYY-MM-DD|null","eventTime":"HH:MM|null","expiresAfterDate":"YYYY-MM-DD|null","recurrence":"none|yearly|monthly"}],"removals":["..."]}`;
 }
 
 async function handleVertexDiary(payload: DiaryPayload): Promise<{ ok: boolean; text?: string; error?: string }> {

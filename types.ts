@@ -328,12 +328,16 @@ export interface PendingAtcReference {
 
 export type PermaMemoryCategory = 'date' | 'promise' | 'fact' | 'preference' | 'milestone';
 export type PermaMemoryRecurrence = 'none' | 'yearly' | 'monthly';
+export type PermaMemoryTier = 'permanent' | 'temporary';
 
 export interface PermaMemoryItem {
   id: string;
   text: string;
   category: PermaMemoryCategory;
+  tier?: PermaMemoryTier;
   eventDate?: string;
+  eventTime?: string;
+  expiresAfterDate?: string;
   recurrence?: PermaMemoryRecurrence;
   source?: 'auto-rollover' | 'auto-acute' | 'pin' | 'manual';
   sourceMessageId?: string;

@@ -113,7 +113,10 @@ export interface DiaryPayload {
     id?: string;
     text: string;
     category?: string;
+    tier?: 'permanent' | 'temporary';
     eventDate?: string;
+    eventTime?: string;
+    expiresAfterDate?: string;
     pinned?: boolean;
   }>;
 }
@@ -888,7 +891,10 @@ export async function handleVertexDiary(payload: DiaryPayload): Promise<{ ok: bo
         id: p.id || `pm-${idx}`,
         text: p.text,
         category: (p.category as any) || 'fact',
+        tier: p.tier,
         eventDate: p.eventDate,
+        eventTime: p.eventTime,
+        expiresAfterDate: p.expiresAfterDate,
         pinned: p.pinned,
         createdAt: '',
       })),

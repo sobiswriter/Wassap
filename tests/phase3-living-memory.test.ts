@@ -11,9 +11,11 @@ import {
   buildPermaMemoryContextBlock,
   curatePassiveMemoryResult,
   inferPermaDraftFromMessage,
+  isTemporaryPermaItem,
   mergePermaMemories,
   normalizePermaMemoryKey,
   PASSIVE_SYNC_COOLDOWN_MS,
+  pruneExpiredTemporaryPermaMemories,
   resolvePermaDateCountdown,
   shouldRunPassiveConsolidation,
 } from '../utils/permaMemory';
@@ -378,8 +380,8 @@ test('Passive Relationship Memory curates strictly from Active Memory, enforces 
     todayDate: '2026-12-05',
     activeDigest: buildPassiveSourceDigest(skippedRoll.memory, '2026-12-05'),
   });
-  assert.match(strictPrompt, /SIX-MONTH TEST/);
-  assert.match(strictPrompt, /NEVER STORE TIME-GATED/);
+  assert.match(strictPrompt, /6-MONTH TEST/);
+  assert.match(strictPrompt, /TIER 2 — TEMPORARY DATED SCHEDULE/);
 
   const existingPerma: PermaMemoryItem[] = [
     {
@@ -1045,4 +1047,150 @@ test('multi-batch 20-message cycles retain >12 morning-to-night events and prese
   assert.match(yesterdayPrompt, /Woke up and had toast/);
   assert.match(yesterdayPrompt, /Shared wood-fired margherita pizza/);
   assert.match(yesterdayPrompt, /cat is named Milo/);
+});
+
+test('Temporary Dated Schedule section inside Perma Memory sorts date-wise, injects upcoming schedule, and auto-deletes once past', () => {
+  const curated = curatePassiveMemoryResult(
+    [
+      {
+        id: 'old-temp-1',
+        text: 'Yesterday lab quiz',
+        category: 'date',
+        tier: 'temporary',
+        eventDate: '2026-12-16',
+        createdAt: '2026-12-15T10:00:00Z',
+      },
+      {
+        id: 'perm-1',
+        text: 'Birthday is May 14',
+        category: 'date',
+        tier: 'permanent',
+        eventDate: '2026-05-14',
+        recurrence: 'yearly',
+        pinned: true,
+        source: 'pin',
+        createdAt: '2026-11-01T00:00:00Z',
+      },
+    ],
+    JSON.stringify({
+      additions: [
+        {
+          text: 'Operating Systems exam',
+          tier: 'temporary',
+          category: 'date',
+          eventDate: '2026-12-20',
+          eventTime: '09:30 AM',
+          expiresAfterDate: null,
+          recurrence: 'none',
+        },
+        {
+          text: 'Submit physics lab report',
+          tier: 'temporary',
+          category: 'promise',
+          eventDate: '2026-12-17',
+          eventTime: '11:00 AM',
+          expiresAfterDate: null,
+          recurrence: 'none',
+        },
+        {
+          text: 'Jaipur family trip',
+          tier: 'temporary',
+          category: 'date',
+          eventDate: '2026-12-21',
+          eventTime: null,
+          expiresAfterDate: '2026-12-23',
+          recurrence: 'none',
+        },
+        {
+          text: 'Undated casual errand should be skipped',
+          tier: 'temporary',
+          category: 'promise',
+          eventDate: null,
+          recurrence: 'none',
+        },
+        {
+          text: 'Allergic to peanuts',
+          tier: 'permanent',
+          category: 'fact',
+          eventDate: null,
+          recurrence: 'none',
+        },
+      ],
+      updates: [],
+      removals: [],
+    }),
+    { todayDate: '2026-12-17', defaultSource: 'auto-rollover' }
+  );
+
+  // Old 2026-12-16 temporary reminder & undated temporary entry are dropped; permanent items stay safe
+  assert.ok(!curated.some((i) => i.id === 'old-temp-1'));
+  assert.ok(!curated.some((i) => /Undated casual errand/.test(i.text)));
+
+  const permOnly = curated.filter((i) => !isTemporaryPermaItem(i));
+  const tempOnly = curated.filter((i) => isTemporaryPermaItem(i));
+  assert.equal(permOnly.length, 2);
+  assert.equal(tempOnly.length, 3);
+
+  // Chronological date-wise order: Dec 17 -> Dec 20 -> Dec 21..23
+  assert.deepEqual(
+    tempOnly.map((i) => i.eventDate),
+    ['2026-12-17', '2026-12-20', '2026-12-21']
+  );
+
+  // AI prompt injects upcoming schedule right on Dec 17
+  const ctxDec17 = buildPermaMemoryContextBlock(curated, '2026-12-17', true) || '';
+  assert.match(ctxDec17, /UPCOMING SCHEDULE & TEMPORARY REMINDERS/);
+  assert.match(ctxDec17, /Submit physics lab report/);
+  assert.match(ctxDec17, /11:00 AM/);
+  assert.match(ctxDec17, /Allergic to peanuts/);
+
+  // Advance clock to Dec 18 -> Dec 17 physics lab auto-deletes while Dec 20 exam & Dec 21-23 trip stay
+  const afterDec18 = pruneExpiredTemporaryPermaMemories(curated, '2026-12-18');
+  assert.equal(afterDec18.removedCount, 1);
+  assert.deepEqual(
+    afterDec18.items.filter((i) => isTemporaryPermaItem(i)).map((i) => i.eventDate),
+    ['2026-12-20', '2026-12-21']
+  );
+
+  // Advance clock to Dec 22 (mid-trip!) -> Jaipur trip (expiresAfterDate 2026-12-23) is STILL active
+  const duringTrip = pruneExpiredTemporaryPermaMemories(curated, '2026-12-22');
+  assert.equal(duringTrip.items.filter((i) => isTemporaryPermaItem(i)).length, 1);
+  assert.equal(duringTrip.items.filter((i) => isTemporaryPermaItem(i))[0].text, 'Jaipur family trip');
+
+  // Advance clock to Dec 24 -> ALL temporary items are auto-deleted, Permanent Core remains untouched!
+  const afterTrip = pruneExpiredTemporaryPermaMemories(curated, '2026-12-24');
+  assert.equal(afterTrip.items.filter((i) => isTemporaryPermaItem(i)).length, 0);
+  assert.equal(afterTrip.items.filter((i) => !isTemporaryPermaItem(i)).length, 2);
+
+  // inferPermaDraftFromMessage detects temporary schedule vs permanent birthday/trait
+  const examDraft = inferPermaDraftFromMessage(
+    { text: 'Remember my OS exam is tomorrow on 2026-12-18!', sender: 'me', date: '2026-12-17' },
+    '2026-12-17'
+  );
+  assert.equal(examDraft.tier, 'temporary');
+  assert.equal(examDraft.eventDate, '2026-12-18');
+
+  const bdayDraft = inferPermaDraftFromMessage(
+    { text: 'My birthday is May 14 every year!', sender: 'me', date: '2026-12-17' },
+    '2026-12-17'
+  );
+  assert.equal(bdayDraft.tier, 'permanent');
+  assert.equal(bdayDraft.recurrence, 'yearly');
+
+  // Backup roundtrip preserves temporary tier, eventTime, expiresAfterDate
+  const backedUp = parsePersonaBackup({
+    version: 1,
+    type: 'wassap-persona-backup',
+    exportedAt: '2026-12-17T00:00:00.000Z',
+    persona: {
+      name: 'Maya',
+      avatar: 'https://example.com/m.jpg',
+      about: 'Hey',
+      permaMemories: curated,
+    },
+  });
+  const backedTemp = (backedUp.permaMemories || []).filter((i) => isTemporaryPermaItem(i));
+  assert.equal(backedTemp.length, 3);
+  assert.equal(backedTemp.find((i) => i.eventDate === '2026-12-17')?.eventTime, '11:00 AM');
+  assert.equal(backedTemp.find((i) => i.eventDate === '2026-12-21')?.expiresAfterDate, '2026-12-23');
 });

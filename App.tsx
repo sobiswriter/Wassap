@@ -50,7 +50,7 @@ import {
 } from './services/geminiService';
 import { formatDateRangeLabel, getLocalDateKey, getTimeGapAndFrequencyContext, getAppNow, getAppDateKey, getAppFormattedTime, getAppTimeContext, resolveChatMessagesDates } from './utils/dates';
 import { ACTIVE_SYNC_COOLDOWN_MS, applyLocalSessionUpdate, buildSessionMemoryContextBlock, mergeAiSessionMemoryResult, mergeYesterdayReviewResult } from './utils/sessionMemory';
-import { buildCombinedRemRecallBlock, buildPermaMemoryContextBlock, curatePassiveMemoryResult, mergePermaMemories, normalizePermaMemoryKey, shouldRunPassiveConsolidation } from './utils/permaMemory';
+import { buildCombinedRemRecallBlock, buildPermaMemoryContextBlock, curatePassiveMemoryResult, mergePermaMemories, normalizePermaMemoryKey, pruneExpiredTemporaryPermaMemories, shouldRunPassiveConsolidation } from './utils/permaMemory';
 import { cleanSpokenTranscript } from './utils/audio';
 import { prepareAudioForTransmission, buildCachedAudioTranscriptText } from './utils/longAudio';
 import { 
@@ -1517,6 +1517,7 @@ const App: React.FC = () => {
       const merged = mergePermaMemories(chat.permaMemories, [item], {
         dismissedKeys: nextDismissed,
         defaultSource: item.source || 'pin',
+        todayDate: getDateKey(),
       });
       return {
         ...chat,
@@ -1833,8 +1834,16 @@ const App: React.FC = () => {
       completedTurnToday: options.completedTurnToday,
     });
 
-    if (JSON.stringify(chat.sessionMemory || null) !== JSON.stringify(localResult.memory)) {
-      commitChatUpdate(prev => prev.map(c => c.id === chatId ? { ...c, sessionMemory: localResult.memory } : c));
+    const prunedPerma = pruneExpiredTemporaryPermaMemories(chat.permaMemories, todayDate);
+    if (
+      JSON.stringify(chat.sessionMemory || null) !== JSON.stringify(localResult.memory) ||
+      prunedPerma.removedCount > 0
+    ) {
+      commitChatUpdate(prev => prev.map(c => c.id === chatId ? {
+        ...c,
+        sessionMemory: localResult.memory,
+        ...(prunedPerma.removedCount > 0 ? { permaMemories: prunedPerma.items } : {}),
+      } : c));
     }
 
     if (typeof navigator !== 'undefined' && !navigator.onLine) return;
