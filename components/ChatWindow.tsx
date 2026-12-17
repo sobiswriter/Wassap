@@ -1737,21 +1737,21 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
       )}
 
       {selectedMessageIds.length > 0 ? (
-        <div className="h-[59px] bg-[#f0f2f5] dark:bg-[#202c33] border-b app-border px-3 sm:px-4 flex items-center justify-between z-20 shrink-0 animate-toolbar-in shadow-xs">
-          <div className="flex items-center">
+        <div className="h-[59px] bg-[#f0f2f5] dark:bg-[#202c33] border-b app-border px-2 sm:px-4 flex items-center justify-between gap-1 z-20 shrink-0 animate-toolbar-in shadow-xs min-w-0 overflow-hidden">
+          <div className="flex items-center shrink-0">
             <button 
               onClick={() => {
                 triggerHaptic('tap');
                 setSelectedMessageIds([]);
               }} 
               title="Cancel selection" 
-              className="p-2 mr-1 sm:mr-2 hover:bg-black/5 dark:hover:bg-white/5 rounded-full text-secondary transition-colors touch-btn"
+              className="p-2 mr-0.5 sm:mr-2 hover:bg-black/5 dark:hover:bg-white/5 rounded-full text-secondary transition-colors touch-btn"
             >
               <X size={20} />
             </button>
-            <span className="text-[calc(var(--msg-font-size)+4.5px)] ml-2 sm:ml-4 text-primary font-medium">{selectedMessageIds.length}</span>
+            <span className="text-[calc(var(--msg-font-size)+4.5px)] ml-1 sm:ml-4 text-primary font-medium">{selectedMessageIds.length}</span>
           </div>
-          <div className="flex items-center gap-0.5 sm:gap-2 text-secondary overflow-x-auto no-scrollbar max-w-[calc(100vw-88px)]">
+          <div className="flex items-center flex-1 min-w-0 justify-end gap-0 sm:gap-2 text-secondary overflow-x-auto no-scrollbar">
              {selectedMessageIds.length === 1 && onReply && (
                 <button 
                   onClick={() => {
@@ -1897,7 +1897,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
           </div>
         </div>
       ) : (
-        <div className="min-h-[64px] app-header border-b app-border px-1 md:px-4 flex items-center justify-between z-20 shrink-0">
+        <div className="min-h-[64px] app-header border-b app-border px-1 md:px-3 flex items-center justify-between gap-1 z-20 shrink-0 min-w-0 overflow-hidden">
           <div className="flex items-center cursor-pointer flex-1 min-w-0">
             {onBack && (
               <button
@@ -1909,9 +1909,9 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
             )}
             <div className="flex items-center flex-1 min-w-0 ml-1 cursor-pointer active:opacity-75 transition-opacity select-none" onClick={onHeaderClick}>
               <img src={chat.avatar} alt={chat.name} className="w-8 h-8 md:w-10 md:h-10 shrink-0 rounded-full mr-2 object-cover shadow-sm" />
-              <div className="flex flex-col min-w-0 flex-1">
+              <div className="flex flex-col min-w-0 flex-1 overflow-hidden">
                 <h2 className="text-[calc(var(--msg-font-size)+1.5px)] text-primary font-medium leading-none truncate">{chat.name}</h2>
-                <span className="text-[calc(var(--msg-font-size)-2.5px)] chat-presence text-secondary mt-1 leading-tight whitespace-normal">
+                <span className="text-[calc(var(--msg-font-size)-2.5px)] chat-presence text-secondary mt-1 leading-tight truncate">
                   {getGroupMembersLabel()}
                 </span>
               </div>

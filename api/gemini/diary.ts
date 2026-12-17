@@ -376,10 +376,10 @@ RULES FOR ACTIVE MEMORY (STRUCTURED, CRISP, NON-BLOATED):
    - Existing pendingTransition -> clear if declined, promote ONLY on confirmed arrival or 2-3 unopposed turns.
    - Explicit arrival ("we're at X") -> update currentLocation & set pendingTransition: null.
 3. Keep "todayTimeline" as 3-8 word chronological chips (max 12 items), merging onto existing steps seamlessly.
-4. "activeMemoryDoc": Write a compact formatted note (under 900 chars total) merging prior Today context + new events in this exact readable structure:
-   Scene: <current location> | <company>
-   Events: <concise summary of Today's progression so far>
-   Noted Clues: <brief bullet or semicolon list ONLY of noteworthy personal details, habits, life info, dates, preferences, promises, or plans revealed today that long-term relationship memory might use later; write "None" if purely casual chat>
+4. "activeMemoryDoc": ALWAYS rewrite a fresh, updated formatted note (under 1000 chars total) merging prior Today context + new movements/events/clues so Scene ALWAYS matches the updated location/company and Events & Noted Clues reflect both retained and newly added info:
+   Scene: <updated currentLocation> | <updated currentCompany>
+   Events: <concise chronological summary combining earlier beats + new turns>
+   Noted Clues: <retained permanent clues + any new personal details, habits, life info, preferences, dates, or plans from the new messages; write "None" only if nothing notable exists>
 5. Do NOT overwrite "yesterdaySummary". Return STRICT valid JSON only, no markdown fences:
 {"currentLocation":"...","currentCompany":"...","pendingTransition":null,"todayTimeline":["..."],"activeMemoryDoc":"..."}`;
 }
@@ -492,7 +492,7 @@ async function handleVertexDiary(payload: DiaryPayload): Promise<{ ok: boolean; 
         model: 'gemini-3.8-flash',
         contents: [{ role: 'user', parts: [{ text: prompt }] }],
         config: {
-          maxOutputTokens: 1024,
+          maxOutputTokens: 4096,
           temperature: 0.2,
           responseMimeType: 'application/json',
         },
@@ -520,7 +520,7 @@ async function handleVertexDiary(payload: DiaryPayload): Promise<{ ok: boolean; 
         model: 'gemini-3.8-flash',
         contents: [{ role: 'user', parts: [{ text: prompt }] }],
         config: {
-          maxOutputTokens: 1024,
+          maxOutputTokens: 4096,
           temperature: 0.2,
           responseMimeType: 'application/json',
         },
@@ -559,7 +559,7 @@ async function handleVertexDiary(payload: DiaryPayload): Promise<{ ok: boolean; 
             model: modelToUse,
             contents: [{ role: 'user', parts: [{ text: prompt }] }],
             config: {
-              maxOutputTokens: 2048,
+              maxOutputTokens: 4096,
               temperature: 0.25,
               responseMimeType: 'application/json',
               httpOptions: { timeout: attemptTimeout },

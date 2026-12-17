@@ -1711,7 +1711,7 @@ export const syncSessionMemoryDetailed = async (params: {
       model: 'gemini-3.8-flash',
       contents: [{ role: 'user', parts: [{ text: prompt }] }],
       config: {
-        maxOutputTokens: 1024,
+        maxOutputTokens: 4096,
         temperature: 0.2,
         responseMimeType: 'application/json',
         httpOptions: { timeout: 25000 },
@@ -1823,7 +1823,7 @@ export const runYesterdayMemoryReviewDetailed = async (params: {
         model: modelToUse,
         contents: [{ role: 'user', parts: [{ text: prompt }] }],
         config: {
-          maxOutputTokens: 2048,
+          maxOutputTokens: 4096,
           temperature: 0.25,
           responseMimeType: 'application/json',
           httpOptions: { timeout: 60000 },
@@ -1944,7 +1944,7 @@ export const runPassiveConsolidationDetailed = async (params: {
       model: 'gemini-3.8-flash',
       contents: [{ role: 'user', parts: [{ text: prompt }] }],
       config: {
-        maxOutputTokens: 1024,
+        maxOutputTokens: 4096,
         temperature: 0.2,
         responseMimeType: 'application/json',
         httpOptions: { timeout: 25000 },

@@ -864,7 +864,7 @@ export async function handleVertexDiary(payload: DiaryPayload): Promise<{ ok: bo
         model: 'gemini-3.8-flash',
         contents: [{ role: 'user', parts: [{ text: prompt }] }],
         config: {
-          maxOutputTokens: 1024,
+          maxOutputTokens: 4096,
           temperature: 0.2,
           responseMimeType: 'application/json',
         },
@@ -899,7 +899,7 @@ export async function handleVertexDiary(payload: DiaryPayload): Promise<{ ok: bo
         model: 'gemini-3.8-flash',
         contents: [{ role: 'user', parts: [{ text: prompt }] }],
         config: {
-          maxOutputTokens: 1024,
+          maxOutputTokens: 4096,
           temperature: 0.2,
           responseMimeType: 'application/json',
         },
@@ -938,7 +938,7 @@ export async function handleVertexDiary(payload: DiaryPayload): Promise<{ ok: bo
             model: modelToUse,
             contents: [{ role: 'user', parts: [{ text: prompt }] }],
             config: {
-              maxOutputTokens: 2048,
+              maxOutputTokens: 4096,
               temperature: 0.25,
               responseMimeType: 'application/json',
               httpOptions: { timeout: attemptTimeout },
