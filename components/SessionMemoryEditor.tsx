@@ -14,6 +14,7 @@ import {
   Sparkles,
   Cpu,
   AlertCircle,
+  RefreshCw,
 } from 'lucide-react';
 import type {
   AppSettings,
@@ -37,6 +38,7 @@ import {
   rolloverSessionMemory,
 } from '../utils/sessionMemory';
 import { runYesterdayMemoryReviewDetailed, syncSessionMemoryDetailed } from '../services/geminiService';
+import { runManualActiveMemorySync } from '../services/memorySyncService';
 
 interface SessionMemoryEditorProps {
   chat: Chat;
@@ -87,12 +89,15 @@ export const SessionMemoryEditor: React.FC<SessionMemoryEditorProps> = ({
   const [showTester, setShowTester] = useState(false);
   const [samplePrompt, setSamplePrompt] = useState('');
   const [isTestingMode, setIsTestingMode] = useState<'local' | 'auto' | null>(null);
+  const [isManualSyncing, setIsManualSyncing] = useState(false);
+  const [manualSyncStatus, setManualSyncStatus] = useState<{ ok: boolean; text: string } | null>(null);
   const [isRunningYesterdayDigest, setIsRunningYesterdayDigest] = useState(false);
   const [yesterdayDigestStatus, setYesterdayDigestStatus] = useState<{ ok: boolean; text: string } | null>(null);
   const [testReport, setTestReport] = useState<SessionMemoryTestReport | null>(null);
 
   useEffect(() => {
     setTestReport(null);
+    setManualSyncStatus(null);
     setYesterdayDigestStatus(null);
   }, [chat.id]);
 
@@ -212,6 +217,33 @@ export const SessionMemoryEditor: React.FC<SessionMemoryEditorProps> = ({
     setPendingTransition(nextMemory.pendingTransition);
     if (nextMemory.yesterdaySummary) setYesterdaySummary(nextMemory.yesterdaySummary);
     onSaveSessionMemory(chat.id, nextMemory);
+  };
+
+  const handleManualActiveSync = async () => {
+    if (isManualSyncing || isTestingMode !== null) return;
+    setIsManualSyncing(true);
+    setManualSyncStatus(null);
+    try {
+      const res = await runManualActiveMemorySync({
+        chat,
+        todayDate,
+        settings,
+        userProfile,
+      });
+      if (!res.ok || !res.memory) {
+        setManualSyncStatus({ ok: false, text: res.error || res.notice });
+        return;
+      }
+      applyAutoFill(res.memory);
+      setManualSyncStatus({ ok: true, text: res.notice });
+    } catch (err: any) {
+      setManualSyncStatus({
+        ok: false,
+        text: err?.message || 'Active Memory manual update failed.',
+      });
+    } finally {
+      setIsManualSyncing(false);
+    }
   };
 
   const handleRunTest = async (modeToTest: 'local' | 'auto') => {
@@ -417,22 +449,34 @@ export const SessionMemoryEditor: React.FC<SessionMemoryEditorProps> = ({
 
   return (
     <div className="p-3.5 rounded-xl border app-border bg-[#f0f2f5]/70 dark:bg-[#202c33]/70 space-y-3 text-sm">
-      <div className="flex items-center justify-between gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
           <Brain size={16} className={globalEnabled ? 'text-[#00a884] shrink-0' : 'text-secondary shrink-0'} />
           <span className="font-semibold text-primary truncate">
-            {chat.name}&apos;s 2-Day Scene &amp; Memory
+            {chat.name}&apos;s Active Memory (2-Day)
           </span>
         </div>
-        {rolled.userEditedAt && (
-          <span
-            title={`User-verified at ${rolled.userEditedAt}`}
-            className="inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-[#00a884]/15 text-[#00a884] shrink-0"
+        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+          {rolled.userEditedAt && (
+            <span
+              title={`User-verified at ${rolled.userEditedAt}`}
+              className="inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-[#00a884]/15 text-[#00a884] shrink-0"
+            >
+              <ShieldCheck size={11} />
+              User Locked
+            </span>
+          )}
+          <button
+            type="button"
+            disabled={isManualSyncing || isTestingMode !== null}
+            onClick={() => void handleManualActiveSync()}
+            title="Manually update Active Memory (Scene, Events & Notes) right now"
+            className="inline-flex items-center gap-1 min-h-[40px] px-2.5 py-1.5 rounded-lg border app-border bg-white/80 dark:bg-[#111b21]/80 hover:border-[#00a884] text-[#00a884] text-xs font-semibold disabled:opacity-50 transition-colors"
           >
-            <ShieldCheck size={11} />
-            User Locked
-          </span>
-        )}
+            {isManualSyncing ? <Loader2 size={13} className="animate-spin" /> : <RefreshCw size={13} />}
+            <span>{isManualSyncing ? 'Updating...' : 'Update Active'}</span>
+          </button>
+        </div>
       </div>
 
       {/* Live engine status strip */}
@@ -450,9 +494,15 @@ export const SessionMemoryEditor: React.FC<SessionMemoryEditorProps> = ({
         </span>
       </div>
 
+      {manualSyncStatus && (
+        <p className={`text-[11px] leading-snug ${manualSyncStatus.ok ? 'text-[#00a884]' : 'text-red-500'}`}>
+          {manualSyncStatus.text}
+        </p>
+      )}
+
       {!globalEnabled && (
         <p className="text-xs text-amber-600 dark:text-amber-400 bg-amber-500/10 border border-amber-500/30 rounded-lg px-2.5 py-1.5">
-          Session Working Memory is currently turned off in Global Settings. Turn it on in Settings to inject this context into replies.
+          Active Memory (2-Day) is currently turned off in Global Settings. Turn it on in Settings to inject this context into replies.
         </p>
       )}
 

@@ -1130,20 +1130,20 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
 
         <div className="h-[1px] bg-gray-200 dark:bg-gray-800" />
 
-        {/* Session Working Memory (2-Day Tracker) */}
+        {/* Active Memory (2-Day Working Memory & Timeline) */}
         <div className="flex flex-col gap-3">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-3">
               <Brain size={20} className={draftSettings.sessionMemoryEnabled !== false ? "text-[#00a884]" : "text-gray-400"} />
               <div>
-                <p className="text-[length:var(--msg-font-size)] font-medium">Session Working Memory (2-Day)</p>
-                <p className="text-[calc(var(--msg-font-size)-2.5px)] text-secondary">Tracks location, company &amp; daily events per persona across Today &amp; Yesterday</p>
+                <p className="text-[length:var(--msg-font-size)] font-medium">Active Memory (2-Day)</p>
+                <p className="text-[calc(var(--msg-font-size)-2.5px)] text-secondary">Maintains live scene, Active Notes (memory.md) &amp; Yesterday Recap across Today &amp; Yesterday</p>
               </div>
             </div>
             <button
               type="button"
               role="switch"
-              aria-label="Session Working Memory"
+              aria-label="Active Memory (2-Day)"
               aria-checked={draftSettings.sessionMemoryEnabled !== false}
               onClick={() => setDraftSettings({ ...draftSettings, sessionMemoryEnabled: draftSettings.sessionMemoryEnabled === false ? true : false })}
               className={`settings-switch w-10 h-5 rounded-full relative cursor-pointer transition-colors ${draftSettings.sessionMemoryEnabled !== false ? 'bg-[#00a884]' : 'bg-gray-400'}`}
@@ -1159,17 +1159,17 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
                   Tracking Cost Mode
                 </label>
                 <select
-                  aria-label="Session Memory Mode"
+                  aria-label="Active Memory Mode"
                   value={draftSettings.sessionMemoryMode || 'auto'}
                   onChange={(e) => setDraftSettings({ ...draftSettings, sessionMemoryMode: e.target.value as 'auto' | 'local' })}
                   className="w-full text-[calc(var(--msg-font-size)-1.5px)] bg-[#f0f2f5] dark:bg-[#202c33] border app-border rounded-lg px-2.5 py-2 text-primary outline-none focus:border-[#00a884]"
                 >
-                  <option value="auto">Smart Auto (Tiny Flash delta only on scene changes — minimal cost)</option>
+                  <option value="auto">Smart Auto (Incremental memory.md sync after 20+ msgs &amp; 2 min rest)</option>
                   <option value="local">In-House Local Only (Zero AI cost — rule &amp; event based)</option>
                 </select>
               </div>
               <p className="text-[calc(var(--msg-font-size)-3px)] text-secondary leading-snug">
-                View or edit each persona&apos;s live 2-day scene &amp; timeline inside their Contact Info → Session Memory section.
+                View, manually run, or edit each persona&apos;s Active Memory (2-Day) &amp; Passive Memory inside Contact Info.
               </p>
             </div>
           )}

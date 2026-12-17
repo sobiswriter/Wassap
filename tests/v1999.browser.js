@@ -188,12 +188,12 @@ async (page) => {
     }, undefined, { timeout: 1500 });
     await screen.getByText(/Reply #2/, { exact: true }).last().waitFor({ timeout: 4000 });
 
-    // 4. Global Settings keeps only the ON/OFF toggle + mode; per-persona editor lives in Contact Info -> Sentience: Session Memory (2-Day)
+    // 4. Global Settings keeps only the ON/OFF toggle + mode; per-persona editor lives in Contact Info -> Sentience: Active Memory (2-Day)
     step = 'back-to-chats';
     await screen.getByRole('button', { name: 'Back to chats', exact: true }).click();
     step = 'open-settings';
     await screen.getByRole('button', { name: 'Settings', exact: true }).click();
-    await screen.getByRole('switch', { name: 'Session Working Memory', exact: true }).waitFor();
+    await screen.getByRole('switch', { name: 'Active Memory (2-Day)', exact: true }).waitFor();
     const btSwitch = screen.getByRole('switch', { name: 'Keep Bluetooth Audio Hi-Fi', exact: true });
     await btSwitch.waitFor();
     if (await btSwitch.getAttribute('aria-checked') !== 'true') {
@@ -209,7 +209,8 @@ async (page) => {
     step = 'open-maya-profile';
     await screen.getByRole('button', { name: /^Open chat with Maya\b/ }).click();
     await screen.locator('.mobile-conversation').getByAltText('Maya', { exact: true }).click();
-    await screen.getByText('Sentience: Session Memory (2-Day)', { exact: true }).click();
+    await screen.getByText('Sentience: Active Memory (2-Day)', { exact: true }).click();
+    await screen.getByRole('button', { name: 'Update Active', exact: true }).waitFor();
     // Verify background turns auto-populated Today timeline automatically before manual edits
     await screen.getByText(/Synced /, { exact: false }).waitFor();
     // Test In-House Local & Smart Auto diagnostic buttons directly inside persona settings

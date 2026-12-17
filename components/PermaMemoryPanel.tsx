@@ -7,7 +7,7 @@ import {
   Pin,
   Plus,
   Repeat,
-  Sparkles,
+  RefreshCw,
   Trash2,
   X,
   Check,
@@ -18,19 +18,18 @@ import type {
   PermaMemoryCategory,
   PermaMemoryItem,
   PermaMemoryRecurrence,
+  SessionMemoryState,
   UserProfile,
 } from '../types';
 import { getAppDateKey } from '../utils/dates';
 import {
   PERMA_CATEGORIES,
-  buildPassiveSourceDigest,
-  curatePassiveMemoryResult,
   mergePermaMemories,
   normalizePermaMemoryKey,
   normalizePermaMemoryText,
   resolvePermaDateCountdown,
 } from '../utils/permaMemory';
-import { runPassiveConsolidationDetailed } from '../services/geminiService';
+import { runManualPassiveMemorySync } from '../services/memorySyncService';
 
 interface PermaMemoryPanelProps {
   chat: Chat;
@@ -38,6 +37,7 @@ interface PermaMemoryPanelProps {
   settings?: AppSettings;
   userProfile?: UserProfile;
   onUpdatePermaMemories: (items: PermaMemoryItem[], dismissedKeys?: string[], lastPassiveSyncAt?: string) => void;
+  onSaveSessionMemory?: (memory: SessionMemoryState) => void;
 }
 
 const SOURCE_LABELS: Record<PermaMemoryItem['source'], string> = {
@@ -56,7 +56,7 @@ const CATEGORY_BADGE_CLASSES: Record<PermaMemoryCategory, string> = {
 };
 
 /**
- * Dedicated Persona Perma-Remembrance manager (dates, promises, facts, preferences, milestones).
+ * Dedicated Persona Passive Relationship Memory manager (dates, promises, facts, preferences, milestones).
  */
 export const PermaMemoryPanel: React.FC<PermaMemoryPanelProps> = ({
   chat,
@@ -64,6 +64,7 @@ export const PermaMemoryPanel: React.FC<PermaMemoryPanelProps> = ({
   settings,
   userProfile,
   onUpdatePermaMemories,
+  onSaveSessionMemory,
 }) => {
   const items = chat.permaMemories || [];
   const dismissedKeys = chat.dismissedPermaKeys || [];
@@ -79,45 +80,30 @@ export const PermaMemoryPanel: React.FC<PermaMemoryPanelProps> = ({
   const [isCuratingFromActive, setIsCuratingFromActive] = useState(false);
   const [curateStatus, setCurateStatus] = useState<{ ok: boolean; text: string } | null>(null);
 
-  const activeDigestAvailable = useMemo(
-    () => buildPassiveSourceDigest(chat.sessionMemory, todayDate).length >= 36,
-    [chat.sessionMemory, todayDate]
-  );
-
   const handleCurateFromActive = async () => {
-    if (!chat.sessionMemory || isCuratingFromActive) return;
+    if (isCuratingFromActive) return;
     setIsCuratingFromActive(true);
     setCurateStatus(null);
     try {
-      const res = await runPassiveConsolidationDetailed({
-        persona: {
-          name: chat.name,
-          role: chat.role,
-          language: chat.language,
-          speechStyle: chat.speechStyle,
-          about: chat.about,
-        },
+      const res = await runManualPassiveMemorySync({
+        chat,
         todayDate,
-        memory: chat.sessionMemory,
-        existingPermaMemories: items,
-        dismissedPermaKeys: dismissedKeys,
-        userProfile,
         settings,
+        userProfile,
       });
-      if (!res.ok || !res.text) {
-        setCurateStatus({ ok: false, text: res.error || 'Could not curate from Active Memory.' });
+      if (res.updatedActiveMemory && onSaveSessionMemory) {
+        onSaveSessionMemory(res.updatedActiveMemory);
+      }
+      if (!res.ok || !res.items) {
+        setCurateStatus({ ok: false, text: res.error || res.notice });
         return;
       }
-      const next = curatePassiveMemoryResult(items, res.text, {
-        dismissedKeys,
-        defaultSource: 'auto-rollover',
-        todayDate,
-      });
-      const nowIso = new Date().toISOString();
-      onUpdatePermaMemories(next, dismissedKeys, nowIso);
+      onUpdatePermaMemories(res.items, res.dismissedKeys, res.lastPassiveSyncAt);
+      setCurateStatus({ ok: true, text: res.notice });
+    } catch (err: any) {
       setCurateStatus({
-        ok: true,
-        text: `Curated strictly from Active Memory (${next.length}/28 facts · ${res.latencyMs}ms).`,
+        ok: false,
+        text: err?.message || 'Passive Memory manual update failed.',
       });
     } finally {
       setIsCuratingFromActive(false);
@@ -264,8 +250,8 @@ export const PermaMemoryPanel: React.FC<PermaMemoryPanelProps> = ({
         <div className="flex items-center gap-2 min-w-0">
           <BookmarkCheck size={16} className="text-[#00a884] shrink-0" />
           <div className="min-w-0">
-            <div className="font-semibold text-primary truncate">
-              {chat.name}&apos;s Passive Relationship Memory ({items.length}/28)
+            <div className="font-semibold text-primary leading-snug break-words">
+              {chat.name}&apos;s Passive Memory ({items.length}/28)
             </div>
             <p className="text-[11px] text-secondary leading-snug">
               Curated 1–2x/day strictly from Active Memory notes. Injected naturally &amp; searchable via @rem.
@@ -273,18 +259,16 @@ export const PermaMemoryPanel: React.FC<PermaMemoryPanelProps> = ({
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-          {activeDigestAvailable && (
-            <button
-              type="button"
-              disabled={isCuratingFromActive}
-              onClick={() => void handleCurateFromActive()}
-              title="Extract habits, personal facts, dates & preferences strictly from Active Memory notes"
-              className="inline-flex items-center gap-1 min-h-[40px] px-2.5 py-1.5 rounded-lg border app-border bg-white/80 dark:bg-[#111b21]/80 hover:border-[#00a884] text-[#00a884] text-xs font-semibold disabled:opacity-50 transition-colors"
-            >
-              {isCuratingFromActive ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={13} />}
-              <span>{isCuratingFromActive ? 'Curating...' : 'Sync from Active'}</span>
-            </button>
-          )}
+          <button
+            type="button"
+            disabled={isCuratingFromActive}
+            onClick={() => void handleCurateFromActive()}
+            title="Manually update Passive Relationship Memory strictly from Active Memory notes"
+            className="inline-flex items-center gap-1 min-h-[40px] px-2.5 py-1.5 rounded-lg border app-border bg-white/80 dark:bg-[#111b21]/80 hover:border-[#00a884] text-[#00a884] text-xs font-semibold disabled:opacity-50 transition-colors"
+          >
+            {isCuratingFromActive ? <Loader2 size={13} className="animate-spin" /> : <RefreshCw size={13} />}
+            <span>{isCuratingFromActive ? 'Updating...' : 'Update Passive'}</span>
+          </button>
           <button
             type="button"
             onClick={() => (showEditor ? resetEditor() : openAddForm())}

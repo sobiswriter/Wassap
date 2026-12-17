@@ -3,7 +3,7 @@ import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { test, mock } from 'node:test';
 import { Models } from '@google/genai';
-import type { MemoryBubble, Message, PermaMemoryItem, SessionMemoryState } from '../types';
+import type { Chat, MemoryBubble, Message, PermaMemoryItem, SessionMemoryState } from '../types';
 import {
   buildCombinedRemRecallBlock,
   buildPassiveConsolidationPrompt,
@@ -30,6 +30,7 @@ import {
 import { parsePersonaBackup } from '../utils/personaBackup';
 import { handleVertexDiary } from '../server/vertexHandler';
 import { runPassiveConsolidationDetailed, runYesterdayMemoryReviewDetailed } from '../services/geminiService';
+import { runManualActiveMemorySync, runManualPassiveMemorySync } from '../services/memorySyncService';
 
 const makeMsg = (id: string, sender: 'me' | 'other', text: string, extra: Partial<Message> = {}): Message => ({
   id,
@@ -631,4 +632,192 @@ test('parsePersonaBackup roundtrips Phase 3 activeMemoryDoc, yesterdayActiveDoc,
   assert.equal(parsed.permaMemories?.length, 1);
   assert.equal(parsed.permaMemories?.[0].category, 'preference');
   assert.deepEqual(parsed.dismissedPermaKeys, ['old_dismissed_fact']);
+});
+
+test('runManualActiveMemorySync bypasses 20-message gate in Smart Auto, works in Local mode, and fails loudly without fabricating on AI error', async () => {
+  const baseChat: Chat = {
+    id: 'chat-maya-manual',
+    name: 'Maya',
+    avatar: 'https://example.com/maya.jpg',
+    lastMessage: 'We just arrived at the observatory',
+    lastMessageTime: '19:10',
+    messages: [
+      makeMsg('m1', 'me', 'I always hate horror movies, let us stargaze tonight instead', { date: '2026-12-04', timestamp: '19:00' }),
+      makeMsg('m2', 'other', 'We just arrived at the observatory, setting up near the telescope.', { date: '2026-12-04', timestamp: '19:10' }),
+    ],
+  };
+
+  // 1. Local mode completes immediately with zero AI calls
+  let aiCallCount = 0;
+  const localRes = await runManualActiveMemorySync(
+    {
+      chat: baseChat,
+      todayDate: '2026-12-04',
+      settings: { aiProvider: 'vertex', theme: 'light', shareUserInfo: true, sessionMemoryMode: 'local' },
+      userProfile: { name: 'Alex', about: '', status: '', avatar: '' },
+    },
+    {
+      syncSessionMemoryFn: async () => {
+        aiCallCount += 1;
+        return { ok: true, text: '{}', latencyMs: 5, provider: 'vertex' };
+      },
+    }
+  );
+  assert.equal(aiCallCount, 0);
+  assert.equal(localRes.ok, true);
+  assert.equal(localRes.modeUsed, 'local');
+  assert.ok(localRes.memory?.todayDate === '2026-12-04');
+
+  // 2. Smart Auto bypasses 20-message threshold cleanly on manual click
+  const autoRes = await runManualActiveMemorySync(
+    {
+      chat: baseChat,
+      todayDate: '2026-12-04',
+      settings: { aiProvider: 'vertex', theme: 'light', shareUserInfo: true, sessionMemoryMode: 'auto' },
+      userProfile: { name: 'Alex', about: '', status: '', avatar: '' },
+    },
+    {
+      syncSessionMemoryFn: async ({ deltaMessages }) => {
+        assert.equal(deltaMessages.length, 2);
+        return {
+          ok: true,
+          provider: 'vertex',
+          latencyMs: 120,
+          text: JSON.stringify({
+            currentLocation: 'Hilltop Observatory',
+            currentCompany: 'With Alex',
+            pendingTransition: null,
+            todayTimeline: ['Planned stargazing night', 'Arrived at Hilltop Observatory'],
+            activeMemoryDoc: 'Scene: Hilltop Observatory | With Alex\nEvents: Arrived for stargazing.\nNoted Clues: Alex dislikes horror movies.',
+          }),
+        };
+      },
+    }
+  );
+  assert.equal(autoRes.ok, true);
+  assert.equal(autoRes.memory?.currentLocation, 'Hilltop Observatory');
+  assert.equal(autoRes.memory?.lastAiSyncedMessageId, 'm2');
+  assert.match(autoRes.memory?.activeMemoryDoc || '', /dislikes horror movies/);
+
+  // 3. Explicit failure returns ok: false without overwriting
+  const failRes = await runManualActiveMemorySync(
+    {
+      chat: baseChat,
+      todayDate: '2026-12-04',
+      settings: { aiProvider: 'vertex', theme: 'light', shareUserInfo: true, sessionMemoryMode: 'auto' },
+    },
+    {
+      syncSessionMemoryFn: async () => ({
+        ok: false,
+        provider: 'vertex',
+        latencyMs: 40,
+        error: 'Vertex AI locked',
+      }),
+    }
+  );
+  assert.equal(failRes.ok, false);
+  assert.match(failRes.error || '', /Vertex AI locked/);
+});
+
+test('runManualPassiveMemorySync chains Active Memory first when missing, and curates directly when Active digest already exists', async () => {
+  const freshChat: Chat = {
+    id: 'chat-maya-passive',
+    name: 'Maya',
+    avatar: 'https://example.com/maya.jpg',
+    lastMessage: 'Dont forget my mom birthday is next week',
+    lastMessageTime: '20:00',
+    messages: [
+      makeMsg('p1', 'me', 'My favorite ramen shop is Ichiran and I allergic to walnuts.', { date: '2026-12-04', timestamp: '19:55' }),
+      makeMsg('p2', 'other', 'Noted! No walnuts near you ever.', { date: '2026-12-04', timestamp: '20:00' }),
+    ],
+  };
+
+  let activeCalls = 0;
+  let passiveCalls = 0;
+  const chainedRes = await runManualPassiveMemorySync(
+    {
+      chat: freshChat,
+      todayDate: '2026-12-04',
+      settings: { aiProvider: 'vertex', theme: 'light', shareUserInfo: true, sessionMemoryMode: 'auto' },
+      userProfile: { name: 'Alex', about: '', status: '', avatar: '' },
+    },
+    {
+      syncSessionMemoryFn: async () => {
+        activeCalls += 1;
+        return {
+          ok: true,
+          provider: 'vertex',
+          latencyMs: 90,
+          text: JSON.stringify({
+            currentLocation: 'Home',
+            currentCompany: 'Texting Alex',
+            pendingTransition: null,
+            todayTimeline: ['Shared allergy & ramen favorite'],
+            activeMemoryDoc: 'Scene: Home | Texting Alex\nEvents: Shared food preferences.\nNoted Clues: Favorite ramen is Ichiran; allergic to walnuts.',
+          }),
+        };
+      },
+      runPassiveConsolidationFn: async ({ memory }) => {
+        passiveCalls += 1;
+        assert.match(memory?.activeMemoryDoc || '', /allergic to walnuts/);
+        return {
+          ok: true,
+          provider: 'vertex',
+          latencyMs: 140,
+          text: JSON.stringify({
+            additions: [
+              { text: 'Allergic to walnuts', category: 'fact', eventDate: null, recurrence: 'none' },
+              { text: 'Loves Ichiran ramen', category: 'preference', eventDate: null, recurrence: 'none' },
+            ],
+            updates: [],
+            removals: [],
+          }),
+        };
+      },
+    }
+  );
+
+  assert.equal(activeCalls, 1);
+  assert.equal(passiveCalls, 1);
+  assert.equal(chainedRes.ok, true);
+  assert.equal(chainedRes.chainedActiveUpdate, true);
+  assert.equal(chainedRes.updatedActiveMemory?.currentLocation, 'Home');
+  assert.equal(chainedRes.items?.length, 2);
+
+  // When Active Note already exists, Passive runs directly without redundant Active sync
+  const directRes = await runManualPassiveMemorySync(
+    {
+      chat: {
+        ...freshChat,
+        sessionMemory: chainedRes.updatedActiveMemory,
+        permaMemories: chainedRes.items,
+      },
+      todayDate: '2026-12-04',
+      settings: { aiProvider: 'vertex', theme: 'light', shareUserInfo: true, sessionMemoryMode: 'auto' },
+    },
+    {
+      syncSessionMemoryFn: async () => {
+        activeCalls += 1;
+        return { ok: true, provider: 'vertex', latencyMs: 10, text: '{}' };
+      },
+      runPassiveConsolidationFn: async () => {
+        passiveCalls += 1;
+        return {
+          ok: true,
+          provider: 'vertex',
+          latencyMs: 95,
+          text: JSON.stringify({
+            additions: [{ text: 'Allergic to walnuts', category: 'fact', eventDate: null, recurrence: 'none' }],
+            updates: [],
+            removals: [],
+          }),
+        };
+      },
+    }
+  );
+
+  assert.equal(activeCalls, 1);
+  assert.equal(passiveCalls, 2);
+  assert.equal(directRes.ok, true);
+  assert.equal(directRes.chainedActiveUpdate, false);
 });
