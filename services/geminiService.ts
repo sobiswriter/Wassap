@@ -1,5 +1,5 @@
 import { personaLanguageInstruction } from '../utils/personaLanguage';
-import { GoogleGenAI } from "@google/genai";
+import { GoogleGenAI, ThinkingLevel } from "@google/genai";
 import { UserProfile, AppSettings, HumaneSettings, MemoryBubble, PersonaVoiceSettings, SessionMemoryState, LastGeneratedImageContext, PermaMemoryItem } from "../types";
 import {
   downscaleReferenceImageDataUrl,
@@ -1337,7 +1337,7 @@ export const getGeminiDiaryEntry = async (
       }
 
       if (batches.length <= 1) {
-        onProgress?.('Writing recollection with Gemini 4 Hydrogen...');
+        onProgress?.('Writing recollection with Gemini Helium...');
         return await fetchVertexDiary({
           persona,
           messageHistory: mappedHistory,
@@ -1395,7 +1395,7 @@ export const getGeminiDiaryEntry = async (
       return await runMultiBatchRecollection();
     }
 
-    onProgress?.(isMultiDayRange ? 'Writing multi-day recollection (Gemini 4 Hydrogen)...' : 'Writing diary entry (Gemini 4 Hydrogen)...');
+    onProgress?.(isMultiDayRange ? 'Writing multi-day recollection (Gemini Helium)...' : 'Writing diary entry (Gemini Helium)...');
     const singlePassResult = await fetchVertexDiary({
       persona,
       messageHistory: mappedHistory,
@@ -1430,7 +1430,7 @@ export const getGeminiDiaryEntry = async (
     'gemini-3.8-flash'
   ]));
 
-  onProgress?.('Writing diary entry (Gemini 4 Hydrogen)...');
+  onProgress?.('Writing diary entry (Gemini Helium)...');
   for (let i = 0; i < fallbackModels.length; i++) {
     const modelToUse = fallbackModels[i];
     try {
@@ -1439,6 +1439,7 @@ export const getGeminiDiaryEntry = async (
         contents: [{ role: 'user', parts: [{ text: prompt }] }],
         config: {
           maxOutputTokens: 32768,
+          ...(modelToUse === 'gemini-helium' ? { thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM } } : {}),
           httpOptions: { timeout: 120000 },
         },
       });

@@ -155,7 +155,7 @@ test('blocked photos do not silently drop the identity reference or requested st
   } finally { upstream.mock.restore(); }
 });
 
-test('Nano Banana image models and Gemini 4 Neon / Hydrogen route cleanly through Vertex handlers and Studio', async () => {
+test('Nano Banana image models and Gemini 4 Neon / Helium route cleanly through Vertex handlers and Studio', async () => {
   const requests: any[] = [];
   const upstream = mock.method(Models.prototype as any, 'generateContentInternal', async (args: any) => {
     requests.push(args);
@@ -182,11 +182,13 @@ test('Nano Banana image models and Gemini 4 Neon / Hydrogen route cleanly throug
     assert.equal((await handleVertexImageGeneration({ mode: 'pov', is_persona_subject: false, action_and_setting: 'sunset' })).ok, true);
     assert.equal(requests.at(-1).model, 'gemini-nano-banana-3');
 
-    // Local Vertex text/synthesis handler honors gemini-4-neon and gemini-4-hydrogen
+    // Local Vertex text/synthesis handler honors gemini-4-neon, gemini-helium, and migrates legacy gemini-4-hydrogen
     await handleVertexChat({ responder: { name: 'Maya' }, messageHistory: [{ sender: 'me', text: 'Hi' }], settings: { theme: 'light', shareUserInfo: true, selectedModel: 'gemini-4-neon' } });
     assert.equal(requests.at(-1).model, 'gemini-4-neon');
+    await handleVertexChat({ responder: { name: 'Maya' }, messageHistory: [{ sender: 'me', text: 'Hi' }], settings: { theme: 'light', shareUserInfo: true, selectedModel: 'gemini-helium' } });
+    assert.equal(requests.at(-1).model, 'gemini-helium');
     await handleVertexChat({ responder: { name: 'Maya' }, messageHistory: [{ sender: 'me', text: 'Hi' }], settings: { theme: 'light', shareUserInfo: true, selectedModel: 'gemini-4-hydrogen' } });
-    assert.equal(requests.at(-1).model, 'gemini-4-hydrogen');
+    assert.equal(requests.at(-1).model, 'gemini-helium');
   } finally { upstream.mock.restore(); }
 });
 

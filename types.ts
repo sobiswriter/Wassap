@@ -75,7 +75,7 @@ export interface SessionMemoryState {
   yesterdaySummary?: string;
   yesterdayActiveDoc?: string;
   yesterdayReviewDate?: string;
-  yesterdayReviewSource?: 'ai-hydrogen' | 'local' | 'user';
+  yesterdayReviewSource?: 'ai-helium' | 'ai-hydrogen' | 'local' | 'user';
   yesterdayPendingPlans?: string[];
   pendingPassiveActiveDoc?: string;
   pendingPassiveSourceDate?: string;

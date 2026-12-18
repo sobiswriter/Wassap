@@ -1757,7 +1757,7 @@ const App: React.FC = () => {
                 ? localResult.unsyncedYesterdayMessages.slice(-80)
                 : localResult.yesterdayMessages.slice(-60);
               // Even if date rollover already saved on chat-open before turn 1 completed,
-              // reconstruct yesterday's Active Memory doc so gemini-4-hydrogen always derives from it.
+              // reconstruct yesterday's Active Memory doc so gemini-helium always derives from it.
               const rolledOverInput = localResult.rolledOverFrom || (
                 localResult.memory.yesterdayActiveDoc || localResult.memory.yesterdaySummary
                   ? {
@@ -1798,7 +1798,7 @@ const App: React.FC = () => {
                     latestBeforeReview.sessionMemory || localResult.memory,
                     reviewRes.text,
                     rolledFromDate,
-                    'ai-hydrogen'
+                    'ai-helium'
                   );
                   frozeYesterdayThisPass = true;
                   commitChatUpdate(prev => prev.map(c => c.id === chatId ? {

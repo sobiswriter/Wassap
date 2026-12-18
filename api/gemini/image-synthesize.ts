@@ -430,7 +430,8 @@ Return ONLY a valid JSON object with keys "mode", "user_wants_posed", "caption",
 
     for (let attempt = 1; attempt <= maxRetries + 1; attempt++) {
       try {
-        let modelToUse = (settings?.selectedModel && ['gemini-3.8-flash', 'gemini-4-neon', 'gemini-4-hydrogen', 'gemini-4-carbon'].includes(settings.selectedModel)) ? settings.selectedModel : 'gemini-3.8-flash';
+        const normalizedSelected = settings?.selectedModel === 'gemini-4-hydrogen' ? 'gemini-helium' : settings?.selectedModel;
+        let modelToUse = (normalizedSelected && ['gemini-3.8-flash', 'gemini-4-neon', 'gemini-helium', 'gemini-4-carbon'].includes(normalizedSelected)) ? normalizedSelected : 'gemini-3.8-flash';
         if (attempt > 1) {
           modelToUse = 'gemini-3.8-flash';
         }

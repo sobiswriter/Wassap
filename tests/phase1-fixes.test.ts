@@ -138,8 +138,8 @@ test('1B: outgoing voice caption separation & vocal tag modifiers match transcri
   assert.match(chatWindowSrc, /message\.text && \(isMe \|\| message\.attachment\?\.type !== 'audio'\)/);
 });
 
-test('1C: diaries & recollections use gemini-4-hydrogen, extend context windows, fallback cleanly, and batch large multi-day logs for Vercel Hobby', async () => {
-  assert.equal(DEFAULT_DIARY_MODEL, 'gemini-4-hydrogen');
+test('1C: diaries & recollections use gemini-helium, extend context windows, fallback cleanly, and batch large multi-day logs for Vercel Hobby', async () => {
+  assert.equal(DEFAULT_DIARY_MODEL, 'gemini-helium');
 
   // >100 messages in a single day of a multi-day range are now retained up to 400/day
   const denseDays = Array.from({ length: 160 }, (_, idx) => ({
@@ -154,11 +154,11 @@ test('1C: diaries & recollections use gemini-4-hydrogen, extend context windows,
   assert.ok(built.prompt.includes('unique-marker-120'), 'Multi-day prompt should preserve >100 messages per day cleanly');
 
   const diaryCalls: any[] = [];
-  let failHydrogenOnce = false;
+  let failHeliumOnce = false;
   const upstream = mock.method(Models.prototype as any, 'generateContentInternal', async (args: any) => {
     diaryCalls.push(args);
-    if (failHydrogenOnce && args.model === 'gemini-4-hydrogen') {
-      throw new Error('Synthetic Hydrogen capacity error');
+    if (failHeliumOnce && args.model === 'gemini-helium') {
+      throw new Error('Synthetic Helium capacity error');
     }
     return { text: `Entry via ${args.model}` };
   });
@@ -167,33 +167,35 @@ test('1C: diaries & recollections use gemini-4-hydrogen, extend context windows,
     const persona = { id: 'maya', name: 'Maya' };
     const sampleHistory = [{ sender: 'me', text: 'Walked by the lake', date: '2026-11-01' }];
 
-    // Studio direct path uses gemini-4-hydrogen with 32k output and 120s timeout
+    // Studio direct path uses gemini-helium with 32k output, MEDIUM thinkingLevel, and 120s timeout
     const studioText = await getGeminiDiaryEntry(persona, sampleHistory, '2026-11-01', '2026-11-01', {
       aiProvider: 'studio',
       apiKey: 'synthetic-key',
       selectedModel: 'gemini-3.8-flash',
     } as any);
-    assert.equal(studioText, 'Entry via gemini-4-hydrogen');
-    assert.equal(diaryCalls[0].model, 'gemini-4-hydrogen');
+    assert.equal(studioText, 'Entry via gemini-helium');
+    assert.equal(diaryCalls[0].model, 'gemini-helium');
     assert.equal(diaryCalls[0].config.maxOutputTokens, 32768);
+    assert.equal(diaryCalls[0].config.thinkingConfig?.thinkingLevel, 'MEDIUM');
     assert.equal(diaryCalls[0].config.httpOptions.timeout, 120000);
 
-    // Local Vertex and Standalone Vercel /api/gemini/diary paths both use gemini-4-hydrogen with Vercel-safe budget (>24s)
+    // Local Vertex and Standalone Vercel /api/gemini/diary paths both use gemini-helium with Vercel-safe budget (>24s)
     const vertexLocal = await handleVertexDiary({ persona, messageHistory: sampleHistory, startDate: '2026-11-01', endDate: '2026-11-01' });
-    assert.equal(vertexLocal.text, 'Entry via gemini-4-hydrogen');
-    assert.equal(diaryCalls[1].model, 'gemini-4-hydrogen');
+    assert.equal(vertexLocal.text, 'Entry via gemini-helium');
+    assert.equal(diaryCalls[1].model, 'gemini-helium');
+    assert.equal(diaryCalls[1].config.thinkingConfig?.thinkingLevel, 'MEDIUM');
     assert.ok(diaryCalls[1].config.httpOptions.timeout >= 48000, 'Expected diary timeout well above old 24s cap');
 
     const endpointRes = await callEndpoint(diaryHandler, { persona, messageHistory: sampleHistory, startDate: '2026-11-01', endDate: '2026-11-01' });
     assert.equal(endpointRes.status, 200);
-    assert.equal(endpointRes.result.text, 'Entry via gemini-4-hydrogen');
+    assert.equal(endpointRes.result.text, 'Entry via gemini-helium');
 
-    // Fallback to gemini-3.8-flash if Hydrogen errors
-    failHydrogenOnce = true;
+    // Fallback to gemini-3.8-flash if Helium errors
+    failHeliumOnce = true;
     const fallbackRes = await callEndpoint(diaryHandler, { persona, messageHistory: sampleHistory, startDate: '2026-11-01', endDate: '2026-11-01' });
     assert.equal(fallbackRes.status, 200);
     assert.equal(fallbackRes.result.text, 'Entry via gemini-3.8-flash');
-    failHydrogenOnce = false;
+    failHeliumOnce = false;
   } finally {
     upstream.mock.restore();
   }

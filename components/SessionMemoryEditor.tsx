@@ -464,7 +464,7 @@ export const SessionMemoryEditor: React.FC<SessionMemoryEditorProps> = ({
         rolled,
         res.text,
         derivedYesterdayDate,
-        'ai-hydrogen'
+        'ai-helium'
       );
       if (reviewed.yesterdaySummary) setYesterdaySummary(reviewed.yesterdaySummary);
       if (reviewed.currentLocation && !location) setLocation(reviewed.currentLocation);
@@ -476,7 +476,7 @@ export const SessionMemoryEditor: React.FC<SessionMemoryEditorProps> = ({
       }
       setYesterdayDigestStatus({
         ok: true,
-        text: `Froze Yesterday (${derivedYesterdayDate}) via gemini-4-hydrogen & synced Passive Memory.`,
+        text: `Froze Yesterday (${derivedYesterdayDate}) via gemini-helium & synced Passive Memory.`,
       });
     } catch (err: any) {
       setYesterdayDigestStatus({
@@ -842,9 +842,9 @@ export const SessionMemoryEditor: React.FC<SessionMemoryEditorProps> = ({
             <label className="text-[11px] font-semibold uppercase tracking-wider text-secondary">
               Yesterday Recap{rolled.yesterdayDate ? ` (${rolled.yesterdayDate})` : ''}
             </label>
-            {rolled.yesterdayReviewSource === 'ai-hydrogen' && (
+            {(rolled.yesterdayReviewSource === 'ai-helium' || rolled.yesterdayReviewSource === 'ai-hydrogen') && (
               <span className="px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-[#00a884]/15 text-[#00a884]">
-                Frozen (Hydrogen)
+                Frozen (Helium)
               </span>
             )}
             {rolled.yesterdayReviewSource === 'user' && (

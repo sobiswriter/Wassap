@@ -32,7 +32,7 @@ test('media resolver refuses loopback without contacting it', async () => {
 });
 
 test('supported text models include Gemini 4 Neon while preserving existing models', () => {
-  assert.deepEqual(AVAILABLE_MODELS.map(model => model.id).sort(), ['gemini-3.8-flash', 'gemini-4-carbon', 'gemini-4-hydrogen', 'gemini-4-neon']);
+  assert.deepEqual(AVAILABLE_MODELS.map(model => model.id).sort(), ['gemini-3.8-flash', 'gemini-4-carbon', 'gemini-4-neon', 'gemini-helium']);
 });
 import { readFileSync, readdirSync } from 'node:fs';
 import { EventEmitter } from 'node:events';
@@ -273,14 +273,14 @@ test('foreground chat keeps custom-key SDK and built-in proxy routing working', 
   });
   const controller = new AbortController();
   try {
-    const base = { theme: 'dark' as const, shareUserInfo: true, selectedModel: 'gemini-4-hydrogen', apiKey: 'fixture-user-key', isVertexUnlocked: true };
+    const base = { theme: 'dark' as const, shareUserInfo: true, selectedModel: 'gemini-helium', apiKey: 'fixture-user-key', isVertexUnlocked: true };
     assert.equal(await getGeminiResponse({ name: 'Fixture' }, [{ text: 'Hello', sender: 'me' }], undefined, undefined, { ...base, aiProvider: 'studio' }, undefined, undefined, undefined, controller.signal), 'Custom fixture reply');
-    assert.match(calls[0].url, /generativelanguage.googleapis.com.*gemini-4-hydrogen/);
+    assert.match(calls[0].url, /generativelanguage.googleapis.com.*gemini-helium/);
     assert.equal(calls[0].headers.get('x-goog-api-key'), 'fixture-user-key');
     assert.equal(await getGeminiResponse({ name: 'Fixture' }, [{ text: 'Hello', sender: 'me' }], undefined, undefined, { ...base, aiProvider: 'vertex' }), 'Cloud fixture reply');
     assert.equal(calls.at(-1)!.url, '/api/gemini/generate');
     assert.equal(calls.at(-1)!.headers.has('x-vertex-passcode'), false);
-    assert.equal(calls.at(-1)!.body.settings.selectedModel, 'gemini-4-hydrogen');
+    assert.equal(calls.at(-1)!.body.settings.selectedModel, 'gemini-helium');
 
     calls.length = 0;
     const neonBase = { ...base, selectedModel: 'gemini-4-neon' };

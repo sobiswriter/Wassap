@@ -1159,7 +1159,7 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
               </div>
               <ul className="text-[calc(var(--msg-font-size)-3px)] text-secondary leading-snug space-y-1 list-disc list-inside">
                 <li>Updates structured <code className="font-mono text-primary">memory.md</code> via AI once 20+ msgs &amp; 3 min quiet rest pass.</li>
-                <li>Freezes Yesterday (Gemini 4 Hydrogen) &amp; curates enduring Passive traits once daily on rollover so no day is skipped.</li>
+                <li>Freezes Yesterday (Gemini Helium) &amp; curates enduring Passive traits once daily on rollover so no day is skipped.</li>
                 <li>View, edit sections, or trigger instant <strong className="text-primary font-medium">Update Active</strong> inside Contact Info.</li>
               </ul>
             </div>

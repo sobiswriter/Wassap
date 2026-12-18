@@ -63,7 +63,7 @@ export function parsePersonaBackup(raw: unknown): PersonaBackupData['persona'] {
       return fail();
     }
     fields(sm, ['activeMemoryDoc', 'yesterdayDate', 'yesterdaySummary', 'yesterdayActiveDoc', 'yesterdayReviewDate', 'yesterdayReviewSource', 'pendingPassiveActiveDoc', 'pendingPassiveSourceDate', 'lastProcessedMessageId', 'lastAiSyncedMessageId', 'lastSyncedAt', 'lastSyncSource', 'userEditedAt', 'userEditedAfterMessageId', 'userCorrectionNote', 'updatedAt'], 'string');
-    if (sm.yesterdayReviewSource !== undefined && !['ai-hydrogen', 'local', 'user'].includes(sm.yesterdayReviewSource)) return fail();
+    if (sm.yesterdayReviewSource !== undefined && !['ai-helium', 'ai-hydrogen', 'local', 'user'].includes(sm.yesterdayReviewSource)) return fail();
     if (sm.yesterdayPendingPlans !== undefined && (!Array.isArray(sm.yesterdayPendingPlans) || sm.yesterdayPendingPlans.some((s: unknown) => typeof s !== 'string'))) return fail();
     if (sm.messagesSinceAiSync !== undefined && !Number.isFinite(sm.messagesSinceAiSync)) return fail();
     if (sm.pendingTransition !== undefined) {

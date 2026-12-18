@@ -256,15 +256,17 @@ export const COLORS = {
 export const AVAILABLE_MODELS = [
   { id: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash (Default)' },
   { id: 'gemini-4-neon', label: 'Gemini 4 Neon (Frontier Intelligence)' },
-  { id: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen (Fast & Intelligent)' },
+  { id: 'gemini-helium', label: 'Gemini Helium (Fast, Intelligent & Efficient)' },
   { id: 'gemini-4-carbon', label: 'Gemini 4 Carbon (High Capability)' },
 ];
 
-export const normalizeTextModel = (model?: string): string =>
-  AVAILABLE_MODELS.some(item => item.id === model) ? model! : 'gemini-3.8-flash';
+export const normalizeTextModel = (model?: string): string => {
+  if (model === 'gemini-4-hydrogen') return 'gemini-helium';
+  return AVAILABLE_MODELS.some(item => item.id === model) ? model! : 'gemini-3.8-flash';
+};
 
 export const DEFAULT_MODEL = 'gemini-3.8-flash';
-export const DEFAULT_DIARY_MODEL = 'gemini-4-hydrogen';
+export const DEFAULT_DIARY_MODEL = 'gemini-helium';
 
 export const AVAILABLE_IMAGE_MODELS = [
   { id: 'gemini-nano-banana-3', label: 'Nano Banana 3 (Next-Gen Precision — Recommended)' },

@@ -416,7 +416,8 @@ OUTPUT REQUIREMENTS:
 
 Return ONLY a valid JSON object with keys "mode", "user_wants_posed", "caption", and "action_and_setting".`;
 
-      const modelToUse = (settings?.selectedModel && ['gemini-3.8-flash', 'gemini-4-neon', 'gemini-4-hydrogen', 'gemini-4-carbon'].includes(settings.selectedModel)) ? settings.selectedModel : 'gemini-3.8-flash';
+      const normalizedSelected = settings?.selectedModel === 'gemini-4-hydrogen' ? 'gemini-helium' : settings?.selectedModel;
+      const modelToUse = (normalizedSelected && ['gemini-3.8-flash', 'gemini-4-neon', 'gemini-helium', 'gemini-4-carbon'].includes(normalizedSelected)) ? normalizedSelected : 'gemini-3.8-flash';
       const response = await ai.models.generateContent({
         model: modelToUse,
         contents: [{ role: 'user', parts: [{ text: synthesisPrompt }] }],
@@ -475,7 +476,8 @@ RULES:
 2. Maintain your persona's tone, slang, and speech style.
 3. Keep it strictly 1 short sentence.`;
 
-      const modelToUse = (settings?.selectedModel && ['gemini-3.8-flash', 'gemini-4-neon', 'gemini-4-hydrogen', 'gemini-4-carbon'].includes(settings.selectedModel)) ? settings.selectedModel : 'gemini-3.8-flash';
+      const normalizedSelected = settings?.selectedModel === 'gemini-4-hydrogen' ? 'gemini-helium' : settings?.selectedModel;
+      const modelToUse = (normalizedSelected && ['gemini-3.8-flash', 'gemini-4-neon', 'gemini-helium', 'gemini-4-carbon'].includes(normalizedSelected)) ? normalizedSelected : 'gemini-3.8-flash';
       try {
         const response = await ai.models.generateContent({
           model: modelToUse,

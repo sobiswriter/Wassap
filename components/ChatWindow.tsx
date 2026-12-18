@@ -150,7 +150,7 @@ const DateMemoryModal: React.FC<{
     }
     
     setIsGenerating(true);
-    setProgressStatus(isMultiDay ? 'Preparing recollection with Gemini 4 Hydrogen...' : 'Writing diary with Gemini 4 Hydrogen...');
+    setProgressStatus(isMultiDay ? 'Preparing recollection with Gemini Helium...' : 'Writing diary with Gemini Helium...');
     try {
       const diaryEntry = await getGeminiDiaryEntry(
         { 

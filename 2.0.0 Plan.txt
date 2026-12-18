@@ -5,7 +5,7 @@ Updated: December 16, 2026
 ================================================================================
 
 EXECUTION ORDER:
-  - Phase 1: Immediate Bugfixes, Voice Replication Audit/Fix, Hydrogen Diary
+  - Phase 1: Immediate Bugfixes, Voice Replication Audit/Fix, Helium Diary
              (Vercel-Safe), Caption/Transcript Fix & Profile Makeover (NEXT)
   - Phase 2: Dedicated Visual Context & Multi-Image Suite (@img, @atc, @me)
   - Phase 3: Living Memory Engine (#4 Perma-Remembrance + #7 Acute/Passive)
@@ -69,7 +69,7 @@ Planned Fix:
   written text and TTS speech.
 
 --------------------------------------------------------------------------------
-1C. DIARY & RECOLLECTION FIX — GEMINI 4 HYDROGEN WITHIN VERCEL HOBBY LIMIT
+1C. DIARY & RECOLLECTION FIX — GEMINI HELIUM WITHIN VERCEL HOBBY LIMIT
 --------------------------------------------------------------------------------
 User Constraints Locked:
 - Keep maximum recollection window at `31 days` ("A month is good enough").
@@ -82,7 +82,7 @@ Root Causes Observed:
   messages down to `<= 100/day` / `400` single-day.
 
 Planned Fix:
-- **Use `gemini-4-hydrogen`** exclusively for Diary & Multi-Day Recollections
+- **Use `gemini-helium`** exclusively for Diary & Multi-Day Recollections
   (clean fallback to `gemini-3.8-flash` only on error).
 - **Vercel-Safe Timeout Strategy**:
   * Raise server `candidateTimeout` in `api/gemini/diary.ts` &
@@ -92,7 +92,7 @@ Planned Fix:
   * Client `fetchVertexDiary`: use **`58,000ms`** per request, AND add
     **Smart Multi-Batch Recollection Synthesis** for large multi-week chats:
     - Estimate prompt size before sending. When a multi-day recollection fits
-      comfortably in a fast single `gemini-4-hydrogen` pass (richer context than
+      comfortably in a fast single `gemini-helium` pass (richer context than
       the old 100/day cap!), run cleanly in one call with generous
       `maxOutputTokens`.
     - When a massive 31-day history is too large for a single `< 53s` Vertex pass
@@ -180,7 +180,7 @@ PHASE 5: SHARED ACTIVITIES, GAMES & BINGE WATCH (#5 & #6)
 PHASE 6: v2.0.0 FLAGSHIP — DEEP PERSONA & ARCHETYPE BUILDER (#8)
 ================================================================================
 - Built around user's **Archetype Persona Description Docs** + rich interactive
-  questionnaire -> compiled via `gemini-4-hydrogen` into authentic loved-one
+  questionnaire -> compiled via `gemini-helium` into authentic loved-one
   blueprints for grief & trauma-loss endurance, with healthy psychological
   grounding & sensitivity guardrails.
 

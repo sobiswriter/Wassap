@@ -17,7 +17,7 @@ function requestOriginAllowed(req: IncomingMessage): boolean {
 
 import { createHash, timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'http';
-import { GoogleGenAI } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 
 const DEFAULT_GCP_PROJECT = 'gen-lang-client-0100408368';
 const DEFAULT_GCP_REGION = 'global';
@@ -297,7 +297,8 @@ function getVertexClient() {
 }
 
 function resolveVertexModel(selectedModel?: string): string {
-  if (selectedModel && ['gemini-3.8-flash', 'gemini-4-neon', 'gemini-4-hydrogen', 'gemini-4-carbon', 'gemini-3.5-flash-lite'].includes(selectedModel)) {
+  if (selectedModel === 'gemini-4-hydrogen') return 'gemini-helium';
+  if (selectedModel && ['gemini-3.8-flash', 'gemini-4-neon', 'gemini-helium', 'gemini-4-carbon', 'gemini-3.5-flash-lite'].includes(selectedModel)) {
     return selectedModel;
   }
   return 'gemini-3.8-flash';
@@ -582,7 +583,7 @@ async function handleVertexDiary(payload: DiaryPayload): Promise<{ ok: boolean; 
       rolledOverFrom,
       existingPermaMemories,
     });
-    const reviewModels = ['gemini-4-hydrogen', 'gemini-3.8-flash'];
+    const reviewModels = ['gemini-helium', 'gemini-3.8-flash'];
     const isVercelRuntime = Boolean(process.env.VERCEL);
     const attemptTimeout = isVercelRuntime ? 50000 : 90000;
     let reviewError: any = null;
@@ -600,6 +601,7 @@ async function handleVertexDiary(payload: DiaryPayload): Promise<{ ok: boolean; 
               maxOutputTokens: 4096,
               temperature: 0.25,
               responseMimeType: 'application/json',
+              ...(modelToUse === 'gemini-helium' ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } : {}),
               httpOptions: { timeout: attemptTimeout },
             },
           }),
@@ -851,7 +853,7 @@ PRIVATE RECOLLECTION OF EVENTS BY ${persona.name} (${dateLabel}):`;
 
   const primaryModel = kind === 'call-summary'
     ? resolveVertexModel(settings?.selectedModel)
-    : 'gemini-4-hydrogen';
+    : 'gemini-helium';
   const fallbackModels = Array.from(new Set([
     primaryModel,
     'gemini-3.8-flash'
@@ -883,7 +885,11 @@ PRIVATE RECOLLECTION OF EVENTS BY ${persona.name} (${dateLabel}):`;
           contents: [{ role: 'user', parts: [{ text: diaryPrompt }] }],
           config: kind === 'call-summary'
             ? { maxOutputTokens: 1024 }
-            : { maxOutputTokens: 32768, httpOptions: { timeout: attemptBudgetMs } },
+            : {
+                maxOutputTokens: 32768,
+                ...(modelToUse === 'gemini-helium' ? { thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM } } : {}),
+                httpOptions: { timeout: attemptBudgetMs },
+              },
         }),
         candidateTimeout
       ]);
