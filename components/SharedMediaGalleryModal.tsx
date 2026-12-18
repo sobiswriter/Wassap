@@ -17,7 +17,7 @@ import {
   type SharedMediaSummary,
   type SharedMediaTab,
 } from '../utils/chatMedia';
-import { ImageLightboxModal } from './ImageLightboxModal';
+import { ImageLightboxModal, type LightboxGalleryItem } from './ImageLightboxModal';
 
 interface MediaThumbProps {
   item: SharedMediaItem;
@@ -262,16 +262,16 @@ export const SharedMediaGalleryModal: React.FC<SharedMediaGalleryModalProps> = (
 }) => {
   const [activeTab, setActiveTab] = useState<SharedMediaTab>(initialTab);
   const [lightboxState, setLightboxState] = useState<{
-    src: string;
-    caption?: string;
-    senderName?: string;
-    timestamp?: string;
-    isVideo?: boolean;
+    items: LightboxGalleryItem[];
+    initialIndex: number;
   } | null>(null);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !lightboxState) {
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation?.();
         onClose();
       }
     };
@@ -294,6 +294,22 @@ export const SharedMediaGalleryModal: React.FC<SharedMediaGalleryModalProps> = (
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+  };
+
+  const toLightboxItems = (source: SharedMediaItem[], pickedId: string, pickedSrc: string): { items: LightboxGalleryItem[]; initialIndex: number } => {
+    const items: LightboxGalleryItem[] = source.map(it => ({
+      id: it.id,
+      src: it.id === pickedId ? pickedSrc : it.inlineSrc,
+      mediaId: it.mediaId,
+      caption: it.category === 'stickers' ? (it.fileName || it.textSnippet) : it.textSnippet,
+      senderName: showChatBadge ? `${it.senderName} · ${it.chatName}` : it.senderName,
+      timestamp: [it.date, it.timestamp].filter(Boolean).join(' · '),
+      isVideo: it.isVideo,
+      isSticker: it.isSticker,
+      isGif: it.isGif,
+    }));
+    const idx = Math.max(0, items.findIndex(it => it.id === pickedId));
+    return { items, initialIndex: idx };
   };
 
   const tabs: Array<{ id: SharedMediaTab; label: string; count: number }> = [
@@ -369,13 +385,7 @@ export const SharedMediaGalleryModal: React.FC<SharedMediaGalleryModalProps> = (
                     item={item}
                     showChatBadge={showChatBadge}
                     onSelect={(src, picked) =>
-                      setLightboxState({
-                        src,
-                        caption: picked.textSnippet,
-                        senderName: showChatBadge ? `${picked.senderName} · ${picked.chatName}` : picked.senderName,
-                        timestamp: [picked.date, picked.timestamp].filter(Boolean).join(' · '),
-                        isVideo: picked.isVideo,
-                      })
+                      setLightboxState(toLightboxItems(summary.media, picked.id, src))
                     }
                   />
                 ))}
@@ -398,13 +408,7 @@ export const SharedMediaGalleryModal: React.FC<SharedMediaGalleryModalProps> = (
                     item={item}
                     showChatBadge={showChatBadge}
                     onSelect={(src, picked) =>
-                      setLightboxState({
-                        src,
-                        caption: picked.fileName || picked.textSnippet,
-                        senderName: showChatBadge ? `${picked.senderName} · ${picked.chatName}` : picked.senderName,
-                        timestamp: [picked.date, picked.timestamp].filter(Boolean).join(' · '),
-                        isVideo: picked.isVideo,
-                      })
+                      setLightboxState(toLightboxItems(summary.stickers, picked.id, src))
                     }
                   />
                 ))}
@@ -457,20 +461,22 @@ export const SharedMediaGalleryModal: React.FC<SharedMediaGalleryModalProps> = (
           )}
         </div>
       </div>
-
-      {lightboxState && (
-        <ImageLightboxModal
-          src={lightboxState.src}
-          caption={lightboxState.caption}
-          senderName={lightboxState.senderName}
-          timestamp={lightboxState.timestamp}
-          isVideo={lightboxState.isVideo}
-          onClose={() => setLightboxState(null)}
-        />
-      )}
     </div>
   );
 
-  if (typeof document === 'undefined') return modal;
-  return createPortal(modal, document.body);
+  const output = (
+    <>
+      {modal}
+      {lightboxState && (
+        <ImageLightboxModal
+          items={lightboxState.items}
+          initialIndex={lightboxState.initialIndex}
+          onClose={() => setLightboxState(null)}
+        />
+      )}
+    </>
+  );
+
+  if (typeof document === 'undefined') return output;
+  return createPortal(output, document.body);
 };

@@ -20,6 +20,7 @@ import { SessionMemoryEditor } from './SessionMemoryEditor';
 import { ProfilePictureModal } from './ProfilePictureModal';
 import { SharedMediaGalleryModal, SharedMediaStripCard } from './SharedMediaGalleryModal';
 import { collectChatSharedMedia, isSafeMediaOrLinkUrl, readAndCompressAvatarFile, type SharedMediaTab } from '../utils/chatMedia';
+import { MemorySyncDot } from './MemorySyncDot';
 
 interface ProfilePanelProps {
   closing?: boolean;
@@ -33,6 +34,8 @@ interface ProfilePanelProps {
   onTestAutomation?: (chatId: string, testType: 'inactivity' | 'time', contextOverride?: string) => void;
   settings?: AppSettings;
   userProfile?: UserProfile;
+  isMemorySyncing?: boolean;
+  onMemorySyncStateChange?: (chatId: string, syncing: boolean) => void;
 }
 
 const createDefaultSchedule = (): PersonaSchedule => ({
@@ -51,7 +54,7 @@ const createDefaultSchedule = (): PersonaSchedule => ({
 });
 
 export const ProfilePanel: React.FC<ProfilePanelProps> = ({ 
-  chat, allChats, onClose, onUpdate, onDeleteChat, onClearChat, onRefreshPersona, onTestAutomation, settings, userProfile, closing
+  chat, allChats, onClose, onUpdate, onDeleteChat, onClearChat, onRefreshPersona, onTestAutomation, settings, userProfile, closing, isMemorySyncing = false, onMemorySyncStateChange
 }) => {
   const [formData, setFormData] = useState({
     name: chat.name,
@@ -1199,6 +1202,7 @@ export const ProfilePanel: React.FC<ProfilePanelProps> = ({
               title="View profile picture"
               className="w-32 h-32 sm:w-44 sm:h-44 rounded-full object-cover shadow-md border-4 border-white dark:border-[#222d34] cursor-pointer hover:brightness-95 transition-all"
             />
+            {isMemorySyncing && <MemorySyncDot size="lg" className="!ring-[var(--panel-bg)]" />}
             <button
               type="button"
               onClick={(e) => {
@@ -1215,7 +1219,15 @@ export const ProfilePanel: React.FC<ProfilePanelProps> = ({
           </div>
 
           <h3 className="text-[calc(var(--msg-font-size)+5px)] sm:text-[calc(var(--msg-font-size)+5.5px)] text-primary font-normal text-center px-4">{formData.name}</h3>
-          <p className="text-secondary text-[calc(var(--msg-font-size)-0.5px)] mt-1">{chat.isGroup ? `Group · ${groupMembers.length + 1} participants` : (chat.status || 'online')}</p>
+          <p className="text-secondary text-[calc(var(--msg-font-size)-0.5px)] mt-1 flex items-center justify-center gap-1.5">
+            <span>{chat.isGroup ? `Group · ${groupMembers.length + 1} participants` : (chat.status || 'online')}</span>
+            {isMemorySyncing && (
+              <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#23a55a]">
+                <span className="w-2 h-2 rounded-full bg-[#23a55a] animate-pulse" />
+                Syncing memory
+              </span>
+            )}
+          </p>
 
           {/* Compact 1-tap photo actions (works identically on mobile touch & desktop) */}
           <div className="flex flex-wrap items-center justify-center gap-2 mt-3.5 px-4">
@@ -1432,6 +1444,7 @@ export const ProfilePanel: React.FC<ProfilePanelProps> = ({
                 userProfile={userProfile}
                 onSaveSessionMemory={(_id, memory) => onUpdate({ sessionMemory: memory })}
                 onResetSessionMemory={() => onUpdate({ sessionMemory: undefined })}
+                onSyncStateChange={onMemorySyncStateChange}
                 onCuratePassiveFromActive={async (updatedMemory) => {
                   if (chat.isGroup) return;
                   const tDate = getAppDateKey(settings);
@@ -3168,7 +3181,7 @@ export const ProfilePanel: React.FC<ProfilePanelProps> = ({
                   <p className="text-[calc(var(--msg-font-size)-2.5px)] text-secondary">
                     {formData.imageModel
                       ? (AVAILABLE_IMAGE_MODELS.find(m => m.id === normalizeImageModel(formData.imageModel))?.label || formData.imageModel)
-                      : `App Default (${AVAILABLE_IMAGE_MODELS.find(m => m.id === normalizeImageModel(settings?.selectedImageModel))?.label || 'Nano Banana 2 Lite'})`}
+                      : `App Default (${AVAILABLE_IMAGE_MODELS.find(m => m.id === normalizeImageModel(settings?.selectedImageModel))?.label || 'Nano Banana 3'})`}
                   </p>
                 </div>
               </div>

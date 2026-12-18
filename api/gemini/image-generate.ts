@@ -312,17 +312,20 @@ function buildPersonaPhotoPrompt(mode: string, scene: string, request: string, h
   const subject = mode !== 'pov';
   return [
     subject ? (hasReference
-      ? 'Use the supplied image as the identity reference: preserve the same face, facial structure, skin tone and hair. Do not copy its pose, background or lighting unless requested.'
+      ? `Identity & likeness rule: Keep ${personaName}'s exact facial structure, eyes, eyebrows, nose, lips, hairline, and natural complexion from the Primary Persona Identity image ([Image 1]). Never inherit [Image 1]'s outfit, lighting, or background unless no newer scene continuity applies.`
       : `Depict ${personaName} realistically.`)
-      : 'First-person view of the requested objects or surroundings. Do not insert the persona or use their portrait as a reference.',
-    `Scene: ${scene}`,
+      : 'First-person POV photograph of the requested objects or surroundings only. Do not insert the persona or use their portrait.',
+    `Scene blueprint: ${scene}`,
     `User photo request: ${JSON.stringify(typeof request === 'string' ? request.slice(0, 4000) : '')}`,
-    'Honor the requested subject, pose, framing, camera viewpoint, time, lighting and visual style. An explicit request overrides the defaults below; do not refuse a photoshoot or replace requested professional styling with a casual snapshot.',
-    'DEFAULT ONLY when no different style is requested: an ordinary unedited phone photo someone would send in a chat. Average everyday camera quality in ordinary phone-camera auto mode, realistic skin texture, natural available light and believable unarranged surroundings. Use broad phone-camera depth of field rather than stylized portrait-mode bokeh; do not add decorative props or lettering merely to beautify the composition. Slightly imperfect framing or subtle grain/softness may fit the scene. Avoid beauty filters, plastic skin, cinematic grading and polished advertising composition. Do not force blur, clutter or faults into every image; imperfections should be plausible, not a staged effect.',
-    mode === 'selfie' ? 'For an ordinary selfie, use a believable handheld phone viewpoint. For a requested mirror selfie, show the phone in the reflection with consistent mirror geometry; do not turn it into a front-camera arm-extended selfie.'
-      : subject ? (posed ? 'Honor the requested pose and expression.' : 'Use a relaxed everyday moment by default; an explicit pose or photoshoot request takes priority.')
-        : 'Keep framing focused on the requested scene or object.',
-    'For a requested studio session, editorial, professional photoshoot or other aesthetic, use the requested lighting, sharpness, composition and finish instead of the casual-phone defaults. Keep physical details and identity believable.',
+    'Priority rule: Honor any explicit user-requested subject, outfit, pose, framing, camera viewpoint, time, lighting, or stylized/professional photoshoot aesthetic above the casual defaults below.',
+    'DEFAULT SMARTPHONE AMATEUR REALISM (applies whenever no different aesthetic or photoshoot was requested): Capture an unedited, candid smartphone photo someone actually sends in a chat. Shoot on a 24mm-26mm front-facing mobile lens (for selfies) or 1x wide smartphone rear camera (for candids/POV) with broad phone depth of field so real room objects and surroundings remain visibly recognizable rather than creamy DSLR portrait bokeh. Match uneven real-world available lighting (single bedside lamp, overhead room bulb, overcast window daylight, or dim room light with subtle shadow noise) and uncalibrated auto white balance instead of polished studio fill. Keep authentic unretouched skin pores, minor natural blemishes, loose stray hairs, and natural fabric creases. Vary body posture, arm extension, and casual off-center framing naturally across turns.',
+    mode === 'selfie'
+      ? 'Selfie framing: Use a believable handheld mobile viewpoint. If a mirror selfie is requested, clearly show the held phone inside the reflection with physically consistent mirror geometry instead of an extended-arm front-camera shot.'
+      : subject
+        ? (posed ? 'Honor the user-requested pose and expression cleanly.' : 'Capture a natural, unposed everyday moment rather than repeating a stock hand-on-chin pose.')
+        : 'Frame the requested object or surroundings like a quick, unposed mobile snapshot.',
+    'If the user explicitly requests a studio session, editorial look, or professional photoshoot aesthetic, use the requested lighting, lens crispness, and finish instead of casual-phone defaults.',
+    'Avoid (under casual default): airbrushed or plastic AI skin gloss, symmetrical warm golden influencer studio lighting, shallow DSLR portrait bokeh, repetitive hand-on-chin posing, or text overlays.',
   ].join('\n');
 }
 
@@ -349,25 +352,52 @@ function buildMultiImageReferenceGuidance(
   slots: Array<{ role: 'persona' | 'last_scene' | 'atc' | 'me'; detail?: string }>,
   personaName = 'the persona',
   lastSceneSummary?: string,
-  atcCaption?: string
+  atcCaption?: string,
+  lockedOutfit?: string,
+  lastPose?: string
 ): string {
-  const hasSecondaryContext = slots.some((s) => s.role !== 'persona') || Boolean(lastSceneSummary?.trim());
+  const hasSecondaryContext =
+    slots.some((s) => s.role !== 'persona') ||
+    Boolean(lastSceneSummary?.trim()) ||
+    Boolean(lockedOutfit?.trim());
   if (!hasSecondaryContext) return '';
-  const lines: string[] = ['', 'Multi-image visual reference order (strictly obey each numbered image):'];
+  const hasAtc = slots.some((s) => s.role === 'atc');
+  const lines: string[] = [
+    '',
+    'Multi-image visual reference roles (strictly isolate each numbered image — never blend roles):'
+  ];
   slots.forEach((slot, idx) => {
     const num = idx + 1;
     if (slot.role === 'persona') {
-      lines.push(`- [Image ${num}] Primary Persona Identity (${personaName}): lock onto this exact face, bone structure, eyes, hair, and skin tone.`);
+      lines.push(
+        `- [Image ${num}] Primary Persona Identity (${personaName}): IDENTITY ANCHOR ONLY — lock strictly onto her/his exact face geometry, eyes, eyebrows, nose, lips, hairline, and complexion from [Image ${num}]. Ignore [Image ${num}]'s outfit, pose, camera angle, and background.`
+      );
     } else if (slot.role === 'last_scene') {
-      lines.push(`- [Image ${num}] Most Recent Scene Continuity: preserve the existing room/location, background details, lighting, and ${personaName}'s current outfit unless the user explicitly asks to change them.`);
+      const outfitClause = lockedOutfit?.trim()
+        ? ` Preserve the EXACT garment (${lockedOutfit.trim()} — exact color, wool/fabric texture, and neckline, never drift to another shade or cut)`
+        : ` Keep ${personaName}'s current outfit consistent unless changed`;
+      lines.push(
+        hasAtc
+          ? `- [Image ${num}] Most Recent Scene Continuity: ROOM & LIGHTING REFERENCE ONLY (apply the outfit/item from [Image ${slots.findIndex(s => s.role === 'atc') + 1}] @atc instead of [Image ${num}]'s clothing). Keep the physical room decor and ambient lighting, BUT capture a brand-new handheld angle and fresh framing rather than pixel-cloning [Image ${num}].`
+          : `- [Image ${num}] Most Recent Scene Continuity:${outfitClause} AND stay in the same physical room/lighting as [Image ${num}]. STRICT ANTI-CLONE REFRAMING RULE: Capture a fresh handheld photograph taken moments later from a noticeably shifted camera angle, distance, and body posture${lastPose?.trim() ? ` (change away from "${lastPose.trim()}")` : ''} — NEVER freeze or trace [Image ${num}]'s exact pixel crop or blanket/pillow creases.`
+      );
     } else if (slot.role === 'atc') {
       const note = atcCaption?.trim() ? ` User instruction for @atc: "${atcCaption.trim()}".` : '';
-      lines.push(`- [Image ${num}] Temporary @atc Reference: transfer the requested garment, accessory, object, pose, or framing from this reference into the shot naturally while keeping ${personaName}'s exact face and identity from the primary persona reference.${note}`);
+      lines.push(
+        `- [Image ${num}] Temporary @atc Reference: OVERRIDE & TRANSFER the garment, object, pose, or framing from [Image ${num}] cleanly onto ${personaName} while locking facial identity strictly to [Image 1].${note}`
+      );
     } else if (slot.role === 'me') {
       const nameNote = slot.detail?.trim() ? ` (${slot.detail.trim()})` : '';
-      lines.push(`- [Image ${num}] Companion / User Identity (@me)${nameNote}: include this exact person accurately alongside ${personaName} in the same frame naturally.`);
+      lines.push(
+        `- [Image ${num}] Companion / User Identity (@me)${nameNote}: include this exact person accurately alongside ${personaName} in the same handheld frame.`
+      );
     }
   });
+  if (lockedOutfit?.trim() && !slots.some((s) => s.role === 'last_scene')) {
+    lines.push(
+      `- Wardrobe Continuity Lock: ${personaName} is still wearing the exact outfit from earlier today ("${lockedOutfit.trim()}"). Keep the exact garment color, knit/fabric, and cut while generating a completely fresh background for the new scene (do NOT copy any bedroom or room background from [Image 1]).`
+    );
+  }
   if (lastSceneSummary?.trim()) {
     lines.push(`Established scene continuity note: ${lastSceneSummary.trim()}`);
   }
@@ -499,7 +529,9 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     const basePrompt = buildPersonaPhotoPrompt(mode, action_and_setting, payload.userRequest || '',
       Boolean(cleanAvatar && isSubject), payload.user_wants_posed, payload.personaName);
     const lastSceneSummary = formatLastSceneContextPrompt(payload.lastSceneContext);
-    const multiGuidance = buildMultiImageReferenceGuidance(slots, payload.personaName, lastSceneSummary, payload.atcCaption);
+    const lockedOutfit = payload.lockedOutfit || payload.lastSceneContext?.outfit;
+    const lastPose = payload.lastPose || payload.lastSceneContext?.pose;
+    const multiGuidance = buildMultiImageReferenceGuidance(slots, payload.personaName, lastSceneSummary, payload.atcCaption, lockedOutfit, lastPose);
     const promptText = multiGuidance ? `${basePrompt}${multiGuidance}` : basePrompt;
     parts.push({ text: promptText });
 
@@ -507,20 +539,25 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     let generatedMime = 'image/jpeg';
     const maxRetries = 2;
     let lastError: any = null;
+    const primaryModel = model === 'gemini-3.1-flash-image'
+      ? 'gemini-nano-banana-2.1'
+      : (model && ['gemini-3.1-flash-lite-image', 'gemini-nano-banana-2.1', 'gemini-nano-banana-3'].includes(model)
+          ? model
+          : 'gemini-nano-banana-3');
 
     for (let attempt = 1; attempt <= maxRetries + 1; attempt++) {
       try {
-        let currentModel = model === 'gemini-3.1-flash-image'
-          ? 'gemini-nano-banana-2.1'
-          : (model && ['gemini-3.1-flash-lite-image', 'gemini-nano-banana-2.1', 'gemini-nano-banana-3'].includes(model)
-              ? model
-              : 'gemini-3.1-flash-lite-image');
+        let currentModel = primaryModel;
         if (attempt === 2) {
-          if (currentModel === 'gemini-3.1-flash-lite-image' || currentModel === 'gemini-nano-banana-3') {
-            currentModel = 'gemini-nano-banana-2.1';
-          } else if (currentModel === 'gemini-nano-banana-2.1') {
-            currentModel = 'gemini-3.1-flash-lite-image';
-          }
+          currentModel = primaryModel === 'gemini-nano-banana-3'
+            ? 'gemini-nano-banana-2.1'
+            : primaryModel === 'gemini-nano-banana-2.1'
+              ? 'gemini-3.1-flash-lite-image'
+              : 'gemini-nano-banana-2.1';
+        } else if (attempt >= 3) {
+          currentModel = primaryModel === 'gemini-nano-banana-3'
+            ? 'gemini-3.1-flash-lite-image'
+            : 'gemini-nano-banana-2.1';
         }
 
         const response = await ai.models.generateContent({
@@ -531,6 +568,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
             aspectRatio: "3:4",
             imageConfig: {
               aspectRatio: "3:4",
+              ...(currentModel === 'gemini-nano-banana-3' ? { imageSize: '1K' } : {}),
             },
           } as any,
         });
@@ -545,17 +583,11 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
           return;
         }
 
-        if (candidate?.content?.parts) {
-          for (const p of candidate.content.parts) {
-            if (p.inlineData?.data) {
-              generatedBase64 = p.inlineData.data;
-              generatedMime = p.inlineData.mimeType || 'image/jpeg';
-              break;
-            }
-          }
-        }
-
-        if (generatedBase64) {
+        const imgPart = candidate?.content?.parts?.find((p: any) => !p.thought && p.inlineData?.data)
+          || candidate?.content?.parts?.find((p: any) => p.inlineData?.data);
+        if (imgPart?.inlineData?.data) {
+          generatedBase64 = imgPart.inlineData.data;
+          generatedMime = imgPart.inlineData.mimeType || 'image/jpeg';
           break;
         }
       } catch (genContentErr: any) {
@@ -566,29 +598,6 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
         if (errMsg.includes('SAFETY') || errMsg.includes('IMAGE_SAFETY')) {
           sendJson(res, 500, { blocked: true, error: "Image generation blocked by safety filters." });
           return;
-        }
-
-        // Secondary fallback attempt with Imagen (imagen-3.0-generate-002)
-        if (typeof (ai.models as any).generateImages === 'function') {
-          try {
-            const imgResult = await (ai.models as any).generateImages({
-              model: 'imagen-3.0-generate-002',
-              prompt: promptText,
-              config: {
-                numberOfImages: 1,
-                outputMimeType: 'image/jpeg',
-                aspectRatio: '3:4',
-              },
-            });
-            const b64 = imgResult?.generatedImages?.[0]?.image?.imageBytes;
-            if (b64) {
-              generatedBase64 = b64;
-              generatedMime = 'image/jpeg';
-              break;
-            }
-          } catch (imgErr) {
-            console.warn("[Imagen generateImages fallback error]:", imgErr);
-          }
         }
 
         if (attempt <= maxRetries) {

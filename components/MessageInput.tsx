@@ -30,6 +30,7 @@ interface MessageInputProps {
   onOpenSettings?: () => void;
   pendingAtcReference?: PendingAtcReference;
   onClearPendingAtc?: () => void;
+  onUserTypingActivity?: (chatId: string) => void;
 }
 
 export interface MediaPreviewState {
@@ -50,7 +51,7 @@ const WhatsAppMicIcon = ({ size = 20, className = '' }) => (
   </svg>
 );
 
-export const MessageInput: React.FC<MessageInputProps> = ({ onSendMessage, activeChatId, chatName, replyingTo, onCancelReply, settings, onUpdateSettings, onOpenSettings, pendingAtcReference, onClearPendingAtc }) => {
+export const MessageInput: React.FC<MessageInputProps> = ({ onSendMessage, activeChatId, chatName, replyingTo, onCancelReply, settings, onUpdateSettings, onOpenSettings, pendingAtcReference, onClearPendingAtc, onUserTypingActivity }) => {
   const [text, setText] = useState('');
   const [pendingAtcThumb, setPendingAtcThumb] = useState('');
   const [showEmojiPicker, setShowEmojiPicker] = useState(false);
@@ -80,6 +81,14 @@ export const MessageInput: React.FC<MessageInputProps> = ({ onSendMessage, activ
   const recordingTimerRef = useRef<number | null>(null);
   const recordingStartedAtRef = useRef<number>(0);
   const stopFallbackTimerRef = useRef<number | null>(null);
+  const lastTypingPingAtRef = useRef<number>(0);
+  const notifyTypingActivity = () => {
+    if (!onUserTypingActivity || !activeChatId) return;
+    const now = Date.now();
+    if (now - lastTypingPingAtRef.current < 1500) return;
+    lastTypingPingAtRef.current = now;
+    onUserTypingActivity(activeChatId);
+  };
   const [recordingIncludesSystem, setRecordingIncludesSystem] = useState(false);
   const [recordingBypassedBt, setRecordingBypassedBt] = useState(false);
   const systemAudioSupported = supportsSystemAudioCapture();
@@ -1333,6 +1342,7 @@ export const MessageInput: React.FC<MessageInputProps> = ({ onSendMessage, activ
                 rows={1}
                 onChange={(e) => {
                   setText(e.target.value);
+                  notifyTypingActivity();
                   e.target.style.height = 'auto';
                   e.target.style.height = `${e.target.scrollHeight}px`;
                 }}

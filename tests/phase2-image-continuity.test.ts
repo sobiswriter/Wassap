@@ -12,12 +12,17 @@ import {
 import imageSynthesizeHandler from '../api/gemini/image-synthesize';
 import imageGenerateHandler from '../api/gemini/image-generate';
 import {
+  DEFAULT_IMAGE_MODEL,
+} from '../constants';
+import {
+  PHOTO_SCENE_CONTINUITY_MAX_GAP_MS,
   parseImageCommandFlags,
   findLatestGeneratedPhotoMessage,
   findPendingAtcInHistory,
   formatLastSceneContextPrompt,
   resolveImageMimeAndBase64,
   downscaleReferenceImageDataUrl,
+  resolvePhotoContinuityPlan,
 } from '../utils/imageContinuity';
 import { parsePersonaBackup } from '../utils/personaBackup';
 import type { LastGeneratedImageContext, Message } from '../types';
@@ -310,4 +315,96 @@ test('imageContinuity utility helpers validate MIME/base64, format scene summari
 
   const sampleDataUrl = 'data:image/jpeg;base64,QUJD';
   assert.equal(await downscaleReferenceImageDataUrl(sampleDataUrl), sampleDataUrl);
+});
+
+test('resolvePhotoContinuityPlan enforces 4-hour gap reset, same-day location outfit carry-over, and Nano Banana 3 fallback-only behavior', async () => {
+  const baseTime = Date.parse('2026-12-18T10:00:00.000Z');
+  const prevMsg: Message = {
+    id: 'img-1',
+    sender: 'other',
+    text: 'lying in bed with coffee',
+    date: '2026-12-18',
+    timestamp: '10:00',
+    timestampEpoch: baseTime,
+    attachment: { name: 'Photo', data: 'data:image/jpeg;base64,ABC', type: 'image' },
+  };
+  const lastScene: LastGeneratedImageContext = {
+    outfit: 'pastel lilac chunky knit crew-neck sweater',
+    setting: 'bedroom bed with wooden headboard',
+    lighting: 'morning bedroom lamp light',
+    pose: 'propped against beige pillows',
+    mode: 'selfie',
+    updatedAt: '2026-12-18T10:00:00.000Z',
+  };
+
+  // 1. Back-to-back within 4 hours in same room -> keep [Image 2] pixels + outfit lock
+  const backToBack = resolvePhotoContinuityPlan({
+    messages: [prevMsg, { id: 'u-1', sender: 'me', text: 'send another one', timestamp: '10:15', date: '2026-12-18' }],
+    prevPhotoMsg: prevMsg,
+    lastSceneContext: lastScene,
+    nowEpoch: baseTime + 20 * 60 * 1000,
+    todayDate: '2026-12-18',
+    userRequest: 'send another pic looking cute',
+  });
+  assert.equal(backToBack.attachLastSceneImage, true);
+  assert.equal(backToBack.expiredByTimeGap, false);
+  assert.equal(backToBack.lockedOutfit, 'pastel lilac chunky knit crew-neck sweater');
+
+  // 2. Location change within 4h window -> drop old bedroom [Image 2] pixels, retain text outfit lock
+  const movedToCafe = resolvePhotoContinuityPlan({
+    messages: [prevMsg, { id: 'u-2', sender: 'me', text: 'did you reach the cafe?', timestamp: '11:30', date: '2026-12-18' }],
+    prevPhotoMsg: prevMsg,
+    lastSceneContext: lastScene,
+    sessionMemory: {
+      todayDate: '2026-12-18',
+      currentLocation: 'Campus Cafe',
+      currentCompany: 'Alone',
+      todayTimeline: ['Went to Campus Cafe'],
+    },
+    nowEpoch: baseTime + 90 * 60 * 1000,
+    todayDate: '2026-12-18',
+    userRequest: 'show me your coffee table at the cafe',
+  });
+  assert.equal(movedToCafe.attachLastSceneImage, false, 'Must withhold bedroom pixels after location shift');
+  assert.equal(movedToCafe.locationChanged, true);
+  assert.equal(movedToCafe.carryOutfitTextOnly, true);
+  assert.equal(movedToCafe.lockedOutfit, 'pastel lilac chunky knit crew-neck sweater');
+
+  // 3. After > 4 hours -> full reset (no [Image 2] and no stale outfit lock)
+  const afterFourHours = resolvePhotoContinuityPlan({
+    messages: [prevMsg],
+    prevPhotoMsg: prevMsg,
+    lastSceneContext: lastScene,
+    nowEpoch: baseTime + PHOTO_SCENE_CONTINUITY_MAX_GAP_MS + 60_000,
+    todayDate: '2026-12-18',
+    userRequest: 'send a photo',
+  });
+  assert.equal(afterFourHours.attachLastSceneImage, false);
+  assert.equal(afterFourHours.expiredByTimeGap, true);
+  assert.equal(afterFourHours.lockedOutfit, undefined);
+
+  // 4. Default model is Nano Banana 3 and only drops down if primary call fails
+  assert.equal(DEFAULT_IMAGE_MODEL, 'gemini-nano-banana-3');
+  const triedModels: string[] = [];
+  let calls = 0;
+  const fallbackMock = mock.method(Models.prototype as any, 'generateContentInternal', async (args: any) => {
+    triedModels.push(args.model);
+    calls++;
+    if (calls === 1) throw new Error('503 Nano Banana 3 temporarily busy');
+    return { candidates: [{ content: { parts: [{ inlineData: { mimeType: 'image/jpeg', data: 'RECOVERED' } }] } }] };
+  });
+  try {
+    const recovered = await generatePersonaImage({
+      mode: 'selfie',
+      is_persona_subject: true,
+      action_and_setting: 'smiling at cafe',
+      avatarBase64: 'AAAA',
+      avatarMimeType: 'image/jpeg',
+      settings: { aiProvider: 'studio', apiKey: 'synthetic' } as any,
+    });
+    assert.equal(recovered.ok, true);
+    assert.deepEqual(triedModels, ['gemini-nano-banana-3', 'gemini-nano-banana-2.1']);
+  } finally {
+    fallbackMock.mock.restore();
+  }
 });

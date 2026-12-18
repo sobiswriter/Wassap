@@ -369,7 +369,18 @@ export const resolveVertexImageModel = (selectedModel?: string): string => {
   if (selectedModel && ['gemini-3.1-flash-lite-image', 'gemini-nano-banana-2.1', 'gemini-nano-banana-3'].includes(selectedModel)) {
     return selectedModel;
   }
-  return 'gemini-3.1-flash-lite-image';
+  return 'gemini-nano-banana-3';
+};
+
+export const resolveRetryImageModel = (primaryModel: string, attempt: number): string => {
+  if (attempt <= 1) return primaryModel;
+  if (primaryModel === 'gemini-nano-banana-3') {
+    return attempt === 2 ? 'gemini-nano-banana-2.1' : 'gemini-3.1-flash-lite-image';
+  }
+  if (primaryModel === 'gemini-nano-banana-2.1') {
+    return attempt === 2 ? 'gemini-3.1-flash-lite-image' : 'gemini-nano-banana-2.1';
+  }
+  return attempt === 2 ? 'gemini-nano-banana-2.1' : 'gemini-3.1-flash-lite-image';
 };
 
 /**
@@ -1457,6 +1468,11 @@ export interface ImageSynthesisPayload {
   clientTimeContext?: string;
   continuityOptions?: {
     lastGeneratedImageContext?: LastGeneratedImageContext | null;
+    lockedOutfit?: string;
+    previousPose?: string;
+    locationChangedSincePhoto?: boolean;
+    sessionLocation?: string;
+    sessionCompany?: string;
     atcReference?: { caption?: string } | null;
     meReference?: { name?: string } | null;
   };
@@ -1488,7 +1504,8 @@ export const EVERYDAY_PHOTO_ACTIVITIES = [
   "Enjoying a warm croissant or pastry at a small cafe table",
   "Eating noodles or a snack bowl at a casual kitchen counter",
   "Peeling an orange or fruit at the dining table with a half-smile",
-  "Resting chin in palm across a table with a cafe beverage in front",
+  "Opening the fridge slightly mid-snack search under cool kitchen interior light",
+  "Sitting cross-legged on the floor organizing notebooks by a low bedside lamp",
   "Working at a study desk with open notebook, pens, and laptop",
   "Reviewing handwritten notes with highlighters spread out",
   "Walking down a convenience store or market aisle holding a shopping basket",
@@ -1515,7 +1532,7 @@ export async function handleVertexImageSynthesis(
     const sampledActivities = getSuggestedActivitiesSample(7);
 
     const historySnippet = (messageHistory || [])
-      .slice(-6)
+      .slice(-14)
       .map(m => `${m.sender === 'me' ? 'User' : (m.senderName || persona.name)}: ${m.text || ''}`)
       .join('\n');
 
@@ -1529,6 +1546,11 @@ export async function handleVertexImageSynthesis(
 
     const continuityBlock = buildImageSynthesisContinuityBlock({
       lastSceneSummary: formatLastSceneContextPrompt(payload.continuityOptions?.lastGeneratedImageContext),
+      lockedOutfit: payload.continuityOptions?.lockedOutfit,
+      previousPose: payload.continuityOptions?.previousPose,
+      locationChangedSincePhoto: payload.continuityOptions?.locationChangedSincePhoto,
+      sessionLocation: payload.continuityOptions?.sessionLocation,
+      sessionCompany: payload.continuityOptions?.sessionCompany,
       atcReference: payload.continuityOptions?.atcReference,
       meReference: payload.continuityOptions?.meReference,
     });
@@ -1576,12 +1598,13 @@ OUTPUT REQUIREMENTS:
    - NEVER sound robotic or assistant-like. Keep it casual like a real WhatsApp message.
 3. "action_and_setting": string
    - Preserve explicit camera viewpoint (including mirror selfies), photo style, pose, lighting and requested time in this description. Professional photoshoots are valid when requested; casual phone realism is only the default.
-   - A concise, context-aware description of the active action and environment (e.g. 'holding a warm mug sitting cross-legged on the couch under soft lamp light', 'taking a bite of ramen at a cozy street stall with steam rising', 'at a study desk writing in an open notebook with pens scattered around').
+   - Include concrete garment wording (exact color + knit/fabric + neckline/cut) inside action_and_setting whenever the persona is visible, and shift camera angle/body posture across consecutive shots rather than repeating identical static poses or hand-on-chin framing.
 4. "user_wants_posed": boolean
    - If the user explicitly asks for a specific pose (e.g., 'look at the camera', 'smile', 'pose nicely', 'stand straight', 'pose for me', 'just a simple of u standing and posing'), set user_wants_posed: true and reflect that exact request in action_and_setting.
    - Otherwise, default user_wants_posed: false.
-5. "continuity": { "outfit": string, "setting": string, "lighting": string }
-   - Brief phrases summarizing the chosen outfit, location/background, and lighting for visual continuity on the next turn.
+5. "continuity": { "outfit": string, "setting": string, "lighting": string, "pose": string }
+   - "outfit": Hyper-specific garment description (exact color + fabric/texture + cut, e.g. "pastel lilac chunky wool knit crew-neck sweater and dark jeans" — never vague words like "cozy top"). If outfit continuity is active, keep this exact descriptor unchanged.
+   - "setting", "lighting", "pose": concise phrases summarizing the location, light source, and camera angle/body pose.
 
 Return ONLY a valid JSON object with keys "mode", "user_wants_posed", "caption", "action_and_setting", and "continuity".`;
 
@@ -1695,6 +1718,8 @@ export interface ImageGenerationPayload {
   userAvatarUrl?: string;
   userName?: string;
   lastSceneContext?: LastGeneratedImageContext | null;
+  lockedOutfit?: string;
+  lastPose?: string;
   personaGender?: string;
   personaName?: string;
   personaRole?: string;
@@ -1783,6 +1808,8 @@ export async function handleVertexImageGeneration(
       userAvatarMimeType: userAvatarInput.mimeType,
       userName: payload.userName,
       lastSceneSummary: formatLastSceneContextPrompt(payload.lastSceneContext),
+      lockedOutfit: payload.lockedOutfit || payload.lastSceneContext?.outfit,
+      lastPose: payload.lastPose || payload.lastSceneContext?.pose,
     });
     const parts = assembled.parts;
     const promptText = assembled.promptText;
@@ -1791,17 +1818,12 @@ export async function handleVertexImageGeneration(
     let generatedMime = 'image/jpeg';
     const maxRetries = 2;
     let lastError: any = null;
+    const primaryModel = resolveVertexImageModel(model);
 
     for (let attempt = 1; attempt <= maxRetries + 1; attempt++) {
       try {
-        let currentModel = resolveVertexImageModel(model);
-        if (attempt === 2) {
-          if (currentModel === 'gemini-3.1-flash-lite-image' || currentModel === 'gemini-nano-banana-3') {
-            currentModel = 'gemini-nano-banana-2.1';
-          } else if (currentModel === 'gemini-nano-banana-2.1') {
-            currentModel = 'gemini-3.1-flash-lite-image';
-          }
-        }
+        // Stay strictly on the requested model (default Nano Banana 3) unless it fails.
+        const currentModel = resolveRetryImageModel(primaryModel, attempt);
 
         const response = await ai.models.generateContent({
           model: currentModel,
@@ -1811,6 +1833,7 @@ export async function handleVertexImageGeneration(
             aspectRatio: "3:4",
             imageConfig: {
               aspectRatio: "3:4",
+              ...(currentModel === 'gemini-nano-banana-3' ? { imageSize: '1K' } : {}),
             },
           } as any,
         });
@@ -1825,14 +1848,12 @@ export async function handleVertexImageGeneration(
           };
         }
 
-        if (candidate?.content?.parts) {
-          for (const p of candidate.content.parts) {
-            if (p.inlineData?.data) {
-              generatedBase64 = p.inlineData.data;
-              generatedMime = p.inlineData.mimeType || 'image/jpeg';
-              break;
-            }
-          }
+        const imgPart = candidate?.content?.parts?.find((p: any) => !p.thought && p.inlineData?.data)
+          || candidate?.content?.parts?.find((p: any) => p.inlineData?.data);
+        if (imgPart?.inlineData?.data) {
+          generatedBase64 = imgPart.inlineData.data;
+          generatedMime = imgPart.inlineData.mimeType || 'image/jpeg';
+          break;
         }
 
         if (generatedBase64) {
@@ -1845,29 +1866,6 @@ export async function handleVertexImageGeneration(
         const errMsg = String(genContentErr?.message || '');
         if (errMsg.includes('SAFETY') || errMsg.includes('blocked') || errMsg.includes('IMAGE_SAFETY')) {
           return { ok: false, blocked: true, error: "Image generation blocked by safety filters." };
-        }
-
-        // Secondary fallback attempt with Imagen (imagen-3.0-generate-002)
-        if (typeof (ai.models as any).generateImages === 'function') {
-          try {
-            const imgResult = await (ai.models as any).generateImages({
-              model: 'imagen-3.0-generate-002',
-              prompt: promptText,
-              config: {
-                numberOfImages: 1,
-                outputMimeType: 'image/jpeg',
-                aspectRatio: '3:4',
-              },
-            });
-            const b64 = imgResult?.generatedImages?.[0]?.image?.imageBytes;
-            if (b64) {
-              generatedBase64 = b64;
-              generatedMime = 'image/jpeg';
-              break;
-            }
-          } catch (imgErr) {
-            console.warn("[Vertex AI generateImages fallback error]:", imgErr);
-          }
         }
 
         if (attempt <= maxRetries) {

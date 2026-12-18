@@ -11,10 +11,11 @@ import { resolveRetrySelection, type RetrySelectionResult } from '../utils/retry
 import { PERMA_CATEGORIES, inferPermaDraftFromMessage, normalizePermaMemoryText } from '../utils/permaMemory';
 import { Sparkles, Loader2 } from 'lucide-react';
 import { VoiceNotePlayer } from './VoiceNotePlayer';
-import { ImageLightboxModal } from './ImageLightboxModal';
+import { ImageLightboxModal, type LightboxGalleryItem } from './ImageLightboxModal';
 import { ReactionTray } from './ReactionTray';
 import { triggerHaptic } from '../utils/haptics';
 import { formatCallDuration, callTranscript } from '../utils/calls';
+import { MemorySyncDot } from './MemorySyncDot';
 
 interface ChatWindowProps {
   onCall?: () => void;
@@ -42,6 +43,7 @@ interface ChatWindowProps {
   onToggleStar?: (chatId: string, messageId: string) => void;
   settings?: AppSettings;
   userProfile?: UserProfile;
+  isMemorySyncing?: boolean;
 }
 
 const MEMBER_COLORS = ['#35a62e', '#e542a3', '#9141ac', '#dfa633', '#1d88e5'];
@@ -1235,7 +1237,8 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
   onToggleReaction,
   onToggleStar,
   settings,
-  userProfile 
+  userProfile,
+  isMemorySyncing = false,
 }) => {
   const scrollRef = useRef<HTMLDivElement>(null);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
@@ -1250,6 +1253,53 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
     const timer = window.setTimeout(() => setRecentMessageIds(new Set()), 240);
     return () => window.clearTimeout(timer);
   }, [recentMessageIds]);
+
+  const presenceViewportRef = useRef<HTMLDivElement>(null);
+  const presenceTextRef = useRef<HTMLSpanElement>(null);
+  const [presenceOverflowPx, setPresenceOverflowPx] = useState(0);
+
+  const presencePlainKey = !chat
+    ? ''
+    : chat.status === 'typing...' || chat.status === 'recording audio...' || chat.status === 'online'
+      ? chat.status
+      : chat.status === 'offline'
+        ? `last seen today at ${chat.lastSeenTime || chat.messages.filter(m => m.sender === 'other').pop()?.timestamp || chat.lastMessageTime || '12:00 PM'}`.toLowerCase()
+        : chat.isGroup
+          ? `group:${(chat.memberIds || []).join(',')}`
+          : (chat.status || '');
+
+  React.useLayoutEffect(() => {
+    const measure = () => {
+      const viewport = presenceViewportRef.current;
+      const textEl = presenceTextRef.current;
+      if (!viewport || !textEl) {
+        setPresenceOverflowPx(0);
+        return;
+      }
+      const timeEl = textEl.querySelector('.chat-presence-time') as HTMLElement | null;
+      const isNarrowViewport = typeof window !== 'undefined' && window.innerWidth < 768;
+      const overhang = Math.ceil(textEl.scrollWidth - viewport.clientWidth);
+      if (timeEl && (isNarrowViewport || overhang > 1)) {
+        // Measure prefix width invariant to active transform/ancestors so the whole prefix leaves viewport
+        // and only the time ("15:48") remains aligned cleanly at the left edge.
+        const prefixWidth = Math.ceil(timeEl.getBoundingClientRect().left - textEl.getBoundingClientRect().left);
+        const shiftToTime = Math.max(prefixWidth, overhang > 1 ? overhang + 2 : 0);
+        setPresenceOverflowPx(shiftToTime > 0 ? shiftToTime : 0);
+        return;
+      }
+      setPresenceOverflowPx(overhang > 1 ? overhang + 2 : 0);
+    };
+
+    measure();
+    const viewport = presenceViewportRef.current;
+    if (typeof ResizeObserver !== 'undefined' && viewport) {
+      const ro = new ResizeObserver(measure);
+      ro.observe(viewport);
+      return () => ro.disconnect();
+    }
+    window.addEventListener('resize', measure);
+    return () => window.removeEventListener('resize', measure);
+  }, [chat?.id, presencePlainKey]);
 
   const [showSearch, setShowSearch] = useState(false);
   const [showMenu, setShowMenu] = useState(false);
@@ -1280,12 +1330,38 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
     pinned: boolean;
   } | null>(null);
   const [lightboxImage, setLightboxImage] = useState<{
-    src: string;
-    caption?: string;
-    senderName?: string;
-    timestamp?: string;
-    isVideo?: boolean;
+    items: LightboxGalleryItem[];
+    initialIndex: number;
   } | null>(null);
+
+  const inChatVisualItems = useMemo<LightboxGalleryItem[]>(() => {
+    if (!chat) return [];
+    const items: LightboxGalleryItem[] = [];
+    for (const msg of chat.messages || []) {
+      if (!msg || msg.isDeleted) continue;
+      const inlineSrc = (msg.attachment?.data && msg.attachment.type !== 'audio')
+        ? msg.attachment.data
+        : (msg.image && !/^data:audio\//i.test(msg.image) ? msg.image : undefined);
+      const mediaId = msg.mediaId || msg.attachment?.mediaId;
+      const hasVisual =
+        msg.attachment?.type === 'image' ||
+        msg.attachment?.type === 'video' ||
+        (Boolean(msg.image) && !/^data:audio\//i.test(msg.image || ''));
+      if (!hasVisual || (!inlineSrc && !mediaId)) continue;
+      items.push({
+        id: msg.id,
+        src: inlineSrc,
+        mediaId,
+        caption: msg.text && !['📷', '👾 GIF', '🎨 Sticker'].includes(msg.text.trim()) ? msg.text : undefined,
+        senderName: msg.sender === 'me' ? 'You' : (msg.senderName || chat.name),
+        timestamp: [msg.date, msg.timestamp].filter(Boolean).join(' · '),
+        isVideo: msg.attachment?.type === 'video' && !msg.isGif && !msg.attachment?.isGif,
+        isSticker: Boolean(msg.isSticker),
+        isGif: Boolean(msg.isGif || msg.attachment?.isGif),
+      });
+    }
+    return items;
+  }, [chat]);
   const [showExportModal, setShowExportModal] = useState(false);
   const [exportProgress, setExportProgress] = useState<string | null>(null);
   const [retryModalState, setRetryModalState] = useState<{
@@ -1499,8 +1575,13 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
         return <span className="text-[#21c063] dark:text-[#25d366] font-medium transition-colors">online</span>;
       }
       if (chat.status === 'offline') {
-        const lastMsgTime = chat.lastSeenTime || chat.messages.filter(m => m.sender === 'other').pop()?.timestamp || chat.lastMessageTime || '12:00 PM';
-        return `last seen today at ${lastMsgTime}`.toLowerCase();
+        const lastMsgTime = (chat.lastSeenTime || chat.messages.filter(m => m.sender === 'other').pop()?.timestamp || chat.lastMessageTime || '12:00 PM').toLowerCase();
+        return (
+          <>
+            <span className="chat-presence-prefix">last seen today at </span>
+            <span className="chat-presence-time">{lastMsgTime}</span>
+          </>
+        );
       }
       return chat.status || 'offline';
     }
@@ -1970,12 +2051,32 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
               </button>
             )}
             <div className="flex items-center flex-1 min-w-0 ml-1 cursor-pointer active:opacity-75 transition-opacity select-none" onClick={onHeaderClick}>
-              <img src={chat.avatar} alt={chat.name} className="w-8 h-8 md:w-10 md:h-10 shrink-0 rounded-full mr-2 object-cover shadow-sm" />
+              <div className="relative shrink-0 mr-2">
+                <img src={chat.avatar} alt={chat.name} className="w-8 h-8 md:w-10 md:h-10 rounded-full object-cover shadow-sm" />
+                {isMemorySyncing && <MemorySyncDot size="sm" className="!ring-[var(--header-bg)]" />}
+              </div>
               <div className="flex flex-col min-w-0 flex-1 overflow-hidden">
                 <h2 className="text-[calc(var(--msg-font-size)+1.5px)] text-primary font-medium leading-none truncate">{chat.name}</h2>
-                <span className="text-[calc(var(--msg-font-size)-2.5px)] chat-presence text-secondary mt-1 leading-tight truncate">
-                  {getGroupMembersLabel()}
-                </span>
+                <div
+                  ref={presenceViewportRef}
+                  className="chat-presence-viewport min-w-0 max-w-full overflow-hidden mt-1"
+                >
+                  <span
+                    key={`${chat.id}:${presencePlainKey}`}
+                    ref={presenceTextRef}
+                    data-presence-marquee={presenceOverflowPx > 0 ? 'sliding' : 'static'}
+                    style={
+                      presenceOverflowPx > 0
+                        ? ({ '--presence-shift': `-${presenceOverflowPx}px` } as React.CSSProperties)
+                        : undefined
+                    }
+                    className={`text-[calc(var(--msg-font-size)-2.5px)] chat-presence text-secondary leading-tight block w-fit max-w-none whitespace-nowrap ${
+                      presenceOverflowPx > 0 ? 'chat-presence-marquee' : ''
+                    }`}
+                  >
+                    {getGroupMembersLabel()}
+                  </span>
+                </div>
               </div>
             </div>
           </div>
@@ -2118,13 +2219,25 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
                 isConsecutive={isConsecutive}
                 isRecent={recentMessageIds.has(msg.id)}
                 onOpenImage={(src, caption, senderName, timestamp, isVideo) => {
-                  setLightboxImage({
-                    src,
-                    caption,
-                    senderName: senderName || (msg.sender === 'me' ? 'You' : (msg.senderName || chat.name)),
-                    timestamp: timestamp || msg.timestamp,
-                    isVideo
-                  });
+                  const matchedIdx = inChatVisualItems.findIndex(item => item.id === msg.id);
+                  if (matchedIdx >= 0) {
+                    const updatedItems = inChatVisualItems.map((item, idx) =>
+                      idx === matchedIdx ? { ...item, src: src || item.src, caption: caption ?? item.caption } : item
+                    );
+                    setLightboxImage({ items: updatedItems, initialIndex: matchedIdx });
+                  } else {
+                    setLightboxImage({
+                      items: [{
+                        id: msg.id,
+                        src,
+                        caption,
+                        senderName: senderName || (msg.sender === 'me' ? 'You' : (msg.senderName || chat.name)),
+                        timestamp: timestamp || msg.timestamp,
+                        isVideo,
+                      }],
+                      initialIndex: 0,
+                    });
+                  }
                 }}
               />
             ))}
@@ -2347,11 +2460,8 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
 
       {lightboxImage && (
         <ImageLightboxModal
-          src={lightboxImage.src}
-          caption={lightboxImage.caption}
-          senderName={lightboxImage.senderName}
-          timestamp={lightboxImage.timestamp}
-          isVideo={lightboxImage.isVideo}
+          items={lightboxImage.items}
+          initialIndex={lightboxImage.initialIndex}
           onClose={() => setLightboxImage(null)}
         />
       )}

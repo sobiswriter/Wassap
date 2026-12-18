@@ -192,4 +192,15 @@ PHASE 7: NATIVE MOBILE APPLICATION — FINAL / NEXT SESSION (#9 & #10)
   (`WorkManager` / Exact Alarms, Local Notifications, FCM Push), native Share
   Sheet, reliable audio/camera hardware routing, and Capacitor-compatible API
   CORS origins for v2.0 launch readiness.
+- **Native Notification Shade Voice Note Play & Record** (moved here because Web
+  Push / Service Workers lack inline audio player widgets and background mic):
+  - **Play voice notes from notification bar**: Custom expanded notification /
+    `MediaStyle` (`RemoteViews`) with native `MediaPlayer`/`ExoPlayer` service
+    and a Capacitor bridge mirroring received IndexedDB audio blobs to native
+    app cache storage so playback works even while the UI is closed.
+  - **Record & send voice notes from notification bar**: Notification
+    `PendingIntent` -> Android `ForegroundService` (`foregroundServiceType=
+    "microphone"` on Android 14+) with `Stop & Send` / `Cancel` live controls
+    and timer, gated cleanly on granted `RECORD_AUDIO` + `POST_NOTIFICATIONS`
+    permissions and queued back into chat history.
 ================================================================================

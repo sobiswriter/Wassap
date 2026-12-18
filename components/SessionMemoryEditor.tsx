@@ -54,6 +54,7 @@ interface SessionMemoryEditorProps {
   onSaveSessionMemory: (chatId: string, memory: SessionMemoryState) => void;
   onResetSessionMemory: (chatId: string) => void;
   onCuratePassiveFromActive?: (memory: SessionMemoryState) => Promise<void> | void;
+  onSyncStateChange?: (chatId: string, syncing: boolean) => void;
 }
 
 interface SessionMemoryTestReport {
@@ -97,6 +98,7 @@ export const SessionMemoryEditor: React.FC<SessionMemoryEditorProps> = ({
   onSaveSessionMemory,
   onResetSessionMemory,
   onCuratePassiveFromActive,
+  onSyncStateChange,
 }) => {
   const rolled = rolloverSessionMemory(chat.sessionMemory, todayDate).memory;
   const parsedRolled = useMemo(() => parseStructuredMemoryDoc(rolled.activeMemoryDoc), [rolled.activeMemoryDoc]);
@@ -266,6 +268,7 @@ export const SessionMemoryEditor: React.FC<SessionMemoryEditorProps> = ({
   const handleManualActiveSync = async () => {
     if (isManualSyncing || isTestingAi) return;
     setIsManualSyncing(true);
+    onSyncStateChange?.(chat.id, true);
     setManualSyncStatus(null);
     try {
       const res = await runManualActiveMemorySync({
@@ -286,6 +289,7 @@ export const SessionMemoryEditor: React.FC<SessionMemoryEditorProps> = ({
         text: err?.message || 'Active Memory manual update failed.',
       });
     } finally {
+      onSyncStateChange?.(chat.id, false);
       setIsManualSyncing(false);
     }
   };
@@ -347,7 +351,7 @@ export const SessionMemoryEditor: React.FC<SessionMemoryEditorProps> = ({
 
       const gateSummary = prepRes.shouldArmCooldown
         ? `Cooldown gate ready (${prepRes.pendingActiveDelta.length}/${ACTIVE_SYNC_MIN_MESSAGES}+ msgs since checkpoint)`
-        : `Queue: ${prepRes.pendingActiveDelta.length}/${ACTIVE_SYNC_MIN_MESSAGES} msgs toward 2m quiet sync — manual AI test`;
+        : `Queue: ${prepRes.pendingActiveDelta.length}/${ACTIVE_SYNC_MIN_MESSAGES} msgs toward 3m quiet sync — manual AI test`;
 
       const aiRes = await syncSessionMemoryDetailed({
         persona: {
@@ -563,7 +567,7 @@ export const SessionMemoryEditor: React.FC<SessionMemoryEditorProps> = ({
           AI Pipeline · memory.md
         </span>
         <span className="text-right">
-          Queue: {pendingDeltaCount}/{ACTIVE_SYNC_MIN_MESSAGES} msgs (2m quiet sync)
+          Queue: {pendingDeltaCount}/{ACTIVE_SYNC_MIN_MESSAGES} msgs (3m quiet sync)
           {lastSyncTimeStr ? ` · Synced ${lastSyncTimeStr}` : ''}
         </span>
       </div>

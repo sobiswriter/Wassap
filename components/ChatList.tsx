@@ -4,10 +4,12 @@ import { Search, Plus, MoreVertical, Users, UserPlus, Camera, ScanLine, MessageS
 import { Chat, FilterType } from '../types';
 import { compressImage } from '../utils/imageCompressor';
 import { triggerHaptic } from '../utils/haptics';
+import { MemorySyncDot } from './MemorySyncDot';
 
 interface ChatListProps {
   chats: Chat[];
   activeChatId: string;
+  syncingChatIds?: string[];
   onChatSelect: (id: string) => void;
   onSetChatFlags: (ids: string[], flags: { archived?: boolean; pinned?: boolean }) => void;
   onAddPersona: () => void;
@@ -24,12 +26,13 @@ interface ChatListProps {
 interface ChatListItemProps {
   chat: Chat;
   isActive: boolean;
+  isMemorySyncing?: boolean;
   onSelect: (id: string) => void;
   onLongSelect: (id: string) => void;
   selected: boolean;
 }
 
-const ChatListItem = React.memo<ChatListItemProps>(({ chat, isActive, onSelect, onLongSelect, selected }) => {
+const ChatListItem = React.memo<ChatListItemProps>(({ chat, isActive, isMemorySyncing, onSelect, onLongSelect, selected }) => {
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const start = useRef({ x: 0, y: 0 });
   const suppressClick = useRef(false);
@@ -62,7 +65,7 @@ const ChatListItem = React.memo<ChatListItemProps>(({ chat, isActive, onSelect, 
       selected ? 'bg-[#d8fdd2] dark:bg-[#103629]' : isActive ? 'app-header' : 'hover:bg-black/5'
     }`}
   >
-    <span className="relative shrink-0 mr-4"><img src={chat.avatar} draggable={false} alt={chat.name} className="w-12 h-12 rounded-full object-cover" />{selected && <span className="absolute -bottom-1 -right-1 rounded-full bg-[#21c063] text-white border-2 border-white dark:border-[#103629] p-0.5"><Check size={14} strokeWidth={3} /></span>}</span>
+    <span className="relative shrink-0 mr-4"><img src={chat.avatar} draggable={false} alt={chat.name} className="w-12 h-12 rounded-full object-cover" />{selected ? <span className="absolute -bottom-1 -right-1 rounded-full bg-[#21c063] text-white border-2 border-white dark:border-[#103629] p-0.5"><Check size={14} strokeWidth={3} /></span> : isMemorySyncing ? <MemorySyncDot size="md" className={isActive ? '!ring-[var(--header-bg)]' : '!ring-[var(--panel-bg)]'} /> : null}</span>
     <div className="chat-list-copy flex-1 min-w-0">
       <div className="flex justify-between items-baseline">
         <h3 className="text-[calc(var(--msg-font-size)+2.5px)] text-primary font-medium truncate">{chat.name}</h3>
@@ -95,6 +98,7 @@ const ChatListItem = React.memo<ChatListItemProps>(({ chat, isActive, onSelect, 
 export const ChatList: React.FC<ChatListProps> = ({ 
   chats, 
   activeChatId, 
+  syncingChatIds = [],
   onChatSelect,
   onSetChatFlags,
   onAddPersona, 
@@ -371,6 +375,7 @@ export const ChatList: React.FC<ChatListProps> = ({
             key={chat.id}
             chat={chat}
             isActive={activeChatId === chat.id}
+            isMemorySyncing={syncingChatIds.includes(chat.id)}
             selected={selectedIds.includes(chat.id)}
             onLongSelect={selectChat}
             onSelect={(id) => {

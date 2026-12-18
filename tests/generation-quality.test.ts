@@ -130,8 +130,8 @@ test('photo defaults stay candid while explicit studio/mirror requests survive a
       await endpoint(imageGenerateHandler, payload);
       const prompts = requests.slice(-4).map(r => r.contents[0].parts.find((p: any) => p.text).text);
       assert.equal(new Set(prompts).size, 1, 'Image routes drifted');
-      assert.ok(prompts[0].includes('Average everyday camera quality') && prompts[0].includes(JSON.stringify(userRequest)));
-      assert.ok(prompts[0].includes('explicit request overrides') && prompts[0].includes('consistent mirror geometry'));
+      assert.ok(prompts[0].includes('DEFAULT SMARTPHONE AMATEUR REALISM') && prompts[0].includes(JSON.stringify(userRequest)));
+      assert.ok(prompts[0].includes('Priority rule:') && prompts[0].includes('physically consistent mirror geometry'));
       assert.ok(requests.slice(-4).every(r => r.contents[0].parts[0].inlineData.data === payload.avatarBase64));
     }
     requests.length = 0;
@@ -175,6 +175,12 @@ test('Nano Banana image models and Gemini 4 Neon / Hydrogen route cleanly throug
     // Legacy gemini-3.1-flash-image upgrades cleanly to Nano Banana 2.1
     assert.equal((await generatePersonaImage({ model: 'gemini-3.1-flash-image', mode: 'pov', is_persona_subject: false, action_and_setting: 'sunset', settings: { aiProvider: 'studio', apiKey: 'synthetic' } as any })).ok, true);
     assert.equal(requests.at(-1).model, 'gemini-nano-banana-2.1');
+
+    // Unspecified image model defaults cleanly to Nano Banana 3 and stays on it unless unavailable
+    assert.equal((await generatePersonaImage({ mode: 'pov', is_persona_subject: false, action_and_setting: 'sunset', settings: { aiProvider: 'studio', apiKey: 'synthetic' } as any })).ok, true);
+    assert.equal(requests.at(-1).model, 'gemini-nano-banana-3');
+    assert.equal((await handleVertexImageGeneration({ mode: 'pov', is_persona_subject: false, action_and_setting: 'sunset' })).ok, true);
+    assert.equal(requests.at(-1).model, 'gemini-nano-banana-3');
 
     // Local Vertex text/synthesis handler honors gemini-4-neon and gemini-4-hydrogen
     await handleVertexChat({ responder: { name: 'Maya' }, messageHistory: [{ sender: 'me', text: 'Hi' }], settings: { theme: 'light', shareUserInfo: true, selectedModel: 'gemini-4-neon' } });

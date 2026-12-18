@@ -8,7 +8,7 @@ import {
 
 const MAX_TIMELINE_STEPS = 24;
 export const ACTIVE_SYNC_MIN_MESSAGES = 20;
-export const ACTIVE_SYNC_COOLDOWN_MS = 2 * 60 * 1000;
+export const ACTIVE_SYNC_COOLDOWN_MS = 3 * 60 * 1000;
 const MAX_ACTIVE_DOC_CHARS = 2800;
 const TRANSITION_VERDICT_TURNS = 3;
 const SCENE_SHIFT_CUE_PATTERN = /\b(went|going|go to|headed|heading|arrived|reached|came|coming|left|leaving|staying|stay|meet|met|meeting|sitting|walked|walking|drove|driving|cafe|coffee|college|university|school|class|campus|library|gym|apartment|flat|house|home|room|kitchen|bedroom|living\s+room|balcony|rooftop|hostel|dorm|office|mall|park|restaurant|market|store|supermarket|shop|theater|cinema|movie|hospital|clinic|beach|station|airport|club|bar|party|studio|dinner|lunch|breakfast|bed|sleep|sleeping|wake|woke|study|studying|cook|cooking|eat|eating|watch|watching|play|playing|work|working|chill|chilling|hang\s+out|hanging\s+out|stopped\s+by|picked\s+up|alone|with you|with me|beside|next to|together|outside|indoors|train|bus|car|uber|cab)\b/i;

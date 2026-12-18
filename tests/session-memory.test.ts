@@ -4,6 +4,7 @@ import { test, mock } from 'node:test';
 import { Models } from '@google/genai';
 import type { Message, SessionMemoryState } from '../types';
 import {
+  ACTIVE_SYNC_COOLDOWN_MS,
   applyLocalSessionUpdate,
   buildSessionMemoryContextBlock,
   buildSessionMemoryExtractorPrompt,
@@ -66,7 +67,8 @@ test('applyLocalSessionUpdate avoids AI calls for trivial small talk and handles
     makeMsg('m4', 'other', 'on my way, sitting next to the window!'),
   ];
   const autoCue = applyLocalSessionUpdate(undefined, sceneShift, '2026-12-04', { mode: 'auto', companionName: 'Alex' });
-  assert.equal(autoCue.shouldAiSync, false, 'Mid-chat <20-msg turns stay local until >= 20 unsynced messages + 2m rest cooldown');
+  assert.equal(ACTIVE_SYNC_COOLDOWN_MS, 3 * 60 * 1000, 'Active Memory cooldown must be 3 minutes');
+  assert.equal(autoCue.shouldAiSync, false, 'Mid-chat <20-msg turns stay local until >= 20 unsynced messages + 3m rest cooldown');
   assert.ok(autoCue.memory.todayTimeline.length > 0);
   assert.match(autoCue.memory.currentLocation, /^cafe$/i);
 

@@ -572,6 +572,41 @@ body { overflow: hidden; overscroll-behavior: none; }
 @keyframes mobile-panel-enter { from { transform: translateX(12%); opacity: 0; } to { transform: translateX(0); opacity: 1; } }
 @keyframes mobile-panel-leave { from { transform: translateX(0); opacity: 1; } to { transform: translateX(12%); opacity: 0; } }
 
+/* OG WhatsApp subtitle marquee: holds on prefix, glides left smoothly, settles with time in view */
+.chat-presence-marquee {
+  will-change: transform;
+  animation: chatPresenceSlideLeft 4.4s cubic-bezier(0.37, 0, 0.25, 1) 1 forwards;
+}
+
+@keyframes chatPresenceSlideLeft {
+  0%, 24% {
+    transform: translate3d(0, 0, 0);
+  }
+  68%, 100% {
+    transform: translate3d(var(--presence-shift, 0px), 0, 0);
+  }
+}
+
+/* Discord-style green memory syncing indicator pulse */
+.memory-sync-dot-pulse {
+  animation: memorySyncDotPulse 1.8s ease-out infinite;
+}
+
+@keyframes memorySyncDotPulse {
+  0% {
+    transform: scale(1);
+    opacity: 0.7;
+  }
+  70% {
+    transform: scale(1.9);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(1.9);
+    opacity: 0;
+  }
+}
+
 /* Reduced Motion preference support */
 @media (prefers-reduced-motion: reduce) {
   *, ::before, ::after {

@@ -32,7 +32,8 @@ import {
   parseImageCommandFlags,
   findLatestGeneratedPhotoMessage,
   findPendingAtcInHistory,
-  resolveImageMimeAndBase64
+  resolveImageMimeAndBase64,
+  resolvePhotoContinuityPlan
 } from './utils/imageContinuity';
 import { 
   getGeminiResponse, 
@@ -99,7 +100,13 @@ const shouldReplyWithVoiceNote = (
 let globalActiveSettings: AppSettings | undefined = undefined;
 let globalActiveUser: UserProfile | undefined = undefined;
 let globalActiveChats: Chat[] = [];
-const getFormattedTime = () => getAppFormattedTime(globalActiveSettings);
+const getFormattedTime = (epochMs?: number) => {
+  if (typeof epochMs !== 'number') return getAppFormattedTime(globalActiveSettings);
+  const offsetMs = globalActiveSettings?.timeMode === 'custom' && typeof globalActiveSettings.customTimeOffsetMs === 'number'
+    ? globalActiveSettings.customTimeOffsetMs
+    : 0;
+  return getAppFormattedTime(globalActiveSettings, new Date(epochMs + offsetMs));
+};
 const getDateKey = () => getAppDateKey(globalActiveSettings);
 
 const buildNotificationPersonaData = (chat: Chat, overrideUser?: UserProfile, overrideSettings?: AppSettings, overrideChats?: Chat[]) => {
@@ -842,6 +849,8 @@ const App: React.FC = () => {
 
   const initialChatId = getInitialChatId();
   const [activeChatId, setActiveChatId] = useState<string>(initialChatId);
+  const activeChatIdRef = React.useRef<string>(initialChatId);
+  useEffect(() => { activeChatIdRef.current = activeChatId; }, [activeChatId]);
   const [activeView, setActiveView] = useState<'list' | 'chat'>(initialChatId ? 'chat' : 'list');
   const handleChatSelectRef = React.useRef<(id: string) => void>(() => {});
   const [isMobile, setIsMobile] = useState(window.innerWidth < 768);
@@ -924,6 +933,7 @@ const App: React.FC = () => {
   const leftOnReadTimeoutsRef = React.useRef<Record<string, number>>({});
   const handleAutomationTriggerRef = React.useRef<((chatId: string, context: string, triggerId?: string, type?: 'normal' | 'catchup' | 'inactivity', forceNotification?: boolean) => Promise<void>) | null>(null);
   const personaOnlineTimersRef = React.useRef<Record<string, number>>({});
+  const personaOnlineExpiresAtRef = React.useRef<Record<string, number>>({});
   const personaDeliveryTimersRef = React.useRef<Record<string, number>>({});
   const personaComingOnlineTimersRef = React.useRef<Record<string, number>>({});
   const personaStatusWatchdogTimersRef = React.useRef<Record<string, number>>({});
@@ -931,9 +941,12 @@ const App: React.FC = () => {
   const personaTurnTokensRef = React.useRef<Record<string, number>>({});
   const deletedMessageIdsRef = React.useRef<Set<string>>(new Set());
   const sessionMemorySyncingRef = React.useRef<Set<string>>(new Set());
+  const [memorySyncingChatIds, setMemorySyncingChatIds] = useState<string[]>([]);
   const activeMemoryCooldownTimersRef = React.useRef<Record<string, number>>({});
+  const pendingActiveSyncChatsRef = React.useRef<Set<string>>(new Set());
   const activeMemorySyncPromisesRef = React.useRef<Record<string, Promise<void>>>({});
   const lastChatActivityAtRef = React.useRef<Record<string, number>>({});
+  const isRecordingVoiceNoteRef = React.useRef<boolean>(false);
   useEffect(() => { chatsRef.current = chats; globalActiveChats = chats; }, [chats]);
   useEffect(() => () => {
     (Object.values(activeMemoryCooldownTimersRef.current) as number[]).forEach(t => window.clearTimeout(t));
@@ -1180,6 +1193,9 @@ const App: React.FC = () => {
           const migratedLiveModel = !parsed.liveModelMigratedV4 && (!parsed.selectedLiveModel || parsed.selectedLiveModel === 'gemini-3.8-live')
             ? DEFAULT_LIVE_MODEL
             : normalizeLiveModel(parsed.selectedLiveModel);
+          const migratedImageModel = !parsed.imageModelMigratedV3 && (!parsed.selectedImageModel || parsed.selectedImageModel === 'gemini-3.1-flash-lite-image' || parsed.selectedImageModel === 'gemini-3.1-flash-image')
+            ? DEFAULT_IMAGE_MODEL
+            : normalizeImageModel(parsed.selectedImageModel);
           return {
             theme: 'light',
             shareUserInfo: true,
@@ -1193,7 +1209,8 @@ const App: React.FC = () => {
             ...parsed,
             sessionMemoryMode: 'auto',
             selectedModel: normalizeTextModel(parsed.selectedModel),
-            selectedImageModel: normalizeImageModel(parsed.selectedImageModel),
+            selectedImageModel: migratedImageModel,
+            imageModelMigratedV3: true,
             selectedLiveModel: migratedLiveModel,
             liveModelMigratedV4: true,
             isVertexUnlocked: false,
@@ -1213,6 +1230,7 @@ const App: React.FC = () => {
       chatWallpaperOpacity: 0.85,
       isVertexUnlocked: false,
       selectedImageModel: DEFAULT_IMAGE_MODEL,
+      imageModelMigratedV3: true,
       selectedVoiceModel: DEFAULT_VOICE_MODEL,
       selectedLiveModel: DEFAULT_LIVE_MODEL,
       liveModelMigratedV4: true,
@@ -1400,13 +1418,17 @@ const App: React.FC = () => {
             delete personaAbortControllersRef.current[chatId];
           }
 
-          // Recover status to online and schedule offline
+          // Recover status to online briefly before settling offline
           setChatStatus(chatId, 'online');
-          schedulePersonaOffline(chatId);
+          schedulePersonaOffline(chatId, 4000, true);
 
 
         }
       }, 90000);
+    }
+
+    if (status === 'offline' && typeof personaOnlineExpiresAtRef !== 'undefined') {
+      delete personaOnlineExpiresAtRef.current[chatId];
     }
 
     const applyChatStatus = (prev: Chat[]) => prev.map(c => {
@@ -1427,10 +1449,13 @@ const App: React.FC = () => {
       clearTimeout(personaOnlineTimersRef.current[chatId]);
       delete personaOnlineTimersRef.current[chatId];
     }
+    if (typeof personaOnlineExpiresAtRef !== 'undefined') {
+      delete personaOnlineExpiresAtRef.current[chatId];
+    }
   };
 
-  const getPersonaOnlineDuration = (customDelayMs?: number): number => {
-    if (customDelayMs !== undefined && customDelayMs !== 35000) {
+  const getPersonaOnlineDuration = (customDelayMs?: number, exactDuration = false): number => {
+    if (customDelayMs !== undefined && (exactDuration || customDelayMs !== 35000)) {
       return customDelayMs;
     }
     const currentSettings = settingsRef.current;
@@ -1441,20 +1466,78 @@ const App: React.FC = () => {
     return 35000;
   };
 
-  const schedulePersonaOffline = (chatId: string, delayMs = 35000) => {
+  const schedulePersonaOffline = (chatId: string, delayMs = 35000, exactDuration = false) => {
     cancelPersonaOfflineTimer(chatId);
-    const effectiveDelay = getPersonaOnlineDuration(delayMs);
+    const effectiveDelay = getPersonaOnlineDuration(delayMs, exactDuration);
+    const expiresAt = Date.now() + effectiveDelay;
+    if (typeof personaOnlineExpiresAtRef !== 'undefined') {
+      personaOnlineExpiresAtRef.current[chatId] = expiresAt;
+    }
     personaOnlineTimersRef.current[chatId] = window.setTimeout(() => {
       delete personaOnlineTimersRef.current[chatId];
       const current = chatsRef.current.find(c => c.id === chatId);
-      if (callRef.current?.chat.id === chatId && callRef.current.snapshot.status !== 'ended') return;
-      if (!current) return;
-      if (isBusyChatStatus(current.status) || aiRespondingChatsRef.current.has(chatId) || aiResponseTimeoutsRef.current[chatId]) {
-        schedulePersonaOffline(chatId, delayMs);
+      if (callRef.current?.chat.id === chatId && callRef.current.snapshot.status !== 'ended') {
+        if (typeof personaOnlineExpiresAtRef !== 'undefined') delete personaOnlineExpiresAtRef.current[chatId];
         return;
       }
-      setChatStatus(chatId, 'offline', getFormattedTime());
+      if (!current) {
+        if (typeof personaOnlineExpiresAtRef !== 'undefined') delete personaOnlineExpiresAtRef.current[chatId];
+        return;
+      }
+      if (isBusyChatStatus(current.status) || aiRespondingChatsRef.current.has(chatId) || aiResponseTimeoutsRef.current[chatId]) {
+        const hasActiveTurn = aiRespondingChatsRef.current.has(chatId) || Boolean(aiResponseTimeoutsRef.current[chatId]);
+        const hasWatchdog = Boolean(personaStatusWatchdogTimersRef.current[chatId]);
+        if (hasActiveTurn || hasWatchdog || !isBusyChatStatus(current.status)) {
+          schedulePersonaOffline(chatId, delayMs, exactDuration);
+          return;
+        }
+      }
+      if (typeof personaOnlineExpiresAtRef !== 'undefined') {
+        delete personaOnlineExpiresAtRef.current[chatId];
+      }
+      setChatStatus(chatId, 'offline', getFormattedTime(expiresAt));
     }, effectiveDelay);
+  };
+
+  const settlePersonaPresenceAfterCall = (chatId: string) => {
+    if (callRef.current?.chat.id === chatId && callRef.current.snapshot.status !== 'ended') return;
+    const current = chatsRef.current.find(c => c.id === chatId);
+    if (!current) return;
+    if (isBusyChatStatus(current.status)) {
+      setChatStatus(chatId, 'online');
+      schedulePersonaOffline(chatId, 4000, true);
+      return;
+    }
+    if (current.status === 'online') {
+      schedulePersonaOffline(chatId, 4000, true);
+    }
+  };
+
+  const reconcileExpiredOnlinePresences = (refreshSuspendedTimers = false) => {
+    const now = Date.now();
+    const expiresMap = typeof personaOnlineExpiresAtRef !== 'undefined' ? personaOnlineExpiresAtRef.current : {};
+    for (const chat of chatsRef.current) {
+      if (callRef.current?.chat.id === chat.id && callRef.current.snapshot.status !== 'ended') continue;
+      const hasActiveTurn = aiRespondingChatsRef.current.has(chat.id) || Boolean(aiResponseTimeoutsRef.current[chat.id]);
+      if (hasActiveTurn) continue;
+
+      if (chat.status === 'online') {
+        const expiresAt = expiresMap[chat.id];
+        if (typeof expiresAt === 'number') {
+          if (now >= expiresAt) {
+            cancelPersonaOfflineTimer(chat.id);
+            setChatStatus(chat.id, 'offline', getFormattedTime(expiresAt));
+          } else if (refreshSuspendedTimers || !personaOnlineTimersRef.current[chat.id]) {
+            schedulePersonaOffline(chat.id, Math.max(500, expiresAt - now), true);
+          }
+        } else if (!personaOnlineTimersRef.current[chat.id]) {
+          schedulePersonaOffline(chat.id, 3000, true);
+        }
+      } else if (isBusyChatStatus(chat.status) && !personaStatusWatchdogTimersRef.current[chat.id]) {
+        cancelPersonaOfflineTimer(chat.id);
+        setChatStatus(chat.id, 'offline', getFormattedTime(now));
+      }
+    }
   };
 
   const markUserMessagesDelivered = (chatId: string, messageIds?: string[]) => {
@@ -1543,10 +1626,48 @@ const App: React.FC = () => {
     }
   }, []);
 
+  const markChatMemorySyncing = React.useCallback((chatId: string, active: boolean) => {
+    if (active) {
+      sessionMemorySyncingRef.current.add(chatId);
+      setMemorySyncingChatIds(prev => (prev.includes(chatId) ? prev : [...prev, chatId]));
+    } else {
+      sessionMemorySyncingRef.current.delete(chatId);
+      setMemorySyncingChatIds(prev => (prev.includes(chatId) ? prev.filter(id => id !== chatId) : prev));
+    }
+  }, []);
+
+  const scheduleActiveMemoryCooldownRef = React.useRef<(chatId: string, delayMs?: number) => void>(() => {});
+
   const recordChatActivity = React.useCallback((chatId: string) => {
+    if (!chatId) return;
     lastChatActivityAtRef.current[chatId] = Date.now();
+    const hadTimer = Boolean(activeMemoryCooldownTimersRef.current[chatId]);
     clearActiveMemoryCooldownTimer(chatId);
+    if (hadTimer || pendingActiveSyncChatsRef.current.has(chatId)) {
+      scheduleActiveMemoryCooldownRef.current(chatId, ACTIVE_SYNC_COOLDOWN_MS);
+    }
   }, [clearActiveMemoryCooldownTimer]);
+
+  useEffect(() => {
+    const onVoiceStart = () => {
+      isRecordingVoiceNoteRef.current = true;
+      if (activeChatIdRef.current) {
+        recordChatActivity(activeChatIdRef.current);
+      }
+    };
+    const onVoiceEnd = () => {
+      isRecordingVoiceNoteRef.current = false;
+      if (activeChatIdRef.current) {
+        recordChatActivity(activeChatIdRef.current);
+      }
+    };
+    window.addEventListener('wassap:voice-record-start', onVoiceStart);
+    window.addEventListener('wassap:voice-record-end', onVoiceEnd);
+    return () => {
+      window.removeEventListener('wassap:voice-record-start', onVoiceStart);
+      window.removeEventListener('wassap:voice-record-end', onVoiceEnd);
+    };
+  }, [recordChatActivity]);
 
   const waitForActiveMemorySync = React.useCallback(async (chatId: string): Promise<boolean> => {
     const inFlight = activeMemorySyncPromisesRef.current[chatId];
@@ -1594,8 +1715,36 @@ const App: React.FC = () => {
       completedTurnToday: opts.completedTurnToday ?? true,
     });
 
+    const hasPendingYesterdayWork = Boolean(
+      opts.runYesterdayFreeze &&
+      localResult.needsYesterdayFreeze &&
+      (localResult.memory.yesterdayDate || localResult.rolledOverFrom?.date)
+    );
+    const hasPendingActiveWork = Boolean(
+      opts.runActiveDelta &&
+      localResult.shouldArmCooldown &&
+      localResult.pendingActiveDelta.length > 0
+    );
+    const hasPendingPassiveWork = Boolean(
+      !initialChat.isGroup &&
+      (opts.runPassiveCheck || localResult.needsPassiveRolloverCheck || hasPendingYesterdayWork) &&
+      (
+        hasPendingYesterdayWork ||
+        shouldRunPassiveConsolidation({
+          mode: 'auto',
+          memory: localResult.memory,
+          todayDate,
+          lastPassiveSyncAt: initialChat.lastPassiveSyncAt,
+          forceFromYesterdayFreeze: false,
+        })
+      )
+    );
+    if (!hasPendingYesterdayWork && !hasPendingActiveWork && !hasPendingPassiveWork) {
+      return;
+    }
+
     const syncJob = (async () => {
-      sessionMemorySyncingRef.current.add(chatId);
+      markChatMemorySyncing(chatId, true);
       try {
         let frozeYesterdayThisPass = false;
 
@@ -1666,7 +1815,7 @@ const App: React.FC = () => {
           }
         }
 
-        // Stage B: Today's Incremental Active Memory Update (memory.md + >=20 unsynced messages after 2m cooldown)
+        // Stage B: Today's Incremental Active Memory Update (memory.md + >=20 unsynced messages after 3m cooldown)
         let updatedActiveThisPass = false;
         if (opts.runActiveDelta && localResult.shouldArmCooldown && localResult.pendingActiveDelta.length > 0) {
           const chatForActive = chatsRef.current.find(c => c.id === chatId) || initialChat;
@@ -1706,6 +1855,7 @@ const App: React.FC = () => {
                 editMarkerAtStart
               );
               updatedActiveThisPass = true;
+              pendingActiveSyncChatsRef.current.delete(chatId);
               commitChatUpdate(prev => prev.map(c => c.id === chatId ? {
                 ...c,
                 sessionMemory: merged,
@@ -1784,7 +1934,7 @@ const App: React.FC = () => {
       } catch (err) {
         console.warn('Background memory pipeline error:', err);
       } finally {
-        sessionMemorySyncingRef.current.delete(chatId);
+        markChatMemorySyncing(chatId, false);
         if (activeMemorySyncPromisesRef.current[chatId] === syncJob) {
           delete activeMemorySyncPromisesRef.current[chatId];
         }
@@ -1793,7 +1943,7 @@ const App: React.FC = () => {
 
     activeMemorySyncPromisesRef.current[chatId] = syncJob;
     await syncJob;
-  }, []);
+  }, [markChatMemorySyncing]);
 
   const scheduleActiveMemoryCooldownSync = React.useCallback((chatId: string, delayMs = ACTIVE_SYNC_COOLDOWN_MS) => {
     clearActiveMemoryCooldownTimer(chatId);
@@ -1804,8 +1954,17 @@ const App: React.FC = () => {
         scheduleActiveMemoryCooldownSync(chatId, ACTIVE_SYNC_COOLDOWN_MS - elapsedSinceActivity);
         return;
       }
-      if (aiRespondingChatsRef.current.has(chatId) || (callRef.current?.chat.id === chatId && callRef.current.snapshot.status !== 'ended')) {
-        scheduleActiveMemoryCooldownSync(chatId, 15000);
+      const isInCall = callRef.current?.chat.id === chatId && callRef.current.snapshot.status !== 'ended';
+      const isVoiceRecordingHere = isRecordingVoiceNoteRef.current && activeChatIdRef.current === chatId;
+      const hasLiveActivity =
+        aiRespondingChatsRef.current.has(chatId) ||
+        Boolean(aiResponseTimeoutsRef.current[chatId]) ||
+        retryingMessagesRef.current.has(chatId) ||
+        isInCall ||
+        isVoiceRecordingHere;
+      if (hasLiveActivity) {
+        lastChatActivityAtRef.current[chatId] = Date.now();
+        scheduleActiveMemoryCooldownSync(chatId, ACTIVE_SYNC_COOLDOWN_MS);
         return;
       }
       void executeActivePassivePipeline(chatId, {
@@ -1815,6 +1974,7 @@ const App: React.FC = () => {
       });
     }, Math.max(1000, delayMs));
   }, [clearActiveMemoryCooldownTimer, executeActivePassivePipeline]);
+  scheduleActiveMemoryCooldownRef.current = scheduleActiveMemoryCooldownSync;
 
   const triggerSessionMemoryUpdate = React.useCallback(async (
     chatId: string,
@@ -1861,14 +2021,16 @@ const App: React.FC = () => {
       });
     }
 
-    // 2. Arm 2-minute quiet cooldown ONLY once >= 20 unsynced messages (~10 interactions) accumulate.
-    // On a freshly opened session with no in-session activity timestamp yet, catch up after 10s quiet.
+    // 2. Arm 3-minute quiet cooldown ONLY once >= 20 unsynced messages (~10 interactions) accumulate.
+    // Always honor the 3-minute idle rest window so reopening or active composing is never interrupted.
     if (localResult.shouldArmCooldown) {
-      const hasRecentSessionActivity = Boolean(lastChatActivityAtRef.current[chatId]);
-      scheduleActiveMemoryCooldownSync(
-        chatId,
-        !options.completedTurnToday && !hasRecentSessionActivity ? 10000 : ACTIVE_SYNC_COOLDOWN_MS
-      );
+      pendingActiveSyncChatsRef.current.add(chatId);
+      if (!lastChatActivityAtRef.current[chatId]) {
+        lastChatActivityAtRef.current[chatId] = Date.now();
+      }
+      scheduleActiveMemoryCooldownSync(chatId, ACTIVE_SYNC_COOLDOWN_MS);
+    } else {
+      pendingActiveSyncChatsRef.current.delete(chatId);
     }
   }, [executeActivePassivePipeline, scheduleActiveMemoryCooldownSync]);
 
@@ -2093,7 +2255,15 @@ CRITICAL RULE: Use this as SUBTLE background context only to influence your mood
     if ((settings.aiProvider || 'vertex') === 'vertex' && !settings.isVertexUnlocked) return;
     const targetChat = chatsRef.current.find(c => c.id === chatId);
     if (!targetChat) return;
+    if (aiRespondingChatsRef.current.has(chatId)) return;
 
+    const scheduleAutomationOffline = () => {
+      const isFocusedNow = typeof document !== 'undefined' && !document.hidden && activeChatIdRef.current === chatId;
+      schedulePersonaOffline(chatId, isFocusedNow ? undefined : 4000, !isFocusedNow);
+    };
+
+    aiRespondingChatsRef.current.add(chatId);
+    recordChatActivity(chatId);
     try {
       setChatStatus(chatId, 'online');
 
@@ -2119,12 +2289,14 @@ CRITICAL RULE: Use this as SUBTLE background context only to influence your mood
         }));
       }
 
-      // 1. Initial "Thinking" Delay before starting to type (1.8s - 2.5s)
+      // 1. Initial "Thinking" Delay before showing active status (1.8s - 2.5s)
       const thinkingDelay = 1800 + Math.random() * 700;
       await new Promise(resolve => setTimeout(resolve, thinkingDelay));
 
       const timeGapContext = getTimeGapAndFrequencyContext(targetChat.messages, true, settingsRef.current, targetChat.timeAwarenessEnabled !== false);
       const isVoiceNote = shouldReplyWithVoiceNote(targetChat.voiceSettings, false);
+
+      setChatStatus(chatId, isVoiceNote ? ('recording audio...' as any) : 'typing...');
 
       let response = await getGeminiResponse(
         { ...targetChat },
@@ -2218,7 +2390,9 @@ CRITICAL RULE: Use this as SUBTLE background context only to influence your mood
           }
 
           setChatStatus(chatId, 'online');
-          schedulePersonaOffline(chatId);
+          scheduleAutomationOffline();
+          recordChatActivity(chatId);
+          void triggerSessionMemoryUpdate(chatId, { completedTurnToday: true });
           return;
         } else {
           console.warn("Automated voice note generation failed, falling back to text:", ttsRes.error);
@@ -2290,12 +2464,13 @@ CRITICAL RULE: Use this as SUBTLE background context only to influence your mood
       }
 
       setChatStatus(chatId, 'online');
-      schedulePersonaOffline(chatId);
+      scheduleAutomationOffline();
+      recordChatActivity(chatId);
       void triggerSessionMemoryUpdate(chatId, { completedTurnToday: true });
     } finally {
       clearChatActiveStatus(chatId);
       aiRespondingChatsRef.current.delete(chatId);
-      schedulePersonaOffline(chatId);
+      scheduleAutomationOffline();
     }
   };
 
@@ -2924,6 +3099,7 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
       const targetChat = chatsRef.current.find(c => c.id === chatId);
       if (!targetChat) return;
 
+      recordChatActivity(chatId);
       cancelPersonaOfflineTimer(chatId);
       const isTargetMe = targetMessage.sender === 'me';
       const authorLabel = isTargetMe ? 'their own' : (targetChat.isGroup ? (targetMessage.senderName || 'another member') : 'your');
@@ -2983,7 +3159,10 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
             }
 
             const freshChat = chatsRef.current.find(c => c.id === chatId);
-            if (!freshChat) return;
+            if (!freshChat) {
+              schedulePersonaOffline(chatId);
+              return;
+            }
 
             aiRespondingChatsRef.current.add(chatId);
             try {
@@ -3260,7 +3439,7 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
           return undefined;
         };
 
-        // Locate previous generated AI photo for 2-image default continuity (safe on very first photo)
+        // Locate previous generated AI photo & evaluate 4-hour temporal / location continuity window
         const prevPhotoMsg = findLatestGeneratedPhotoMessage(updatedHistory, turnIdsSet);
         const lastGenMediaId = prevPhotoMsg?.mediaId || prevPhotoMsg?.attachment?.mediaId
           || (!prevPhotoMsg ? undefined : latestChatState.lastGeneratedImageMediaId);
@@ -3299,6 +3478,24 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
             }
           : (latestChatState.pendingAtcReference || findPendingAtcInHistory(updatedHistory));
 
+        const nowEpoch = getAppNow(settingsRef.current).getTime();
+        const todayDate = getDateKey();
+        const continuityPlan = resolvePhotoContinuityPlan({
+          messages: updatedHistory.filter(m => !turnIdsSet.has(m.id)),
+          prevPhotoMsg,
+          lastSceneContext: effectiveLastSceneCtx,
+          sessionMemory: latestChatState.sessionMemory,
+          nowEpoch,
+          todayDate,
+          userRequest: userPrompt,
+          hasAtcReference: Boolean(activeAtcRef),
+          atcCaption: activeAtcRef?.caption,
+        });
+
+        const sessionToday = latestChatState.sessionMemory?.todayDate === todayDate
+          ? latestChatState.sessionMemory
+          : undefined;
+
         // Step 1: Context & Caption Synthesizer
         const timeCtx = getAppTimeContext(settings);
         const synthRes = await synthesizeImageContextAndCaption(
@@ -3309,7 +3506,12 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
           settings,
           timeCtx,
           {
-            lastGeneratedImageContext: effectiveLastSceneCtx,
+            lastGeneratedImageContext: continuityPlan.sceneForSynthesizer,
+            lockedOutfit: continuityPlan.lockedOutfit,
+            previousPose: continuityPlan.sceneForSynthesizer?.pose,
+            locationChangedSincePhoto: continuityPlan.locationChanged,
+            sessionLocation: sessionToday?.currentLocation,
+            sessionCompany: sessionToday?.currentCompany,
             atcReference: activeAtcRef ? { caption: activeAtcRef.caption } : null,
             meReference: hasMeReference ? { name: user.name || 'the user' } : null,
           }
@@ -3331,7 +3533,8 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
             }
           }
 
-          const resolvedLastGen = (lastGenMediaId || lastGenUrl)
+          // Only attach [Image 2] pixels within the active 4-hour same-location window
+          const resolvedLastGen = (continuityPlan.attachLastSceneImage && (lastGenMediaId || lastGenUrl))
             ? await resolveStoredOrRemoteImage({ mediaId: lastGenMediaId, url: lastGenUrl })
             : undefined;
           const resolvedAtcImg = activeAtcRef
@@ -3346,6 +3549,9 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
             : undefined;
 
           const personaImageModel = normalizeImageModel(chat.imageModel || settings.selectedImageModel);
+          const lockedOutfitForGen = continuityPlan.outfitChanged
+            ? undefined
+            : (continuity?.outfit || continuityPlan.lockedOutfit);
 
           // Step 2: Image Generation Call
           const imgRes = await generatePersonaImage({
@@ -3360,7 +3566,7 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
             avatarUrl: chat.avatar,
             lastGeneratedImageBase64: resolvedLastGen?.data,
             lastGeneratedImageMimeType: resolvedLastGen?.mimeType,
-            lastGeneratedImageUrl: !resolvedLastGen ? lastGenUrl : undefined,
+            lastGeneratedImageUrl: (continuityPlan.attachLastSceneImage && !resolvedLastGen) ? lastGenUrl : undefined,
             atcImageBase64: resolvedAtcImg?.data,
             atcImageMimeType: resolvedAtcImg?.mimeType,
             atcImageUrl: !resolvedAtcImg ? activeAtcRef?.url : undefined,
@@ -3369,7 +3575,9 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
             userAvatarMimeType: resolvedUserAvatar?.mimeType,
             userAvatarUrl: hasMeReference && !resolvedUserAvatar ? user.avatar : undefined,
             userName: hasMeReference ? (user.name || 'the user') : undefined,
-            lastSceneContext: effectiveLastSceneCtx,
+            lastSceneContext: continuityPlan.sceneForGenerator,
+            lockedOutfit: lockedOutfitForGen,
+            lastPose: continuityPlan.sceneForSynthesizer?.pose,
             settings,
             personaGender,
             personaName: chat.name,
@@ -3408,9 +3616,9 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
             };
 
             const nextLastSceneContext: LastGeneratedImageContext = {
-              outfit: continuity?.outfit || effectiveLastSceneCtx?.outfit,
+              outfit: continuity?.outfit || continuityPlan.lockedOutfit,
               setting: continuity?.setting || action_and_setting,
-              lighting: continuity?.lighting || effectiveLastSceneCtx?.lighting,
+              lighting: continuity?.lighting || continuityPlan.sceneForGenerator?.lighting,
               pose: continuity?.pose,
               caption,
               mode,
@@ -4184,6 +4392,7 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
     const message = chat?.messages.find(message => message.id === messageId);
     if (!chat || message?.status !== 'failed' || retryingMessagesRef.current.has(chatId) || aiRespondingChatsRef.current.has(chatId) || (callRef.current && callRef.current.snapshot.status !== 'ended')) return;
     retryingMessagesRef.current.add(chatId);
+    recordChatActivity(chatId);
     try {
       const messages = chat.messages.filter(item => item.sender === 'me' && item.status === 'failed' && !item.isDeleted && (message.deliveryGroupId ? item.deliveryGroupId === message.deliveryGroupId : item.id === messageId));
       const pending = await getPendingMessages();
@@ -4233,6 +4442,7 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
     }
 
     retryingMessagesRef.current.add(chatId);
+    recordChatActivity(chatId);
     try {
       const pending = await getPendingMessages();
       const targetIds = new Set(resolution.targetUserMessages.map(m => m.id));
@@ -4252,6 +4462,7 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
         clearTimeout(leftOnReadTimeoutsRef.current[chatId]);
         delete leftOnReadTimeoutsRef.current[chatId];
       }
+      recordChatActivity(chatId);
       cancelPersonaOfflineTimer(chatId);
 
       // Clean up replaced AI media & outbox entries
@@ -4397,29 +4608,39 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
       setIsOnline(false);
     };
 
-    const retryTimer = window.setInterval(() => { void flushOfflineQueue(); }, 5000);
+    const retryTimer = window.setInterval(() => {
+      reconcileExpiredOnlinePresences(false);
+      void flushOfflineQueue();
+    }, 5000);
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
 
     // Initial background reconciliation on mount
     reconcileBackgroundExchanges();
+    reconcileExpiredOnlinePresences(true);
 
-    // Reconcile whenever window becomes visible
+    // Reconcile whenever window becomes visible or focused
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'visible') {
+        reconcileExpiredOnlinePresences(true);
         reconcileBackgroundExchanges();
         if (navigator.onLine) {
           flushOfflineQueue();
         }
       }
     };
+    const handleFocus = () => {
+      reconcileExpiredOnlinePresences(true);
+    };
     document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('focus', handleFocus);
 
     return () => {
       window.clearInterval(retryTimer);
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('focus', handleFocus);
     };
   }, [flushOfflineQueue, reconcileBackgroundExchanges]);
 
@@ -4546,6 +4767,7 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
       }
     }
     clearActiveMemoryCooldownTimer(activeChatId);
+    pendingActiveSyncChatsRef.current.delete(activeChatId);
     void clearOfflineDataForChat(activeChatId);
     setChats(prev => prev.filter(c => c.id !== activeChatId));
     setActiveChatId('');
@@ -4562,6 +4784,7 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
           clearDiaryMemories: Boolean(options?.clearDiaryMemories),
         };
     clearActiveMemoryCooldownTimer(activeChatId);
+    pendingActiveSyncChatsRef.current.delete(activeChatId);
     if (callRef.current?.chat.id === activeChatId) { callRef.current.end(); await callRef.current.whenSaved().catch(() => {}); }
     await getCalls().then(records => Promise.all(records.filter(record => record.chatId === activeChatId).map(record => deleteCall(record.id)))).catch(() => {});
     const targetChat = chatsRef.current.find(c => c.id === activeChatId);
@@ -4771,14 +4994,18 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
       return;
     }
     const call = new PersonaCall(chat, settingsRef.current, userRef.current, record => {
+      recordChatActivity(chat.id);
+      settlePersonaPresenceAfterCall(chat.id);
       void call.whenSaved().then(() => {
         void getCalls().then(records => records.forEach(saved => { void processCallRecord(saved); }));
         return reconcileBackgroundExchanges();
       }).then(() => flushOfflineQueue()).catch(() => {});
     });
     callRef.current = call;
+    recordChatActivity(chat.id);
     diaryControllers.current.forEach(controller => controller.abort());
     Object.keys(personaAbortControllersRef.current).forEach(id => personaAbortControllersRef.current[id]?.abort());
+    aiRespondingChatsRef.current.delete(chat.id);
     Object.keys(aiResponseTimeoutsRef.current).forEach(id => clearTimeout(aiResponseTimeoutsRef.current[id]));
     aiResponseTimeoutsRef.current = {};
 
@@ -4867,6 +5094,7 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
           <ChatList
             chats={chats}
             activeChatId={activeChatId}
+            syncingChatIds={memorySyncingChatIds}
             onChatSelect={handleChatSelect}
             onSetChatFlags={(ids, flags) => {
               const selected = new Set(ids);
@@ -4918,12 +5146,14 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
             onToggleReaction={handleToggleReaction}
             onToggleStar={handleToggleStar}
             settings={settings}
+            isMemorySyncing={Boolean(activeChat && memorySyncingChatIds.includes(activeChat.id))}
           />
           {activeChat && (!isMobile || !showProfilePanel) && (
             <MessageInput
               activeChatId={activeChatId}
               chatName={activeChat?.name}
               onSendMessage={handleSendMessage}
+              onUserTypingActivity={recordChatActivity}
               replyingTo={replyingTo}
               onCancelReply={() => setReplyingTo(null)}
               settings={settings}
@@ -4948,6 +5178,8 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
               onDeleteChat={handleDeleteChat}
               onClearChat={handleClearChat}
               onRefreshPersona={handleRefreshPersona}
+              isMemorySyncing={memorySyncingChatIds.includes(activeChat.id)}
+              onMemorySyncStateChange={markChatMemorySyncing}
               onTestAutomation={(chatId, type, contextOverride) => {
                 setShowProfilePanel(false);
                 const customContext = type === 'inactivity'
@@ -5008,7 +5240,7 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
           )}
         </React.Suspense>
 
-        {callSession && <CallOverlay key={callSession.id} call={callSession} onClose={() => { callSession.end(); setCallSession(null); void flushOfflineQueue(); }} />}
+        {callSession && <CallOverlay key={callSession.id} call={callSession} onClose={() => { const closedChatId = callSession.chat.id; callSession.end(); setCallSession(null); recordChatActivity(closedChatId); settlePersonaPresenceAfterCall(closedChatId); void flushOfflineQueue(); }} />}
         {/* Mobile Floating Action Button Hub */}
         {isMobile && activeView === 'list' && !showSettingsPopover && !showNewChatPanel && !showNewGroupPanel && !showUserProfilePanel && !showCalendarWidget && !showProfilePanel && !showGuide && !showUpdates && (
           <MobileActionFAB

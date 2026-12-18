@@ -13,8 +13,8 @@ export const getAppDateKey = (settings?: AppSettings): string => {
   return getLocalDateKey(getAppNow(settings));
 };
 
-export const getAppFormattedTime = (settings?: AppSettings): string => {
-  return getAppNow(settings).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: false });
+export const getAppFormattedTime = (settings?: AppSettings, dateOverride?: Date): string => {
+  return (dateOverride || getAppNow(settings)).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: false });
 };
 
 export const getAppTimeContext = (settings?: AppSettings): string => {

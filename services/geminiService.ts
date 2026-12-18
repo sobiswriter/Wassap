@@ -2272,6 +2272,11 @@ export interface SynthesizeImageContextResult {
 
 export interface ImageSynthesisContinuityOptions {
   lastGeneratedImageContext?: LastGeneratedImageContext | null;
+  lockedOutfit?: string;
+  previousPose?: string;
+  locationChangedSincePhoto?: boolean;
+  sessionLocation?: string;
+  sessionCompany?: string;
   atcReference?: { caption?: string } | null;
   meReference?: { name?: string } | null;
 }
@@ -2363,7 +2368,7 @@ export async function synthesizeImageContextAndCaption(
     const sampledActivities = getSuggestedActivitiesSample(7);
 
     const historySnippet = (messageHistory || [])
-      .slice(-6)
+      .slice(-14)
       .map(m => `${m.sender === 'me' ? 'User' : (m.senderName || persona.name)}: ${m.text || ''}`)
       .join('\n');
 
@@ -2377,6 +2382,11 @@ export async function synthesizeImageContextAndCaption(
 
     const continuityBlock = buildImageSynthesisContinuityBlock({
       lastSceneSummary: formatLastSceneContextPrompt(continuityOptions?.lastGeneratedImageContext),
+      lockedOutfit: continuityOptions?.lockedOutfit,
+      previousPose: continuityOptions?.previousPose,
+      locationChangedSincePhoto: continuityOptions?.locationChangedSincePhoto,
+      sessionLocation: continuityOptions?.sessionLocation,
+      sessionCompany: continuityOptions?.sessionCompany,
       atcReference: continuityOptions?.atcReference,
       meReference: continuityOptions?.meReference,
     });
@@ -2424,12 +2434,13 @@ OUTPUT REQUIREMENTS:
    - NEVER sound robotic or assistant-like. Keep it casual like a real WhatsApp message.
 3. "action_and_setting": string
    - Preserve explicit camera viewpoint (including mirror selfies), photo style, pose, lighting and requested time in this description. Professional photoshoots are valid when requested; casual phone realism is only the default.
-   - A concise, context-aware description of the active action and environment (e.g. 'holding a warm mug sitting cross-legged on the couch under soft lamp light', 'taking a bite of ramen at a cozy street stall with steam rising', 'at a study desk writing in an open notebook with pens scattered around').
+   - Include concrete garment wording (exact color + knit/fabric + neckline/cut) inside action_and_setting whenever the persona is visible, and shift camera angle/body posture across consecutive shots rather than repeating identical static poses or hand-on-chin framing.
 4. "user_wants_posed": boolean
    - If the user explicitly asks for a specific pose (e.g., 'look at the camera', 'smile', 'pose nicely', 'stand straight', 'pose for me', 'just a simple of u standing and posing'), set user_wants_posed: true and reflect that exact request in action_and_setting.
    - Otherwise, default user_wants_posed: false.
-5. "continuity": { "outfit": string, "setting": string, "lighting": string }
-   - Brief phrases summarizing the chosen outfit, location/background, and lighting for visual continuity on the next turn.
+5. "continuity": { "outfit": string, "setting": string, "lighting": string, "pose": string }
+   - "outfit": Hyper-specific garment description (exact color + fabric/texture + cut, e.g. "pastel lilac chunky wool knit crew-neck sweater and dark jeans" — never vague words like "cozy top"). If outfit continuity is active, keep this exact descriptor unchanged.
+   - "setting", "lighting", "pose": concise phrases summarizing the location, light source, and camera angle/body pose.
 
 Return ONLY a valid JSON object with keys "mode", "user_wants_posed", "caption", "action_and_setting", and "continuity".`;
 
@@ -2513,17 +2524,19 @@ Return ONLY a valid JSON object with keys "mode", "user_wants_posed", "caption",
 
 async function compactReferencePayload(
   base64?: string,
-  mimeType?: string
+  mimeType?: string,
+  maxDim = 896,
+  quality = 0.84
 ): Promise<{ base64?: string; mimeType?: string }> {
   if (!base64 || typeof document === 'undefined') {
     return { base64, mimeType };
   }
   const hasPrefix = base64.startsWith('data:');
-  if (!hasPrefix && base64.length <= 260_000) {
+  if (!hasPrefix && base64.length <= 360_000) {
     return { base64, mimeType };
   }
   const dataUrl = hasPrefix ? base64 : `data:${mimeType || 'image/jpeg'};base64,${base64}`;
-  const compacted = await downscaleReferenceImageDataUrl(dataUrl);
+  const compacted = await downscaleReferenceImageDataUrl(dataUrl, maxDim, quality);
   if (compacted === dataUrl) {
     return { base64, mimeType };
   }
@@ -2557,16 +2570,18 @@ export async function generatePersonaImage(options: {
   userAvatarUrl?: string;
   userName?: string;
   lastSceneContext?: LastGeneratedImageContext | null;
+  lockedOutfit?: string;
+  lastPose?: string;
   settings?: AppSettings;
   personaGender?: string;
   personaName?: string;
   personaRole?: string;
 }): Promise<{ ok: boolean; imageDataUrl?: string; error?: string; blocked?: boolean }> {
   const { model, action_and_setting, avatarUrl, settings } = options;
-  const compactedAvatar = await compactReferencePayload(options.avatarBase64, options.avatarMimeType);
-  const compactedLast = await compactReferencePayload(options.lastGeneratedImageBase64, options.lastGeneratedImageMimeType);
-  const compactedAtc = await compactReferencePayload(options.atcImageBase64, options.atcImageMimeType);
-  const compactedUser = await compactReferencePayload(options.userAvatarBase64, options.userAvatarMimeType);
+  const compactedAvatar = await compactReferencePayload(options.avatarBase64, options.avatarMimeType, 896, 0.84);
+  const compactedLast = await compactReferencePayload(options.lastGeneratedImageBase64, options.lastGeneratedImageMimeType, 768, 0.80);
+  const compactedAtc = await compactReferencePayload(options.atcImageBase64, options.atcImageMimeType, 768, 0.80);
+  const compactedUser = await compactReferencePayload(options.userAvatarBase64, options.userAvatarMimeType, 768, 0.80);
 
   const avatarBase64 = compactedAvatar.base64;
   const avatarMimeType = compactedAvatar.mimeType;
@@ -2621,6 +2636,8 @@ export async function generatePersonaImage(options: {
             userAvatarUrl: options.userAvatarUrl,
             userName: options.userName,
             lastSceneContext: options.lastSceneContext,
+            lockedOutfit: options.lockedOutfit,
+            lastPose: options.lastPose,
             personaGender: options.personaGender,
             personaName: options.personaName,
             personaRole: options.personaRole,
@@ -2690,6 +2707,8 @@ export async function generatePersonaImage(options: {
       userAvatarMimeType,
       userName: options.userName,
       lastSceneSummary,
+      lockedOutfit: options.lockedOutfit || options.lastSceneContext?.outfit,
+      lastPose: options.lastPose || options.lastSceneContext?.pose,
     });
     const parts = assembled.parts;
     const promptText = assembled.promptText;
@@ -2702,11 +2721,15 @@ export async function generatePersonaImage(options: {
       try {
         let currentModel = modelToUse;
         if (attempt === 2) {
-          if (currentModel === 'gemini-3.1-flash-lite-image' || currentModel === 'gemini-nano-banana-3') {
-            currentModel = 'gemini-nano-banana-2.1';
-          } else if (currentModel === 'gemini-nano-banana-2.1') {
-            currentModel = 'gemini-3.1-flash-lite-image';
-          }
+          currentModel = modelToUse === 'gemini-nano-banana-3'
+            ? 'gemini-nano-banana-2.1'
+            : modelToUse === 'gemini-nano-banana-2.1'
+              ? 'gemini-3.1-flash-lite-image'
+              : 'gemini-nano-banana-2.1';
+        } else if (attempt >= 3) {
+          currentModel = modelToUse === 'gemini-nano-banana-3'
+            ? 'gemini-3.1-flash-lite-image'
+            : 'gemini-nano-banana-2.1';
         }
 
         const response = await ai.models.generateContent({
@@ -2717,6 +2740,7 @@ export async function generatePersonaImage(options: {
             aspectRatio: "3:4",
             imageConfig: {
               aspectRatio: "3:4",
+              ...(currentModel === 'gemini-nano-banana-3' ? { imageSize: '1K' } : {}),
             },
           } as any,
         });
@@ -2727,7 +2751,8 @@ export async function generatePersonaImage(options: {
           return { ok: false, blocked: true, error: "Prompt triggered safety filter." };
         }
 
-        const part = candidate?.content?.parts?.find((p: any) => p.inlineData?.data);
+        const part = candidate?.content?.parts?.find((p: any) => !p.thought && p.inlineData?.data)
+          || candidate?.content?.parts?.find((p: any) => p.inlineData?.data);
         if (part && part.inlineData?.data) {
           const mime = part.inlineData.mimeType || 'image/jpeg';
           generatedDataUrl = `data:${mime};base64,${part.inlineData.data}`;
@@ -2739,28 +2764,6 @@ export async function generatePersonaImage(options: {
         const errStr = err?.message || String(err);
         if (errStr.includes('SAFETY') || errStr.includes('blocked')) {
           return { ok: false, blocked: true, error: errStr };
-        }
-
-        // Secondary fallback attempt with Imagen (imagen-3.0-generate-002)
-        if (typeof (ai.models as any).generateImages === 'function') {
-          try {
-            const imgResult = await (ai.models as any).generateImages({
-              model: 'imagen-3.0-generate-002',
-              prompt: promptText,
-              config: {
-                numberOfImages: 1,
-                outputMimeType: 'image/jpeg',
-                aspectRatio: '3:4',
-              },
-            });
-            const b64 = imgResult?.generatedImages?.[0]?.image?.imageBytes;
-            if (b64) {
-              generatedDataUrl = `data:image/jpeg;base64,${b64}`;
-              break;
-            }
-          } catch (imgErr) {
-            console.warn("[Studio Imagen generateImages fallback error]:", imgErr);
-          }
         }
 
         if (attempt <= maxRetries) {

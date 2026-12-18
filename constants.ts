@@ -267,12 +267,12 @@ export const DEFAULT_MODEL = 'gemini-3.8-flash';
 export const DEFAULT_DIARY_MODEL = 'gemini-4-hydrogen';
 
 export const AVAILABLE_IMAGE_MODELS = [
-  { id: 'gemini-3.1-flash-lite-image', label: 'Nano Banana 2 Lite (Cost-Effective Default)' },
-  { id: 'gemini-nano-banana-2.1', label: 'Nano Banana 2.1 (Flash High-Fidelity)' },
-  { id: 'gemini-nano-banana-3', label: 'Nano Banana 3 (Next-Gen Precision)' },
+  { id: 'gemini-nano-banana-3', label: 'Nano Banana 3 (Next-Gen Precision — Recommended)' },
+  { id: 'gemini-nano-banana-2.1', label: 'Nano Banana 2.1 (Flash Fallback)' },
+  { id: 'gemini-3.1-flash-lite-image', label: 'Nano Banana 2 Lite (Cost-Effective)' },
 ];
 
-export const DEFAULT_IMAGE_MODEL = 'gemini-3.1-flash-lite-image';
+export const DEFAULT_IMAGE_MODEL = 'gemini-nano-banana-3';
 
 export const normalizeImageModel = (model?: string): string => {
   if (model === 'gemini-3.1-flash-image') return 'gemini-nano-banana-2.1';

@@ -247,7 +247,8 @@ export interface AppSettings {
   shareCalendarNotes?: boolean;
   useSearchGrounding?: boolean;
   selectedModel?: string;
-  selectedImageModel?: string; // 'gemini-3.1-flash-lite-image' | 'gemini-nano-banana-2.1' | 'gemini-nano-banana-3'
+  selectedImageModel?: string; // 'gemini-nano-banana-3' | 'gemini-nano-banana-2.1' | 'gemini-3.1-flash-lite-image'
+  imageModelMigratedV3?: boolean;
   selectedVoiceModel?: string; // 'gemini-3.8-flash-tts' | 'gemini-3.8-flash-lite-tts' | 'gemini-3.1-flash-tts-preview'
   selectedLiveModel?: string;
   liveModelMigratedV4?: boolean;

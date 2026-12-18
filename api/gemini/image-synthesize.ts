@@ -241,7 +241,8 @@ const EVERYDAY_PHOTO_ACTIVITIES = [
   "Enjoying a warm croissant or pastry at a small cafe table",
   "Eating noodles or a snack bowl at a casual kitchen counter",
   "Peeling an orange or fruit at the dining table with a half-smile",
-  "Resting chin in palm across a table with a cafe beverage in front",
+  "Opening the fridge slightly mid-snack search under cool kitchen interior light",
+  "Sitting cross-legged on the floor organizing notebooks by a low bedside lamp",
   "Working at a study desk with open notebook, pens, and laptop",
   "Reviewing handwritten notes with highlighters spread out",
   "Walking down a convenience store or market aisle holding a shopping basket",
@@ -273,12 +274,30 @@ function formatLastSceneContextPrompt(ctx: any): string {
 function buildImageSynthesisContinuityBlock(continuityOptions: any): string {
   if (!continuityOptions || typeof continuityOptions !== 'object') return '';
   const sections: string[] = [];
+  if (continuityOptions.sessionLocation?.trim() || continuityOptions.sessionCompany?.trim()) {
+    const loc = continuityOptions.sessionLocation?.trim() ? `Location: ${continuityOptions.sessionLocation.trim()}` : '';
+    const comp = continuityOptions.sessionCompany?.trim() ? `Company: ${continuityOptions.sessionCompany.trim()}` : '';
+    sections.push(
+      `CURRENT ACTIVE SCENE (SESSION WORKING MEMORY):
+${[loc, comp].filter(Boolean).join(' | ')}
+Align setting and social company with this current scene unless the user explicitly asks for another place.`
+    );
+  }
   const lastSummary = formatLastSceneContextPrompt(continuityOptions.lastGeneratedImageContext);
   if (lastSummary) {
+    const poseGuard = continuityOptions.previousPose?.trim()
+      ? `\nPose & angle diversity rule: Last shot was "${continuityOptions.previousPose.trim()}". Choose a distinctly fresh camera angle and body posture (avoid repeating the exact same crop or hand-on-chin pose unless the user asked for it).`
+      : '';
+    const outfitGuard = continuityOptions.lockedOutfit?.trim()
+      ? `\nMANDATORY OUTFIT LOCK: Keep "${continuityOptions.lockedOutfit.trim()}" verbatim (exact color, knit/fabric, neckline) inside BOTH "action_and_setting" and "continuity.outfit" unless the user or @atc explicitly changed clothes.`
+      : '';
+    const settingRule = continuityOptions.locationChangedSincePhoto
+      ? 'Location shifted recently: place the persona in the NEW current setting (do NOT reuse the old room/background), while carrying forward any locked same-day outfit unless changed.'
+      : 'Maintain strong visual continuity with this established scene (same room/location, background, lighting, and outfit) UNLESS the user\'s current request, recent conversation, or an attached @atc reference explicitly indicates a change of outfit, location, time, or activity.';
     sections.push(
       `VISUAL SCENE CONTINUITY (FROM PREVIOUS GENERATED PHOTO):
 ${lastSummary}
-Maintain strong visual continuity with this established scene (same room/location, background, lighting, and outfit) UNLESS the user's current request, recent conversation, or an attached @atc reference explicitly indicates a change of outfit, location, time, or activity.`
+${settingRule}${outfitGuard}${poseGuard}`
     );
   }
   if (continuityOptions.atcReference) {
@@ -339,7 +358,7 @@ export default async function handler(req: IncomingMessage & { body?: any }, res
     const sampledActivities = getSuggestedActivitiesSample(7);
 
     const historySnippet = (messageHistory || [])
-      .slice(-6)
+      .slice(-14)
       .map((m: any) => `${m.sender === 'me' ? 'User' : (m.senderName || persona?.name || 'Persona')}: ${m.text || ''}`)
       .join('\n');
 
@@ -396,12 +415,13 @@ OUTPUT REQUIREMENTS:
    - NEVER sound robotic or assistant-like. Keep it casual like a real WhatsApp message.
 3. "action_and_setting": string
    - Preserve explicit camera viewpoint (including mirror selfies), photo style, pose, lighting and requested time. Professional photoshoots are valid when requested; casual phone realism is only the default.
-   - A concise, context-aware description of the active action and environment (e.g. 'holding a warm mug sitting cross-legged on the couch under soft lamp light', 'taking a bite of ramen at a cozy street stall with steam rising', 'at a study desk writing in an open notebook with pens scattered around').
+   - Include concrete garment wording (exact color + knit/fabric + neckline/cut) inside action_and_setting whenever the persona is visible, and shift camera angle/body posture across consecutive shots rather than repeating identical static poses or hand-on-chin framing.
 4. "user_wants_posed": boolean
    - If the user explicitly asks for a specific pose (e.g., 'look at the camera', 'smile', 'pose nicely', 'stand straight', 'pose for me', 'just a simple of u standing and posing'), set user_wants_posed: true and reflect that exact request in action_and_setting.
    - Otherwise, default user_wants_posed: false.
-5. "continuity": { "outfit": string, "setting": string, "lighting": string }
-   - Brief phrases summarizing the chosen outfit, location/background, and lighting for visual continuity on the next turn.
+5. "continuity": { "outfit": string, "setting": string, "lighting": string, "pose": string }
+   - "outfit": Hyper-specific garment description (exact color + fabric/texture + cut, e.g. "pastel lilac chunky wool knit crew-neck sweater and dark jeans" — never vague words like "cozy top"). If outfit continuity is active, keep this exact descriptor unchanged.
+   - "setting", "lighting", "pose": concise phrases summarizing the location, light source, and camera angle/body pose.
 
 Return ONLY a valid JSON object with keys "mode", "user_wants_posed", "caption", "action_and_setting", and "continuity".`;
 
