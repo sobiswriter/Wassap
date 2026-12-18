@@ -795,12 +795,22 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
               <p className="text-[calc(var(--msg-font-size)-2.5px)] text-secondary">Fast conversation or deeper reasoning. Applies to your next call; keeps the persona's voice.</p>
             </div>
           </div>
-          <div className="ml-[32px]">
+          <div className="ml-[32px] space-y-1.5">
             <select id="live-call-model" value={normalizeLiveModel(draftSettings.selectedLiveModel)}
               onChange={event => setDraftSettings({ ...draftSettings, selectedLiveModel: event.target.value })}
               className="w-full bg-[#f0f2f5] dark:bg-[#202c33] border app-border rounded-lg px-3 py-2 text-[calc(var(--msg-font-size)-1.5px)] outline-none focus:border-[#00a884] transition-all cursor-pointer">
               {AVAILABLE_LIVE_MODELS.map(model => <option key={model.id} value={model.id}>{model.label}</option>)}
             </select>
+            {normalizeLiveModel(draftSettings.selectedLiveModel) === 'gemini-live-duplex-1' && (
+              <p className="text-[calc(var(--msg-font-size)-3px)] text-amber-600 dark:text-amber-400 leading-snug">
+                Voice-only full-duplex mode with natural barge-in &amp; backchanneling. English-focused and billed per minute (~$0.09/min ≈ ₹8.30/min) — best for short calls.
+              </p>
+            )}
+            {normalizeLiveModel(draftSettings.selectedLiveModel) === 'gemini-live-1' && (
+              <p className="text-[calc(var(--msg-font-size)-3px)] text-secondary leading-snug">
+                Low-latency multilingual voice calls (70+ languages, token-billed).
+              </p>
+            )}
           </div>
         </div>
 

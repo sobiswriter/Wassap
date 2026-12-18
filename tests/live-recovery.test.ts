@@ -42,6 +42,15 @@ test('Live model and voice remain fixed across resumption; Thinking keeps receiv
     const normal = fixture(); normal.settings.aiProvider = 'studio'; normal.settings.apiKey = 'synthetic';
     try { await normal.connect(); assert.equal(requests.at(-1).model, 'gemini-4-live'); assert.equal(requests.at(-1).config.thinkingConfig, undefined); }
     finally { clearTimeout(normal.setupTimer); }
+    const duplex = fixture(); duplex.settings.aiProvider = 'studio'; duplex.settings.apiKey = 'synthetic'; duplex.settings.selectedLiveModel = 'gemini-live-duplex-1';
+    duplex.model = 'gemini-live-duplex-1';
+    try {
+      await duplex.connect();
+      assert.equal(requests.at(-1).model, 'gemini-live-duplex-1');
+      assert.equal(requests.at(-1).config.realtimeInputConfig, undefined, 'Duplex 1 must use native full-duplex barge-in without rigid VAD overrides');
+    } finally { clearTimeout(duplex.setupTimer); }
+    assert.equal(normalizeLiveModel('gemini-live-1'), 'gemini-live-1');
+    assert.equal(normalizeLiveModel('gemini-live-duplex-1'), 'gemini-live-duplex-1');
     assert.equal(normalizeLiveModel('unknown'), 'gemini-4-live');
   } finally { clearTimeout(call.setupTimer); upstream.mock.restore(); }
 });

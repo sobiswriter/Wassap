@@ -277,11 +277,14 @@ export class PersonaCall {
       socket.onerror = () => { if (!this.connectedAt && !this.connectedMs) this.end('Call server unavailable. Check cloud unlock, network and WebSocket hosting support.'); };
     } else {
       const resumed = !!this.handle;
+      const isDuplex = this.model === 'gemini-live-duplex-1';
       const session = await new GoogleGenAI({ apiKey: this.settings.apiKey }).live.connect({ model: this.model, config: {
         responseModalities: [Modality.AUDIO], systemInstruction: this.sessionPrompt,
         ...(this.model === 'gemini-3.8-live-extended-thinking' ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } : {}),
-        realtimeInputConfig: { automaticActivityDetection: { disabled: false, startOfSpeechSensitivity: StartSensitivity.START_SENSITIVITY_LOW,
-          endOfSpeechSensitivity: EndSensitivity.END_SENSITIVITY_LOW, prefixPaddingMs: 200, silenceDurationMs: 900 }, activityHandling: ActivityHandling.START_OF_ACTIVITY_INTERRUPTS },
+        ...(!isDuplex ? {
+          realtimeInputConfig: { automaticActivityDetection: { disabled: false, startOfSpeechSensitivity: StartSensitivity.START_SENSITIVITY_LOW,
+            endOfSpeechSensitivity: EndSensitivity.END_SENSITIVITY_LOW, prefixPaddingMs: 200, silenceDurationMs: 900 }, activityHandling: ActivityHandling.START_OF_ACTIVITY_INTERRUPTS },
+        } : {}),
         speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: this.voice } } },
         inputAudioTranscription: {}, outputAudioTranscription: {}, sessionResumption: this.handle ? { handle: this.handle } : {}, contextWindowCompression: { slidingWindow: {} },
       }, callbacks: { onmessage, onerror: () => { if (this.connectedAt || this.connectedMs) this.disconnected(generation); else this.end('The voice provider rejected this connection. Check your Gemini key and Live access.'); }, onclose: () => this.disconnected(generation) } });

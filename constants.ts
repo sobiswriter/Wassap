@@ -293,7 +293,9 @@ export const TRANSCRIPTION_MODEL = 'gemini-transcribe-1';
 export const TRANSCRIPTION_FALLBACK_MODEL = 'gemini-3.8-flash';
 
 export const AVAILABLE_LIVE_MODELS = [
-  { id: 'gemini-4-live', label: 'Gemini 4 Live (Recommended)' },
+  { id: 'gemini-4-live', label: 'Gemini 4 Live (Default)' },
+  { id: 'gemini-live-1', label: 'Gemini Live 1 (Fast & Multilingual)' },
+  { id: 'gemini-live-duplex-1', label: 'Gemini Live Duplex 1 (Full-Duplex · ~$0.09/min · English)' },
   { id: 'gemini-3.8-live', label: 'Gemini 3.8 Live' },
   { id: 'gemini-3.8-live-extended-thinking', label: 'Gemini 3.8 Live Extended Thinking' },
 ];

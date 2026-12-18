@@ -172,8 +172,58 @@ PHASE 5: SHARED ACTIVITIES, GAMES & BINGE WATCH (#5 & #6)
 ================================================================================
 - Interactive in-chat games (`20 Questions`, `Truth or Dare`, `Trivia`,
   `Story Builder`, `Word Chain`) synced into chat & memory.
-- Binge Watch Together (`YouTube` / uploaded clip / episode sync timer + live
-  spoiler-free reactions & episode memory).
+- **Cost-Smart Binge Watch & Theater Mode** (target ~₹5–₹35 per 2.5 hr movie
+  instead of ~₹1,455 on continuous Live Duplex streaming):
+  1. **Phone-Facing-Laptop Camera Watch Mode ("Theater Mode")**:
+     - Prop phone in front of laptop/TV (`getUserMedia` rear camera + optional
+       mic capture); naturally bypasses DRM black-frames on Netflix/Prime/TV!
+     - Local zero-cost **canvas scene-change detector** + luminance guard
+       (skips static dialogue & pure-black fade frames); triggers a compact
+       **1–3 keyframe burst** (`512px` JPEG) only on real scene cuts, big visual
+       shifts, or manual taps (`React`, `OMG`, `Explain`).
+     - Screen **Wake Lock** + **OLED dark-room dim mode** (prevents screen glare
+       mid-movie & keeps sampling active without sleeping).
+     - Optional **rolling audio clip** (last 10–15s of room/dialogue audio
+       attached only when triggered) so the persona catches punchlines/twists.
+     - **Anytime Join-In**: One-tap **Voice Rec** (hold-to-talk) or **Text**
+       input sends your question + the *current* frame right to the persona so
+       they answer naturally about what's happening on screen right now.
+  2. **Screen Capture Watch Mode (`getDisplayMedia` / Native `MediaProjection`)**:
+     - Desktop browser captures a tab/window (`YouTube`, local video, anime,
+       non-DRM streams) with clean crisp frames & direct tab audio (zero echo).
+     - On mobile web, `getDisplayMedia` is unavailable — native Android
+       `MediaProjection` Foreground Service covers mobile screen capture in
+       Phase 7.
+  3. **Subtitle / Transcript Sync Mode (Lowest Cost: ~₹2–₹8 / movie)**:
+     - Load `.srt` subtitle file or YouTube transcript + local playback timer.
+     - Feeds ONLY the last ~45s of dialogue up to the current timestamp
+       (strictly spoiler-free!) every few minutes or on user message/reaction.
+  4. **Reaction Pacing, Whisper Mode & Memory Bridge**:
+     - Adjustable reaction frequency (`Quiet` / `Normal` / `Chatty`) +
+       **Whisper/Text-Only** toggle (text + occasional low-cost
+       `gemini-3.8-flash-lite-tts` voice notes so persona never talks loudly
+       over key scenes).
+     - **Continuous-Presence Ambient UI ("Watching With You" Illusion)**:
+       Even though frames are sampled smartly (zero wasted tokens), sell the
+       feeling of continuous presence with subtle ambient animations: a soft
+       breathing persona ring/avatar, local Web Audio volume-synced pulse
+       (zero AI cost), micro-mood indicators (`watching closely`, `smiling`,
+       `gasped`, `suspicious`, `laughing`), quiet status whispers, and subtle
+       floating reaction glyphs over the dimmed OLED view.
+     - **Optional Post-Movie Live Call**: Offer a short 5–10 min
+       `gemini-live-1` (or opt-in `gemini-live-duplex-1` with cost badge)
+       discussion call once credits roll.
+     - **Memory Bridge**: Ending Watch Mode saves a compact
+       `"Watched <Title> together"` event + highlight moments into **Active
+       Memory** (and optional **Diary entry**).
+  5. **Anytime Quick Glance ("Look at My Screen / Camera") in Normal Chat**:
+     - Outside Theater Mode too, give users a one-tap **Quick Screen / Camera
+       Capture** action in chat so whenever they voluntarily message the persona
+       about what they're watching/doing/browsing in another app, it grabs a
+       single lightweight frame for instant visual context (ephemeral or saved
+       to chat optionally) without needing a continuous video stream.
+  *Note: Leverage `gemini-helium` `AUTO` video mode (`STATIC` for short clips,
+  `AGENTIC` for longer shared uploads) when users share video files directly.*
 
 
 ================================================================================

@@ -259,7 +259,7 @@ sockets.on('connection', (socket: WebSocket) => {
       if (message.type !== 'start' || started) throw new Error('Invalid call command');
       started = true;
       const model = message.model ?? 'gemini-4-live';
-      if (!['gemini-4-live', 'gemini-3.8-live', 'gemini-3.8-live-extended-thinking'].includes(model)) throw new Error('Invalid Live model');
+      if (!['gemini-4-live', 'gemini-live-1', 'gemini-live-duplex-1', 'gemini-3.8-live', 'gemini-3.8-live-extended-thinking'].includes(model)) throw new Error('Invalid Live model');
       if (typeof message.prompt !== 'string' || message.prompt.length > 60000 || typeof message.voice !== 'string' || !/^[A-Za-z]{2,30}$/.test(message.voice)
         || (message.resume && (typeof message.resume !== 'string' || message.resume.length > 8192))) throw new Error('Invalid call configuration');
       if (message.voiceSample !== undefined && (typeof message.voiceSample !== 'string' || message.voiceSample.length < 640000
@@ -271,13 +271,16 @@ sockets.on('connection', (socket: WebSocket) => {
       }
       let ready = false;
       const customVoiceError = 'Google rejected the custom call voice. Check custom Live voice access, or select a built-in persona voice.';
+      const isDuplex = model === 'gemini-live-duplex-1';
       const connected = await client.live.connect({
         model,
         config: {
           responseModalities: [Modality.AUDIO], systemInstruction: message.prompt,
           ...(model === 'gemini-3.8-live-extended-thinking' ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } : {}),
-          realtimeInputConfig: { automaticActivityDetection: { disabled: false, startOfSpeechSensitivity: StartSensitivity.START_SENSITIVITY_LOW,
-            endOfSpeechSensitivity: EndSensitivity.END_SENSITIVITY_LOW, prefixPaddingMs: 200, silenceDurationMs: 900 }, activityHandling: ActivityHandling.START_OF_ACTIVITY_INTERRUPTS },
+          ...(!isDuplex ? {
+            realtimeInputConfig: { automaticActivityDetection: { disabled: false, startOfSpeechSensitivity: StartSensitivity.START_SENSITIVITY_LOW,
+              endOfSpeechSensitivity: EndSensitivity.END_SENSITIVITY_LOW, prefixPaddingMs: 200, silenceDurationMs: 900 }, activityHandling: ActivityHandling.START_OF_ACTIVITY_INTERRUPTS },
+          } : {}),
           speechConfig: { voiceConfig: message.voiceSample
             ? { replicatedVoiceConfig: { voiceSampleAudio: message.voiceSample, mimeType: 'audio/pcm;rate=24000' } }
             : { prebuiltVoiceConfig: { voiceName: message.voice } } },
