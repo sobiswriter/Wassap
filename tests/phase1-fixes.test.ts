@@ -127,15 +127,20 @@ test('1A: non-voice_ replicated Cloud IDs treat as custom voice, fall back clean
   assert.ok(typeof ttsHandler === 'function');
 });
 
-test('1B: outgoing voice caption separation & vocal tag modifiers match transcript cleaner', () => {
+test('1B: outgoing voice caption moves into RLI dropdown & vocal tag modifiers match transcript cleaner', () => {
   assert.equal(cleanSpokenTranscript('Wait (laughs softly) no way!'), 'Wait no way!');
   assert.equal(convertToGeminiVocalTags('Wait (laughs softly) no way!'), 'Wait <laugh> no way!');
   assert.equal(convertToGeminiVocalTags('[sighs quietly] okay fine.'), '<sigh> okay fine.');
 
-  // Verify ChatWindow passes only audioTranscript for outgoing (isMe) messages and shows caption text
+  // Verify ChatWindow passes only audioTranscript for outgoing (isMe) messages, passes text as RLI, and hides open voice text
   const chatWindowSrc = readFileSync('components/ChatWindow.tsx', 'utf8');
   assert.match(chatWindowSrc, /transcript=\{isMe \? message\.audioTranscript : \(message\.audioTranscript \|\| message\.text\)\}/);
-  assert.match(chatWindowSrc, /message\.text && \(isMe \|\| message\.attachment\?\.type !== 'audio'\)/);
+  assert.match(chatWindowSrc, /rli=\{isMe \? message\.text : undefined\}/);
+  assert.match(chatWindowSrc, /const isVoiceBubble = message\.attachment\?\.type === 'audio' \|\| hasVoice;/);
+
+  const playerSrc = readFileSync('components/VoiceNotePlayer.tsx', 'utf8');
+  assert.match(playerSrc, />RLI</);
+  assert.match(playerSrc, /Role play instructions/);
 });
 
 test('1C: diaries & recollections use gemini-helium, extend context windows, fallback cleanly, and batch large multi-day logs for Vercel Hobby', async () => {

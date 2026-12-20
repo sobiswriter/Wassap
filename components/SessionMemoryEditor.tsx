@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Brain,
   MapPin,
@@ -29,6 +29,7 @@ import type {
 } from '../types';
 import { getAppDateKey } from '../utils/dates';
 import {
+  ACTIVE_MAX_EVENT_TILES,
   ACTIVE_SYNC_MIN_MESSAGES,
   appendTimelineStep,
   applyLocalSessionUpdate,
@@ -126,6 +127,11 @@ export const SessionMemoryEditor: React.FC<SessionMemoryEditorProps> = ({
   );
   const [viewMode, setViewMode] = useState<'structured' | 'edit'>('structured');
   const [savedNotice, setSavedNotice] = useState(false);
+  const [newTileText, setNewTileText] = useState('');
+  const isDirtyRef = useRef(false);
+  const lastChatIdRef = useRef(chat.id);
+  const savedNoticeTimerRef = useRef<number | null>(null);
+  const markDirty = () => { isDirtyRef.current = true; };
 
   // Foreground manual run & AI sync tester state
   const [showTester, setShowTester] = useState(false);
@@ -141,9 +147,26 @@ export const SessionMemoryEditor: React.FC<SessionMemoryEditorProps> = ({
     setTestReport(null);
     setManualSyncStatus(null);
     setYesterdayDigestStatus(null);
+    setNewTileText('');
+    isDirtyRef.current = false;
+    setSavedNotice(false);
+    if (savedNoticeTimerRef.current !== null) {
+      window.clearTimeout(savedNoticeTimerRef.current);
+      savedNoticeTimerRef.current = null;
+    }
   }, [chat.id]);
 
+  useEffect(() => () => {
+    if (savedNoticeTimerRef.current !== null) {
+      window.clearTimeout(savedNoticeTimerRef.current);
+      savedNoticeTimerRef.current = null;
+    }
+  }, []);
+
   useEffect(() => {
+    const chatSwitched = lastChatIdRef.current !== chat.id;
+    lastChatIdRef.current = chat.id;
+    if (!chatSwitched && isDirtyRef.current) return;
     const fresh = rolloverSessionMemory(chat.sessionMemory, todayDate).memory;
     const parsedFresh = parseStructuredMemoryDoc(fresh.activeMemoryDoc);
     setLocation(fresh.currentLocation || parsedFresh.location || '');
@@ -154,7 +177,7 @@ export const SessionMemoryEditor: React.FC<SessionMemoryEditorProps> = ({
     setNotedInfoText(parsedFresh.notedInfo.join('\n'));
     setYesterdaySummary(fresh.yesterdaySummary || '');
     setPendingTransition(fresh.pendingTransition);
-    setSavedNotice(false);
+    if (chatSwitched) setSavedNotice(false);
   }, [chat.id, chat.sessionMemory, todayDate]);
 
   const draftStructuredDoc = useMemo(
@@ -171,6 +194,7 @@ export const SessionMemoryEditor: React.FC<SessionMemoryEditorProps> = ({
   );
 
   const syncDraftFromMemory = (nextMemory: SessionMemoryState) => {
+    isDirtyRef.current = false;
     const parsed = parseStructuredMemoryDoc(nextMemory.activeMemoryDoc);
     setLocation(nextMemory.currentLocation || parsed.location || '');
     setCompany(nextMemory.currentCompany || parsed.company || '');
@@ -205,9 +229,9 @@ export const SessionMemoryEditor: React.FC<SessionMemoryEditorProps> = ({
     const nextLoc = (overrides?.location ?? location).trim();
     const nextComp = (overrides?.company ?? company).trim();
     const nextVibe = (overrides?.vibe ?? vibe).trim();
-    const parsedTimeline = (overrides?.timelineLines ?? linesToArray(timelineText)).slice(-12);
-    const parsedPlans = (overrides?.plansLines ?? linesToArray(plansText)).slice(0, 8);
-    const parsedNoted = (overrides?.notedLines ?? linesToArray(notedInfoText)).slice(0, 10);
+    const parsedTimeline = (overrides?.timelineLines ?? linesToArray(timelineText)).slice(-ACTIVE_MAX_EVENT_TILES);
+    const parsedPlans = (overrides?.plansLines ?? linesToArray(plansText)).slice(0, 10);
+    const parsedNoted = (overrides?.notedLines ?? linesToArray(notedInfoText)).slice(0, 14);
 
     const nextActiveDoc = (
       overrides?.activeMemoryDoc ??
@@ -260,9 +284,21 @@ export const SessionMemoryEditor: React.FC<SessionMemoryEditorProps> = ({
       updatedAt: nowIso,
     };
 
+    isDirtyRef.current = false;
+    setLocation(nextLoc);
+    setCompany(nextComp);
+    setVibe(nextVibe);
+    setTimelineText(parsedTimeline.join('\n'));
+    setPlansText(parsedPlans.join('\n'));
+    setNotedInfoText(parsedNoted.join('\n'));
+    setYesterdaySummary(nextYesterday);
     onSaveSessionMemory(chat.id, updated);
     setSavedNotice(true);
-    window.setTimeout(() => setSavedNotice(false), 2200);
+    if (savedNoticeTimerRef.current !== null) window.clearTimeout(savedNoticeTimerRef.current);
+    savedNoticeTimerRef.current = window.setTimeout(() => {
+      savedNoticeTimerRef.current = null;
+      setSavedNotice(false);
+    }, 2200);
   };
 
   const handleManualActiveSync = async () => {
@@ -632,7 +668,7 @@ export const SessionMemoryEditor: React.FC<SessionMemoryEditorProps> = ({
             <input
               type="text"
               value={location}
-              onChange={(e) => setLocation(e.target.value)}
+              onChange={(e) => { markDirty(); setLocation(e.target.value); }}
               placeholder="e.g. Cafe near college, My apartment"
               maxLength={80}
               className="w-full min-h-[38px] bg-[#f0f2f5]/70 dark:bg-[#202c33]/70 border app-border focus:border-[#00a884] rounded-lg px-2.5 py-1.5 text-[calc(var(--msg-font-size)-1.5px)] text-primary outline-none"
@@ -645,7 +681,7 @@ export const SessionMemoryEditor: React.FC<SessionMemoryEditorProps> = ({
             <input
               type="text"
               value={company}
-              onChange={(e) => setCompany(e.target.value)}
+              onChange={(e) => { markDirty(); setCompany(e.target.value); }}
               placeholder="e.g. With you (in person), Alone"
               maxLength={80}
               className="w-full min-h-[38px] bg-[#f0f2f5]/70 dark:bg-[#202c33]/70 border app-border focus:border-[#00a884] rounded-lg px-2.5 py-1.5 text-[calc(var(--msg-font-size)-1.5px)] text-primary outline-none"
@@ -659,7 +695,7 @@ export const SessionMemoryEditor: React.FC<SessionMemoryEditorProps> = ({
           <input
             type="text"
             value={vibe}
-            onChange={(e) => setVibe(e.target.value)}
+            onChange={(e) => { markDirty(); setVibe(e.target.value); }}
             placeholder="e.g. Late afternoon coffee & study catch-up"
             maxLength={90}
             className="w-full min-h-[36px] bg-[#f0f2f5]/70 dark:bg-[#202c33]/70 border app-border focus:border-[#00a884] rounded-lg px-2.5 py-1 text-[calc(var(--msg-font-size)-1.5px)] text-primary outline-none"
@@ -705,90 +741,175 @@ export const SessionMemoryEditor: React.FC<SessionMemoryEditorProps> = ({
         </div>
 
         {viewMode === 'structured' ? (
-          hasAnyStructuredContent ? (
-            <div className="space-y-2.5 text-xs">
-              {currentEventsList.length > 0 && (
-                <div className="space-y-1">
-                  <div className="text-[10px] font-semibold uppercase tracking-wider text-secondary">
-                    ## Events Today
-                  </div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {currentEventsList.map((step, idx) => (
-                      <span
-                        key={idx}
-                        className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-[#f0f2f5] dark:bg-[#202c33] border app-border text-[11px] text-primary break-words"
-                      >
-                        <span className="text-[10px] font-semibold text-[#00a884]">{idx + 1}.</span>
-                        <span>{step}</span>
-                      </span>
-                    ))}
-                  </div>
+          <div className="space-y-2.5 text-xs">
+            <div className="space-y-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-1.5">
+                <div className="text-[10px] font-semibold uppercase tracking-wider text-secondary">
+                  ## Events Today
                 </div>
+                <span
+                  data-testid="active-events-tile-count"
+                  className={`text-[10px] font-semibold px-1.5 py-0.5 rounded-full ${
+                    currentEventsList.length >= ACTIVE_MAX_EVENT_TILES
+                      ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
+                      : 'bg-[#00a884]/12 text-[#00a884]'
+                  }`}
+                >
+                  {currentEventsList.length} / {ACTIVE_MAX_EVENT_TILES} tiles
+                  {currentEventsList.length >= ACTIVE_MAX_EVENT_TILES ? ' · Recomposes on sync' : ''}
+                </span>
+              </div>
+
+              {currentEventsList.length > 0 ? (
+                <div className="flex flex-wrap gap-1.5">
+                  {currentEventsList.map((step, idx) => (
+                    <span
+                      key={`${idx}-${step}`}
+                      className="inline-flex items-center gap-1 pl-2 pr-1 py-1 rounded-md bg-[#f0f2f5] dark:bg-[#202c33] border app-border text-[11px] text-primary break-words max-w-full"
+                    >
+                      <span className="text-[10px] font-semibold text-[#00a884] shrink-0">{idx + 1}.</span>
+                      <span className="break-words">{step}</span>
+                      <button
+                        type="button"
+                        aria-label={`Remove event tile ${idx + 1}`}
+                        title="Remove event tile"
+                        onClick={() => {
+                          const next = currentEventsList.filter((_, i) => i !== idx);
+                          handleSave({ timelineLines: next });
+                        }}
+                        className="p-0.5 rounded hover:bg-red-500/15 text-secondary hover:text-red-500 shrink-0 transition-colors"
+                      >
+                        <X size={11} />
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-[11px] text-secondary py-0.5 leading-relaxed">
+                  No event tiles yet for Today. Tap <strong className="text-primary font-medium">Update Active</strong> or let the 20+ msg quiet AI pipeline build them incrementally (up to {ACTIVE_MAX_EVENT_TILES} tiles).
+                </p>
               )}
 
-              {currentPlansList.length > 0 && (
-                <div className="space-y-1">
-                  <div className="text-[10px] font-semibold uppercase tracking-wider text-secondary">
-                    ## Plans &amp; Open Threads
-                  </div>
-                  <ul className="space-y-1">
-                    {currentPlansList.map((plan, idx) => (
-                      <li
-                        key={idx}
-                        className="flex items-start gap-1.5 px-2 py-1 rounded-md bg-amber-500/10 border border-amber-500/20 text-[11px] text-primary break-words"
-                      >
+              <div className="flex items-center gap-1.5 pt-0.5">
+                <input
+                  type="text"
+                  value={newTileText}
+                  onChange={(e) => setNewTileText(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      const clean = newTileText.trim();
+                      if (!clean) return;
+                      const next = appendTimelineStep(currentEventsList, clean);
+                      setNewTileText('');
+                      handleSave({ timelineLines: next });
+                    }
+                  }}
+                  placeholder="Add an event tile (e.g. Grabbed chai after class)"
+                  maxLength={95}
+                  className="flex-1 min-w-0 min-h-[34px] bg-[#f0f2f5]/70 dark:bg-[#202c33]/70 border app-border focus:border-[#00a884] rounded-lg px-2.5 py-1 text-[11px] text-primary outline-none"
+                />
+                <button
+                  type="button"
+                  disabled={!newTileText.trim()}
+                  onClick={() => {
+                    const clean = newTileText.trim();
+                    if (!clean) return;
+                    const next = appendTimelineStep(currentEventsList, clean);
+                    setNewTileText('');
+                    handleSave({ timelineLines: next });
+                  }}
+                  className="min-h-[34px] px-2.5 rounded-lg bg-[#00a884]/15 hover:bg-[#00a884]/25 text-[#00a884] text-[11px] font-semibold disabled:opacity-40 transition-colors shrink-0"
+                >
+                  + Tile
+                </button>
+              </div>
+            </div>
+
+            {currentPlansList.length > 0 && (
+              <div className="space-y-1">
+                <div className="text-[10px] font-semibold uppercase tracking-wider text-secondary">
+                  ## Plans &amp; Open Threads
+                </div>
+                <ul className="space-y-1">
+                  {currentPlansList.map((plan, idx) => (
+                    <li
+                      key={`${idx}-${plan}`}
+                      className="flex items-start justify-between gap-1.5 px-2 py-1 rounded-md bg-amber-500/10 border border-amber-500/20 text-[11px] text-primary break-words"
+                    >
+                      <span className="flex items-start gap-1.5 min-w-0">
                         <ArrowRight size={11} className="text-amber-500 shrink-0 mt-0.5" />
-                        <span>{plan}</span>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              )}
+                        <span className="break-words">{plan}</span>
+                      </span>
+                      <button
+                        type="button"
+                        aria-label={`Remove plan ${idx + 1}`}
+                        onClick={() => handleSave({ plansLines: currentPlansList.filter((_, i) => i !== idx) })}
+                        className="p-0.5 rounded hover:bg-red-500/15 text-secondary hover:text-red-500 shrink-0 transition-colors"
+                      >
+                        <X size={11} />
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
 
-              {currentNotedList.length > 0 && (
-                <div className="space-y-1">
-                  <div className="text-[10px] font-semibold uppercase tracking-wider text-secondary">
-                    ## Noted Info (Feeds AI &amp; Passive Memory)
-                  </div>
-                  <ul className="space-y-1">
-                    {currentNotedList.map((entry, idx) => {
-                      const { tag, body } = splitTagPrefix(entry);
-                      const tagStyle = tag
-                        ? NOTED_TAG_STYLES[tag.toLowerCase()] || 'bg-black/10 dark:bg-white/10 text-primary'
-                        : '';
-                      return (
-                        <li
-                          key={idx}
-                          className="flex flex-wrap items-center gap-1.5 px-2 py-1 rounded-md bg-[#f0f2f5] dark:bg-[#202c33] border app-border text-[11px] text-primary break-words"
-                        >
+            {currentNotedList.length > 0 && (
+              <div className="space-y-1">
+                <div className="text-[10px] font-semibold uppercase tracking-wider text-secondary">
+                  ## Noted Info (Feeds AI &amp; Passive Memory)
+                </div>
+                <ul className="space-y-1">
+                  {currentNotedList.map((entry, idx) => {
+                    const { tag, body } = splitTagPrefix(entry);
+                    const tagStyle = tag
+                      ? NOTED_TAG_STYLES[tag.toLowerCase()] || 'bg-black/10 dark:bg-white/10 text-primary'
+                      : '';
+                    return (
+                      <li
+                        key={`${idx}-${entry}`}
+                        className="flex items-center justify-between gap-1.5 px-2 py-1 rounded-md bg-[#f0f2f5] dark:bg-[#202c33] border app-border text-[11px] text-primary break-words"
+                      >
+                        <span className="flex flex-wrap items-center gap-1.5 min-w-0">
                           {tag && (
                             <span className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-semibold uppercase ${tagStyle}`}>
                               <Tag size={9} />
                               {tag}
                             </span>
                           )}
-                          <span>{body}</span>
-                        </li>
-                      );
-                    })}
-                  </ul>
-                </div>
-              )}
-            </div>
-          ) : (
-            <p className="text-[11px] text-secondary py-1 leading-relaxed">
-              No structured beats logged yet for Today. Tap <strong className="text-primary font-medium">Update Active</strong> to generate <code className="font-mono">memory.md</code> immediately, or let the 20-msg quiet AI pipeline capture it automatically.
-            </p>
-          )
+                          <span className="break-words">{body}</span>
+                        </span>
+                        <button
+                          type="button"
+                          aria-label={`Remove noted info ${idx + 1}`}
+                          onClick={() => handleSave({ notedLines: currentNotedList.filter((_, i) => i !== idx) })}
+                          className="p-0.5 rounded hover:bg-red-500/15 text-secondary hover:text-red-500 shrink-0 transition-colors"
+                        >
+                          <X size={11} />
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
+            )}
+
+            {!hasAnyStructuredContent && (
+              <p className="text-[10.5px] text-secondary leading-snug">
+                Switch to <strong className="text-primary font-medium">Edit Sections</strong> anytime to edit Events, Plans, or Noted Info in bulk.
+              </p>
+            )}
+          </div>
         ) : (
           <div className="space-y-2.5">
             <div>
               <label className="text-[11px] font-semibold uppercase tracking-wider text-secondary block mb-1">
-                ## Events Today — One step per line
+                ## Events Today ({currentEventsList.length}/{ACTIVE_MAX_EVENT_TILES} tiles) — One step per line
               </label>
               <textarea
                 value={timelineText}
-                onChange={(e) => setTimelineText(e.target.value)}
+                onChange={(e) => { markDirty(); setTimelineText(e.target.value); }}
                 rows={3}
                 placeholder={'Texted about breakfast\nWent to college\nAt cafe studying together'}
                 className="w-full bg-[#f0f2f5]/70 dark:bg-[#202c33]/70 border app-border focus:border-[#00a884] rounded-lg p-2 text-[calc(var(--msg-font-size)-1.5px)] text-primary outline-none resize-y"
@@ -801,7 +922,7 @@ export const SessionMemoryEditor: React.FC<SessionMemoryEditorProps> = ({
               </label>
               <textarea
                 value={plansText}
-                onChange={(e) => setPlansText(e.target.value)}
+                onChange={(e) => { markDirty(); setPlansText(e.target.value); }}
                 rows={2}
                 placeholder={'Call tonight at 9 PM\nFinish assignment before dinner'}
                 className="w-full bg-[#f0f2f5]/70 dark:bg-[#202c33]/70 border app-border focus:border-[#00a884] rounded-lg p-2 text-[calc(var(--msg-font-size)-1.5px)] text-primary outline-none resize-y"
@@ -814,7 +935,7 @@ export const SessionMemoryEditor: React.FC<SessionMemoryEditorProps> = ({
               </label>
               <textarea
                 value={notedInfoText}
-                onChange={(e) => setNotedInfoText(e.target.value)}
+                onChange={(e) => { markDirty(); setNotedInfoText(e.target.value); }}
                 rows={3}
                 placeholder={'[Preference] Drinks iced Americano\n[Date] Organic chemistry quiz Friday\n[Habit] Studies late after 10 PM'}
                 className="w-full bg-[#f0f2f5]/70 dark:bg-[#202c33]/70 border app-border focus:border-[#00a884] rounded-lg p-2 text-[calc(var(--msg-font-size)-1.5px)] text-primary outline-none resize-y font-mono text-[11px]"
@@ -867,8 +988,8 @@ export const SessionMemoryEditor: React.FC<SessionMemoryEditorProps> = ({
         </div>
         <textarea
           value={yesterdaySummary}
-          onChange={(e) => setYesterdaySummary(e.target.value)}
-          rows={2}
+          onChange={(e) => { markDirty(); setYesterdaySummary(e.target.value); }}
+          rows={3}
           placeholder="Automatic end-of-day summary appears here after a day rolls over (or enter manually)."
           className="w-full bg-white dark:bg-[#111b21] border app-border focus:border-[#00a884] rounded-lg p-2 text-[calc(var(--msg-font-size)-1.5px)] text-primary outline-none resize-none"
         />

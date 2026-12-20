@@ -321,29 +321,54 @@ export async function prepareAudioForTransmission(options: {
   audioDataUrl: string;
   fileName?: string;
   textHint?: string;
+  durationSecHint?: number;
   forceTranscribe?: boolean;
 }): Promise<PreparedAudioPlan> {
-  const { audioDataUrl, fileName, textHint, forceTranscribe } = options;
+  const { audioDataUrl, fileName, textHint, durationSecHint, forceTranscribe } = options;
   const parsed = parseAudioDataUrl(audioDataUrl);
   const mimeType = parsed?.mimeType || 'audio/webm';
+  const cleanName = (fileName || '').trim();
+  const isUploadedAudioFile = Boolean(cleanName) && !/^Voice Note(?:\s*\(\+\s*System Sound\))?$/i.test(cleanName);
   const isMusic = isLikelyMusicOrSongAttachment(fileName, textHint);
   const base64Len = parsed ? parsed.base64.length : audioDataUrl.length;
+  const hasKnownShortDuration =
+    typeof durationSecHint === 'number' &&
+    Number.isFinite(durationSecHint) &&
+    durationSecHint > 0 &&
+    durationSecHint <= DIRECT_AUDIO_MAX_SECONDS;
 
-  // Fast native zero-decode path for compact voice notes (< ~35s-60s depending on bitrate)
-  if (!forceTranscribe && !isMusic && base64Len <= DIRECT_FAST_PASS_BASE64_CHARS) {
+  // Hard cost & latency guard: voice notes <= 1.5 min (90s) ALWAYS stay in-house ($0 transcription),
+  // even when roleplay captions mention words like "song" or during automatic retry recovery.
+  if (hasKnownShortDuration && base64Len <= DIRECT_FAST_PASS_BASE64_CHARS) {
     return {
       mode: 'direct',
-      isMusic: false,
+      durationSec: durationSecHint,
+      isMusic,
       audioDataUrl,
     };
   }
 
-  const decodedPlan = await decodeAndResampleForPlan(audioDataUrl, base64Len, mimeType, forceTranscribe);
+  // Fast native zero-decode path for compact voice notes (< ~35s-60s depending on bitrate)
+  if (!forceTranscribe && (!isMusic || !isUploadedAudioFile) && base64Len <= DIRECT_FAST_PASS_BASE64_CHARS) {
+    return {
+      mode: 'direct',
+      durationSec: durationSecHint,
+      isMusic,
+      audioDataUrl,
+    };
+  }
+
+  const decodedPlan = await decodeAndResampleForPlan(
+    audioDataUrl,
+    base64Len,
+    mimeType,
+    hasKnownShortDuration ? false : forceTranscribe
+  );
   if (decodedPlan) {
     const { samples, durationSec, sampleRate, keepOriginal } = decodedPlan;
 
     // <= 1.5 minutes (90s): always handle completely in-house with zero transcription API calls
-    if (!forceTranscribe && durationSec <= DIRECT_AUDIO_MAX_SECONDS) {
+    if (durationSec <= DIRECT_AUDIO_MAX_SECONDS && (!forceTranscribe || !isUploadedAudioFile)) {
       if (keepOriginal) {
         return {
           mode: 'direct',
@@ -365,7 +390,7 @@ export async function prepareAudioForTransmission(options: {
       }
     }
 
-    if (samples) {
+    if (samples && (durationSec > DIRECT_AUDIO_MAX_SECONDS || (forceTranscribe && isUploadedAudioFile))) {
       const chunks = sliceMonoSamplesIntoWavChunks(samples, sampleRate);
       const songHighlight = isMusic ? extractSongHighlightSnippet(samples, sampleRate) : undefined;
       return {
@@ -376,19 +401,46 @@ export async function prepareAudioForTransmission(options: {
         songHighlightDataUrl: songHighlight?.dataUrl,
       };
     }
+
+    if (durationSec <= DIRECT_AUDIO_MAX_SECONDS) {
+      return {
+        mode: 'direct',
+        durationSec,
+        isMusic,
+        audioDataUrl,
+      };
+    }
   }
 
   // Fallback when Web Audio decoding isn't available (e.g. Node unit tests or unsupported container)
+  if (hasKnownShortDuration) {
+    if (base64Len <= 2_100_000) {
+      return {
+        mode: 'direct',
+        durationSec: durationSecHint,
+        isMusic,
+        audioDataUrl,
+      };
+    }
+    return {
+      mode: 'too-large',
+      durationSec: durationSecHint,
+      isMusic,
+      error: 'This short voice note is too large to send directly without transcribing.',
+    };
+  }
   if (!forceTranscribe && base64Len <= 2_100_000) {
     return {
       mode: 'direct',
+      durationSec: durationSecHint,
       isMusic,
       audioDataUrl,
     };
   }
-  if (base64Len <= 3_400_000) {
+  if (base64Len <= 3_400_000 && (!hasKnownShortDuration)) {
     return {
       mode: 'transcribe',
+      durationSec: durationSecHint,
       isMusic,
       chunks: [{ dataUrl: audioDataUrl, mimeType, startSec: 0, endSec: 0 }],
     };

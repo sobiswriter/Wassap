@@ -362,38 +362,57 @@ CRITICAL GUARDRAIL: Accept the user's edited state as ground truth. Only incorpo
     return `${who}${time}: ${(m.text || '').slice(0, 280)}`;
   }).join('\n');
 
+  const existingTiles = Array.isArray(memory.todayTimeline) && memory.todayTimeline.length > 0
+    ? memory.todayTimeline
+    : (previousDoc
+        ? (previousDoc.match(/##\s*EVENTS?[\s\S]*?(?=\n##\s|$)/i)?.[0] || '')
+            .split('\n')
+            .slice(1)
+            .map(l => l.replace(/^\s*(?:[-*•]+|\d+[.)])\s*/, '').trim())
+            .filter(Boolean)
+        : []);
+  const tileCount = existingTiles.length;
+  const maxTiles = 25;
+  const compressionHint = tileCount >= maxTiles
+    ? `CAPACITY FULL (${tileCount}/${maxTiles} tiles): You MUST recompose and condense related earlier tiles cleanly so ALL earlier major beats PLUS the new events fit within <= ${maxTiles} tiles.`
+    : `CURRENT CAPACITY (${tileCount}/${maxTiles} tiles): Keep ALL existing tiles intact and append only genuinely new event tiles (~3–6 tiles for a 20+ message batch, fewer if chatter stayed on one topic). Only compress/recompose older tiles if total would exceed ${maxTiles}.`;
+
   return `You are updating the structured incremental Active Memory file (memory.md) for "${personaName}" & "${companionName}" for Today (${memory.todayDate}${memory.yesterdayDate ? `; Yesterday ${memory.yesterdayDate} is handled separately` : ''}).
 NEVER assume full chat history is shown — you ONLY receive the prior Active Memory snapshot up to the last checkpoint PLUS the new unsynced messages since that checkpoint.
 ${userCorrectionBlock}
 
 EXISTING ACTIVE MEMORY FILE (up to last checkpoint):
 ${previousDoc || '(Fresh day — build initial structured memory.md from scene & new messages below)'}
-State: Location=${JSON.stringify(memory.currentLocation)} | Company=${JSON.stringify(memory.currentCompany)} | Pending=${JSON.stringify(memory.pendingTransition || null)} | Timeline=${JSON.stringify(memory.todayTimeline)}
+State: Location=${JSON.stringify(memory.currentLocation)} | Company=${JSON.stringify(memory.currentCompany)} | Pending=${JSON.stringify(memory.pendingTransition || null)} | Timeline=${JSON.stringify(existingTiles)}
 
 NEW MESSAGES SINCE LAST CHECKPOINT (${(deltaMessages || []).length} msgs, chronological):
 ${formattedDelta || '(No new text)'}
 
-RULES FOR ACTIVE MEMORY (STRUCTURED, CRISP, NON-BLOATED):
+RULES FOR STRUCTURED ACTIVE MEMORY (CRISP, SCANNABLE BY AI, NON-BLOATED):
 1. STRICT EVIDENCE PRIORITY: Determine updates first from (1) ${companionName} (USER) & [EVENT] entries; if undetermined, check (2) ${personaName} (PERSONA); otherwise keep existing Active Memory.
 2. TWO-STAGE LOCATION VERDICT (DO NOT TELEPORT ON MERE PROPOSALS):
    - Proposal ("let's go to X") -> keep currentLocation, set "pendingTransition": {"destination":"...","proposedBy":"me","turnsObserved":1}.
    - Existing pendingTransition -> clear if declined, promote ONLY on confirmed arrival or 2-3 unopposed turns.
    - Explicit arrival ("we're at X") -> update currentLocation & set pendingTransition: null.
-3. ACCUMULATION RULE (DO NOT ERASE EARLIER DAY EVENTS): Keep "todayTimeline" as chronological 3-8 word event chips (up to 24 items covering Morning -> Afternoon -> Evening -> Night). NEVER discard earlier activities from today when a new 20-message batch arrives — merge only exact duplicate chatter on the same beat and append all new activities chronologically so the entire day stays complete for Yesterday Freeze & Passive Memory.
-4. "activeMemoryDoc": ALWAYS output clean structured Markdown (under 2600 chars total) preserving earlier retained sections + newly added beats using these exact section headings so both live conversation AI and long-term Passive Memory can retrieve context instantly:
+3. 25-TILE INCREMENTAL RULE (DO NOT FORCE-FILL; DO NOT DROP NEW OR OLD EVENTS):
+   - ${compressionHint}
+   - Each tile is a concise 3–10 word chronological activity title (e.g. "Woke up and had breakfast", "Arrived at college campus", "Grabbed iced coffee at cafe").
+   - "todayTimeline" and "## EVENTS" bullets MUST match identically (maximum ${maxTiles} tiles total).
+   - Do NOT invent filler tiles just to reach ${maxTiles}.
+4. "activeMemoryDoc": ALWAYS output clean structured Markdown (under 4200 chars total) preserving earlier retained sections + newly added beats using these exact section headings so both live conversation AI and long-term Passive Memory can retrieve context instantly:
    ## SCENE
    - Location: <updated currentLocation>
    - Company: <updated currentCompany>
    - Vibe: <short present mood/activity phrase>
 
    ## EVENTS
-   - <chronological 3-12 word event beats keeping ALL earlier retained day activities + new turns (up to 18 bullets across the whole day)>
+   - <chronological 3–10 word event tiles matching todayTimeline exactly; up to ${maxTiles} tiles total>
 
    ## PLANS & OPEN THREADS
-   - <unresolved plans, promises, or topics mentioned today; drop completed ones (write "- None" only if none)>
+   - <unresolved plans, promises, or topics mentioned today; update naturally as context evolves and drop completed/cancelled ones (write "- None" only if none)>
 
    ## NOTED INFO
-   - [<Category: Preference|Habit|Fact|Date|Promise|Milestone>] <concise durable detail retained from earlier today or newly learned; write "- None" only if nothing notable>
+   - [<Category: Preference|Habit|Fact|Date|Promise|Milestone>] <concise worthwhile detail to feed long-term Passive Memory, retained from earlier today or newly discovered; write "- None" only if nothing notable>
 5. Do NOT overwrite "yesterdaySummary". Return STRICT valid JSON only, no markdown fences:
 {"currentLocation":"...","currentCompany":"...","pendingTransition":null,"todayTimeline":["..."],"activeMemoryDoc":"..."}`;
 }
@@ -439,7 +458,7 @@ INSTRUCTIONS:
 2. "endingLocation": Short label where Yesterday ended (User's cues first).
 3. "endingCompany": Short label ("With ${companionName} (together)" / "Alone (texting)").
 4. "pendingPlans": 0-4 ultra-brief unresolved plans carried into Today (e.g. "Call at 8 PM", "Biology exam today").
-5. "yesterdayActiveDoc": Produce clean structured Markdown for Yesterday (under 2200 chars) preserving Yesterday's complete activity sequence and details using sections ## SCENE, ## EVENTS (up to 18 chronological beats), ## PLANS & OPEN THREADS, and ## NOTED INFO (with [Preference|Habit|Fact|Date|Promise|Milestone] bullets) so live chat & Passive Relationship Memory can retrieve yesterday's key details immediately.
+5. "yesterdayActiveDoc": Produce clean structured Markdown for Yesterday (under 3600 chars) preserving Yesterday's complete activity sequence and details using sections ## SCENE, ## EVENTS (up to 25 chronological tiles), ## PLANS & OPEN THREADS, and ## NOTED INFO (with [Preference|Habit|Fact|Date|Promise|Milestone] bullets) so live chat & Passive Relationship Memory can retrieve yesterday's key details immediately.
 
 Return STRICT valid JSON only, no markdown fences:
 {"yesterdaySummary":"...","endingLocation":"...","endingCompany":"...","pendingPlans":["..."],"yesterdayActiveDoc":"..."}`;

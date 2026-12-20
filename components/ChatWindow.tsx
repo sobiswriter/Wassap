@@ -1115,6 +1115,7 @@ const MessageBubble = React.memo<{
                     seedId={message.id}
                     initialDuration={message.voiceDuration}
                     transcript={isMe ? message.audioTranscript : (message.audioTranscript || message.text)}
+                    rli={isMe ? message.text : undefined}
                     isMe={isMe}
                     avatar={isMe ? undefined : chatAvatar}
                     senderName={isMe ? 'You' : (message.senderName || 'Voice Note')}
@@ -1122,29 +1123,35 @@ const MessageBubble = React.memo<{
                 </div>
               )}
 
-              <div className="px-2 py-1 flex flex-col relative">
-                {message.text && (isMe || message.attachment?.type !== 'audio') && (
-                  <p className={`text-[length:var(--msg-font-size)] text-primary whitespace-pre-wrap break-words leading-[1.35] ${hasAttachment ? 'pt-0.5 pb-1' : 'pb-1'}`}>
-                    {formatMessageText(message.text)}
-                    {'\u200B'}
-                    <span
-                      className="inline-block select-none pointer-events-none"
-                      style={{ width: `${(isMe ? 62 : 42) + (message.isStarred ? 14 : 0)}px`, height: '14px' }}
-                      aria-hidden="true"
-                    />
-                  </p>
-                )}
+              {(() => {
+                const isVoiceBubble = message.attachment?.type === 'audio' || hasVoice;
+                const showOpenText = Boolean(message.text && !isVoiceBubble);
+                return (
+                  <div className="px-2 py-1 flex flex-col relative">
+                    {showOpenText && (
+                      <p className={`text-[length:var(--msg-font-size)] text-primary whitespace-pre-wrap break-words leading-[1.35] ${hasAttachment ? 'pt-0.5 pb-1' : 'pb-1'}`}>
+                        {formatMessageText(message.text)}
+                        {'\u200B'}
+                        <span
+                          className="inline-block select-none pointer-events-none"
+                          style={{ width: `${(isMe ? 62 : 42) + (message.isStarred ? 14 : 0)}px`, height: '14px' }}
+                          aria-hidden="true"
+                        />
+                      </p>
+                    )}
 
-                <div className={`flex items-center gap-1 self-end ${message.text && (isMe || message.attachment?.type !== 'audio') ? 'absolute bottom-1 right-2' : 'mt-1 mb-0.5 mr-1'}`}>
-                  {message.isStarred && (
-                    <Star size={11} className="text-amber-500 fill-amber-500 shrink-0 inline mr-0.5" />
-                  )}
-                  <span className="text-[calc(var(--msg-font-size)-4.5px)] text-secondary uppercase whitespace-nowrap font-medium">{message.timestamp}</span>
-                  {isMe && (
-                    <MessageDeliveryStatus message={message} onRetry={onRetry} disabled={retryDisabled} />
-                  )}
-                </div>
-              </div>
+                    <div className={`flex items-center gap-1 self-end ${showOpenText ? 'absolute bottom-1 right-2' : 'mt-1 mb-0.5 mr-1'}`}>
+                      {message.isStarred && (
+                        <Star size={11} className="text-amber-500 fill-amber-500 shrink-0 inline mr-0.5" />
+                      )}
+                      <span className="text-[calc(var(--msg-font-size)-4.5px)] text-secondary uppercase whitespace-nowrap font-medium">{message.timestamp}</span>
+                      {isMe && (
+                        <MessageDeliveryStatus message={message} onRetry={onRetry} disabled={retryDisabled} />
+                      )}
+                    </div>
+                  </div>
+                );
+              })()}
             </>
           )}
 

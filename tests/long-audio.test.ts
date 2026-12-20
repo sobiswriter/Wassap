@@ -174,12 +174,22 @@ test('transcribeLongAudio uses gemini-transcribe-1 first, stitches chunks, and f
   }
 });
 
-test('prepareAudioForTransmission takes zero-cost direct path for short audio and recovers from 413 via cached transcript', async () => {
+test('prepareAudioForTransmission takes zero-cost direct path for short audio (even with "song" caption or forceTranscribe) and recovers from 413 via cached transcript', async () => {
   const shortPlan = await prepareAudioForTransmission({
     audioDataUrl: `data:audio/webm;base64,${'A'.repeat(200_000)}`,
     fileName: 'Voice Note',
   });
   assert.equal(shortPlan.mode, 'direct');
+
+  // 39s recorded voice note mentioning "song" in RLI caption must STAY direct ($0 transcription) even if forceTranscribe is passed
+  const shortSongCaptionPlan = await prepareAudioForTransmission({
+    audioDataUrl: `data:audio/webm;base64,${'A'.repeat(350_000)}`,
+    fileName: 'Voice Note',
+    textHint: 'Gives u a lil space and then vibes with the song',
+    durationSecHint: 39,
+    forceTranscribe: true,
+  });
+  assert.equal(shortSongCaptionPlan.mode, 'direct', 'Voice notes <= 90s must never invoke transcription model');
 
   // Simulate Vertex returning 413 when raw binary media is present, then succeeding cleanly once binary stripped to cached transcript
   const calls: any[] = [];

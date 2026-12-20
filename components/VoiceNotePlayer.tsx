@@ -16,6 +16,7 @@ interface VoiceNotePlayerProps {
   seedId?: string;
   initialDuration?: number;
   transcript?: string;
+  rli?: string;
   isMe?: boolean;
   avatar?: string;
   senderName?: string;
@@ -29,6 +30,7 @@ export const VoiceNotePlayer: React.FC<VoiceNotePlayerProps> = ({
   seedId = 'voice',
   initialDuration,
   transcript,
+  rli,
   isMe = false,
   avatar,
   senderName,
@@ -50,6 +52,7 @@ export const VoiceNotePlayer: React.FC<VoiceNotePlayerProps> = ({
   const [duration, setDuration] = useState(validInitialDuration);
   const [playbackRate, setPlaybackRate] = useState<number>(1);
   const [showTranscript, setShowTranscript] = useState(false);
+  const [showRli, setShowRli] = useState(false);
   const [waveform] = useState(() => generateWaveformBars(seedId, 38));
 
   useEffect(() => {
@@ -451,29 +454,80 @@ export const VoiceNotePlayer: React.FC<VoiceNotePlayerProps> = ({
         </div>
       </div>
 
-      {/* Collapsible Transcript Section */}
-      {transcript && transcript.trim().length > 0 && (
-        <div className="mt-2 pt-1.5 border-t border-black/5 dark:border-white/10 w-full">
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              setShowTranscript(!showTranscript);
-            }}
-            className="flex items-center gap-1.5 text-[11px] text-[#00a884] dark:text-[#00a884] font-medium hover:underline focus:outline-none transition-colors"
-          >
-            <FileText size={12} />
-            <span>{showTranscript ? "Hide Transcript" : "View Transcript"}</span>
-            {showTranscript ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
-          </button>
+      {/* Collapsible Transcript & RLI (Role play instructions) Dropdowns */}
+      {(() => {
+        const hasTranscript = Boolean(transcript && transcript.trim().length > 0);
+        const hasRli = Boolean(rli && rli.trim().length > 0);
+        if (!hasTranscript && !hasRli) return null;
+        return (
+          <div className="mt-2 pt-1.5 border-t border-black/5 dark:border-white/10 w-full">
+            <div className="flex flex-wrap items-center gap-3">
+              {hasTranscript && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setShowTranscript(prev => {
+                      const next = !prev;
+                      if (next) setShowRli(false);
+                      return next;
+                    });
+                  }}
+                  onMouseDown={(e) => e.stopPropagation()}
+                  onTouchStart={(e) => e.stopPropagation()}
+                  className={`flex items-center gap-1.5 text-[11px] font-medium hover:underline focus:outline-none transition-colors ${isMe ? 'text-[#007a60] dark:text-[#7ee2c1]' : 'text-[#00a884]'}`}
+                >
+                  <FileText size={12} />
+                  <span>{showTranscript ? "Hide Transcript" : "View Transcript"}</span>
+                  {showTranscript ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+                </button>
+              )}
 
-          {showTranscript && (
-            <div className="mt-1.5 px-3 py-2 bg-black/[0.04] dark:bg-black/25 rounded-lg border border-black/5 dark:border-white/5 text-[calc(var(--msg-font-size)-1px)] text-primary leading-relaxed whitespace-pre-wrap break-words max-h-72 overflow-y-auto custom-scrollbar shadow-inner animate-in fade-in-50 duration-200">
-              {transcript}
+              {hasRli && (
+                <button
+                  type="button"
+                  title="Role play instructions"
+                  aria-label={showRli ? "Hide role play instructions" : "Show role play instructions"}
+                  aria-expanded={showRli}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setShowRli(prev => {
+                      const next = !prev;
+                      if (next) setShowTranscript(false);
+                      return next;
+                    });
+                  }}
+                  onMouseDown={(e) => e.stopPropagation()}
+                  onTouchStart={(e) => e.stopPropagation()}
+                  className={`flex items-center gap-1 text-[11px] font-medium hover:underline focus:outline-none transition-colors ${isMe ? 'text-[#007a60] dark:text-[#7ee2c1]' : 'text-[#00a884]'}`}
+                >
+                  <FileText size={12} />
+                  <span>RLI</span>
+                  {showRli ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+                </button>
+              )}
             </div>
-          )}
-        </div>
-      )}
+
+            {hasTranscript && showTranscript && (
+              <div className="mt-1.5 px-3 py-2 bg-black/[0.04] dark:bg-black/25 rounded-lg border border-black/5 dark:border-white/5 text-[calc(var(--msg-font-size)-1px)] text-primary leading-relaxed whitespace-pre-wrap break-words max-h-72 overflow-y-auto custom-scrollbar shadow-inner animate-in fade-in-50 duration-200">
+                {transcript}
+              </div>
+            )}
+
+            {hasRli && showRli && (
+              <div
+                data-testid="voice-rli-panel"
+                className="mt-1.5 px-3 py-2 bg-black/[0.04] dark:bg-black/25 rounded-lg border border-black/5 dark:border-white/5 text-[calc(var(--msg-font-size)-1px)] text-primary leading-relaxed whitespace-pre-wrap break-words max-h-72 overflow-y-auto custom-scrollbar shadow-inner animate-in fade-in-50 duration-200"
+              >
+                <div className="text-[9.5px] font-semibold uppercase tracking-wider text-secondary mb-0.5">
+                  Role play instructions
+                </div>
+                {rli}
+              </div>
+            )}
+          </div>
+        );
+      })()}
     </div>
   );
 };

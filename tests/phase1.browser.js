@@ -116,8 +116,14 @@ async (page) => {
     await screen.goto(origin, { waitUntil: 'domcontentloaded' });
     await screen.getByRole('button', { name: /^Open chat with Maya\b/ }).click();
 
-    // 1B Check: Outgoing voice note caption does NOT trigger fake "View Transcript", while incoming does
+    // 1B Check: Outgoing voice note caption hides cleanly inside RLI dropdown & does NOT trigger fake "View Transcript", while incoming does
     step = 'voice-caption-check';
+    const rliBtn = screen.getByRole('button', { name: 'Show role play instructions', exact: true });
+    await rliBtn.waitFor();
+    if (await screen.getByText('*you softly wake up to find me sitting next to you*', { exact: false }).count() !== 0) {
+      throw new Error('Expected outgoing voice note RLI caption to start collapsed inside RLI dropdown');
+    }
+    await rliBtn.click();
     await screen.getByText('*you softly wake up to find me sitting next to you*', { exact: false }).waitFor();
     const transcriptButtons = await screen.getByRole('button', { name: /View Transcript/i }).count();
     if (transcriptButtons !== 1) {
@@ -126,7 +132,7 @@ async (page) => {
 
     // 1D Check (Persona Contact Info): Open ProfilePanel -> verify Media, docs & stickers card & Profile picture close-up viewer
     step = 'persona-profile-open';
-    await screen.locator('header').getByText('Maya', { exact: true }).first().click();
+    await screen.locator('.app-header').getByText('Maya', { exact: true }).first().click();
     await screen.getByText('Media, docs & stickers', { exact: true }).waitFor();
     await screen.getByRole('button', { name: /Media \(1\)/ }).waitFor();
     await screen.getByRole('button', { name: /Docs \(1\)/ }).waitFor();

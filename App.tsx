@@ -53,7 +53,7 @@ import { formatDateRangeLabel, getLocalDateKey, getTimeGapAndFrequencyContext, g
 import { ACTIVE_SYNC_COOLDOWN_MS, applyLocalSessionUpdate, buildSessionMemoryContextBlock, mergeAiSessionMemoryResult, mergeYesterdayReviewResult } from './utils/sessionMemory';
 import { buildCombinedRemRecallBlock, buildPermaMemoryContextBlock, curatePassiveMemoryResult, mergePermaMemories, normalizePermaMemoryKey, pruneExpiredTemporaryPermaMemories, shouldRunPassiveConsolidation } from './utils/permaMemory';
 import { cleanSpokenTranscript } from './utils/audio';
-import { prepareAudioForTransmission, buildCachedAudioTranscriptText } from './utils/longAudio';
+import { prepareAudioForTransmission, buildCachedAudioTranscriptText, DIRECT_AUDIO_MAX_SECONDS } from './utils/longAudio';
 import { 
   saveMedia, 
   getMedia, 
@@ -1820,7 +1820,8 @@ const App: React.FC = () => {
         if (opts.runActiveDelta && localResult.shouldArmCooldown && localResult.pendingActiveDelta.length > 0) {
           const chatForActive = chatsRef.current.find(c => c.id === chatId) || initialChat;
           const memoryForActive = chatForActive.sessionMemory || localResult.memory;
-          const lastProcessedId = localResult.pendingActiveDelta.at(-1)?.id || memoryForActive.lastProcessedMessageId;
+          const deltaBatch = localResult.pendingActiveDelta.slice(0, 40);
+          const lastProcessedId = deltaBatch.at(-1)?.id || memoryForActive.lastProcessedMessageId;
           const editMarkerAtStart = memoryForActive.userEditedAt;
 
           const aiResult = await syncSessionMemoryDetailed({
@@ -1832,7 +1833,7 @@ const App: React.FC = () => {
               about: chatForActive.about,
             },
             memory: memoryForActive,
-            deltaMessages: localResult.pendingActiveDelta.map(m => ({
+            deltaMessages: deltaBatch.map(m => ({
               sender: m.sender,
               senderName: m.senderName,
               text: m.text,
@@ -2113,6 +2114,7 @@ CRITICAL RULE: Use this as SUBTLE background context only to influence your mood
         return {
           messageId: m.id,
           audioName: m.voiceAttachment?.name || (m.attachment?.type === 'audio' ? m.attachment?.name : undefined),
+          voiceDuration: m.voiceDuration,
           audioTranscript: m.audioTranscript,
           text,
           sender: m.sender,
@@ -2149,6 +2151,7 @@ CRITICAL RULE: Use this as SUBTLE background context only to influence your mood
       audioDataUrl: activeAudioTarget.audio,
       fileName: activeAudioTarget.audioName,
       textHint: activeAudioTarget.text,
+      durationSecHint: activeAudioTarget.voiceDuration,
       forceTranscribe,
     });
     if (plan.mode === 'too-large') {
@@ -2227,12 +2230,15 @@ CRITICAL RULE: Use this as SUBTLE background context only to influence your mood
       throw new Error('REPLY_UNAVAILABLE');
     }
 
-    if (!latestRawUserAudio.audioTranscript) {
+    const knownDur = latestRawUserAudio.voiceDuration;
+    const isShortVoiceNote =
+      typeof knownDur === 'number' && Number.isFinite(knownDur) && knownDur > 0 && knownDur <= DIRECT_AUDIO_MAX_SECONDS;
+    if (!latestRawUserAudio.audioTranscript && !isShortVoiceNote) {
       const recovered = await prepareLatestUserAudioInHistory(hydratedHistory, chatId, settings, signal, true);
       if (!recovered && typeof latestRawUserAudio.audio === 'string' && latestRawUserAudio.audio.startsWith('data:')) {
         throw new Error('REPLY_UNAVAILABLE');
       }
-    } else {
+    } else if (latestRawUserAudio.audioTranscript) {
       latestRawUserAudio.audio = '[ATTACHED]';
     }
 
@@ -4728,6 +4734,11 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
     if (updates.language !== undefined && 'caches' in window) {
       // Older notification cards and queued worker replies must use the latest saved preference.
       void caches.open('wassap-persona-settings').then(cache => cache.put(`/__persona_language/${encodeURIComponent(activeChatId)}`, new Response(JSON.stringify({ language: updates.language })))).catch(() => {});
+    }
+    if ('sessionMemory' in updates || 'permaMemories' in updates || 'dismissedPermaKeys' in updates) {
+      // Commit memory edits synchronously to chatsRef + localStorage so background syncs or reloads never revert them.
+      commitChatUpdate(prev => prev.map(c => c.id === activeChatId ? { ...c, ...updates } : c));
+      return;
     }
     setChats(prev => prev.map(c => c.id === activeChatId ? { ...c, ...updates } : c));
   };
