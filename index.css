@@ -275,6 +275,11 @@ body { overflow: hidden; overscroll-behavior: none; }
   max-width: min(186px, 52vw);
 }
 
+.media-message-bubble.has-voice {
+  width: min(304px, 86vw) !important;
+  max-width: min(304px, 86vw);
+}
+
 .media-message-bubble .image-wrapper {
   width: 100%;
   border-radius: 11px;
@@ -284,9 +289,13 @@ body { overflow: hidden; overscroll-behavior: none; }
 .media-message-bubble img {
   width: 100%;
   height: auto;
-  max-height: min(295px, 40dvh);
+  max-height: min(320px, 44dvh);
   display: block;
   object-fit: cover;
+}
+
+.media-message-bubble.has-voice img {
+  max-height: min(290px, 40dvh);
 }
 
 .media-message-bubble .caption-text {
@@ -317,6 +326,11 @@ body { overflow: hidden; overscroll-behavior: none; }
 
   .media-message-bubble.is-gif {
     max-width: min(220px, 60%);
+  }
+
+  .media-message-bubble.has-voice {
+    width: min(360px, 78%) !important;
+    max-width: min(360px, 78%);
   }
 
   .media-message-bubble img,

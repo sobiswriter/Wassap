@@ -894,8 +894,8 @@ const MessageBubble = React.memo<{
           onClick={handleBubbleClick}
           className={`${
             isMediaMessage
-              ? `media-message-bubble${isGifMessage ? ' is-gif' : ''}`
-              : (message.attachment?.type === 'audio' ? 'w-auto max-w-[95%] sm:max-w-[88%] md:max-w-[540px] p-1' : 'max-w-[85%] sm:max-w-[75%] p-1')
+              ? `media-message-bubble${isGifMessage ? ' is-gif' : ''}${hasVoice ? ' has-voice' : ''}`
+              : (hasVoice ? 'w-auto max-w-[92%] sm:max-w-[88%] md:max-w-[540px] p-1' : 'max-w-[85%] sm:max-w-[75%] p-1')
           } wa-bubble relative transition-colors duration-200 select-none md:select-auto my-[1px] touch-bubble ${isRecent ? 'animate-bubble-enter' : ''} ${selected ? 'ring-2 ring-[#21c063] scale-[1.01] shadow-md z-30' : ''} ${highlight ? 'ring-2 ring-[#21c063]' : ''} ${!isConsecutive ? (isMe ? 'wa-bubble-tail-me' : 'wa-bubble-tail-other') : ''}`}
           style={{ 
             backgroundColor: isMe ? 'var(--bubble-me)' : 'var(--bubble-other)',
@@ -1049,7 +1049,7 @@ const MessageBubble = React.memo<{
 
               {/* Attached Voice Note directly beneath image inside the same bubble */}
               {hasVoice && (
-                <div className="w-full px-1 pt-1.5 pb-0.5">
+                <div className="w-full min-w-0 px-0.5 pt-1.5 pb-0.5 overflow-hidden">
                   <VoiceNotePlayer
                     src={voiceSrc!}
                     seedId={`${message.id}-attached-voice`}
@@ -1058,6 +1058,7 @@ const MessageBubble = React.memo<{
                     isMe={isMe}
                     avatar={isMe ? undefined : chatAvatar}
                     senderName={isMe ? 'You' : (message.senderName || 'Voice Note')}
+                    compact
                   />
                 </div>
               )}

@@ -1032,104 +1032,131 @@ export const MessageInput: React.FC<MessageInputProps> = ({ onSendMessage, activ
 
       {/* Attachment Preview Area (Staged) */}
       {(stagedAttachment || stagedVoiceNote) && (
-        <div className="bg-[#f0f2f5] dark:bg-[#0b1014] border-t app-border px-4 py-3 flex items-end gap-3 animate-in slide-in-from-bottom-2 duration-300 shadow-inner overflow-x-auto">
-          {/* Staged Image or Document */}
-          {stagedAttachment && (
-            <div className="relative group bg-white dark:bg-[#2a3942] p-2 rounded-xl border app-border shadow-md shrink-0">
-              <button
-                onClick={() => setStagedAttachment(null)}
-                className="absolute -top-2 -right-2 bg-red-500 text-white rounded-full p-1 shadow-lg hover:bg-red-600 transition-colors z-20 active:scale-90"
-                title="Remove attachment"
-              >
-                <X size={15} />
-              </button>
-              {stagedAttachment.type === 'image' && (
-                <div className="relative w-24 h-24 sm:w-28 sm:h-28 overflow-hidden rounded-lg">
-                  <img src={stagedAttachment.data} className="w-full h-full object-cover" alt="preview" />
-                </div>
-              )}
-              {stagedAttachment.type === 'document' && (
-                <div className="w-24 h-24 sm:w-28 sm:h-28 flex flex-col items-center justify-center bg-gray-50 dark:bg-[#0b1014] rounded-lg border app-border p-2">
-                  <FileText className="text-[#7f66ff] mb-2" size={32} />
-                  <span className="text-[11px] text-[#667781] text-center line-clamp-2 w-full leading-tight font-medium">{stagedAttachment.name}</span>
-                </div>
-              )}
+        <div
+          data-testid="staged-attachment-bar"
+          className="bg-[#f0f2f5] dark:bg-[#0b1014] border-t app-border px-3.5 pt-3 pb-2.5 flex flex-col gap-2.5 animate-in slide-in-from-bottom-2 duration-250 shadow-inner overflow-hidden min-w-0"
+        >
+          {/* Header Row */}
+          <div className="flex items-center justify-between gap-2 min-w-0">
+            <div className="flex items-baseline gap-2 min-w-0 flex-1">
+              <span className="text-[12.5px] leading-tight text-primary font-semibold truncate shrink-0">
+                {stagedAttachment && stagedVoiceNote
+                  ? 'Photo + Voice Note'
+                  : stagedAttachment?.type === 'image'
+                    ? (hasStagedAtcTag ? '@atc Reference Photo' : 'Send Photo')
+                    : stagedVoiceNote
+                      ? 'Send Voice Note'
+                      : 'Send Attachment'}
+              </span>
+              <span className="hidden sm:inline text-[11.5px] text-secondary italic truncate min-w-0">
+                {stagedAttachment && stagedVoiceNote
+                  ? 'Voice note and caption attach to this photo'
+                  : stagedAttachment?.type === 'image'
+                    ? (hasStagedAtcTag
+                        ? (hasStagedImgTag ? 'Generates right away & consumes @atc' : 'Stages for your next @img generation')
+                        : 'Add a caption or tag as @atc reference')
+                    : stagedVoiceNote
+                      ? 'Add an optional caption below'
+                      : stagedAttachment?.name}
+              </span>
             </div>
-          )}
+          </div>
 
-          {/* Staged Voice Note */}
-          {stagedVoiceNote && (
-            <div className="relative group bg-white dark:bg-[#2a3942] p-2.5 rounded-xl border app-border shadow-md shrink-0 flex items-center gap-2.5 min-w-[170px] sm:min-w-[200px]">
-              <button
-                onClick={() => setStagedVoiceNote(null)}
-                className="absolute -top-2 -right-2 bg-red-500 text-white rounded-full p-1 shadow-lg hover:bg-red-600 transition-colors z-20 active:scale-90"
-                title="Remove voice note"
-              >
-                <X size={15} />
-              </button>
-              <div className="w-10 h-10 rounded-full bg-[#21c063] flex items-center justify-center text-white shrink-0 shadow-xs">
-                <Mic size={20} />
-              </div>
-              <div className="flex flex-col min-w-0 pr-2">
-                <span className="text-[12px] font-semibold text-primary truncate">{stagedVoiceNote.name || 'Voice Note'}</span>
-                <span className="text-[11px] text-secondary">Audio attached</span>
-              </div>
-            </div>
-          )}
-
-          {/* Title, Helper Description & Mobile @atc / @img Quick Pills */}
-          <div className="ml-1 mb-1 flex flex-col min-w-0 flex-1 gap-1.5">
-            <span className="text-[13px] text-primary font-semibold truncate">
-              {stagedAttachment && stagedVoiceNote
-                ? 'Photo + Voice Note'
-                : stagedAttachment?.type === 'image'
-                  ? (hasStagedAtcTag ? '@atc Reference Photo' : 'Send Photo')
-                  : stagedVoiceNote
-                    ? 'Send Voice Note'
-                    : 'Send Attachment'}
-            </span>
-            <span className="text-[11.5px] text-secondary italic truncate">
-              {stagedAttachment && stagedVoiceNote
-                ? 'Voice note and caption will be attached to this photo'
-                : stagedAttachment?.type === 'image'
-                  ? (hasStagedAtcTag
-                      ? (hasStagedImgTag ? 'Will generate right away & consume @atc' : 'Stages for your next @img generation')
-                      : 'Add caption or tag as @atc reference')
-                  : stagedVoiceNote
-                    ? 'Add an optional caption below'
-                    : stagedAttachment?.name}
-            </span>
-            {stagedAttachment?.type === 'image' && (
-              <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+          {/* Staged Cards Strip (never crushes sideways on 320px/360px phones) */}
+          <div className="flex items-center gap-2.5 min-w-0">
+            {/* Staged Image or Document */}
+            {stagedAttachment && (
+              <div className="relative group bg-white dark:bg-[#2a3942] p-1 rounded-xl border app-border shadow-sm shrink-0">
                 <button
                   type="button"
-                  data-testid="staged-atc-toggle"
-                  onClick={() => toggleCommandTag('@atc')}
-                  className={`min-h-[36px] px-2.5 py-1 rounded-full text-[11.5px] font-medium flex items-center gap-1 transition-all active:scale-95 cursor-pointer ${
-                    hasStagedAtcTag
-                      ? 'bg-[#21c063] text-white shadow-xs'
-                      : 'bg-white dark:bg-[#2a3942] text-primary border app-border hover:border-[#21c063]'
-                  }`}
+                  onClick={() => setStagedAttachment(null)}
+                  className="absolute -top-2 -right-2 w-6 h-6 flex items-center justify-center bg-red-500 text-white rounded-full shadow-md ring-2 ring-[#f0f2f5] dark:ring-[#0b1014] hover:bg-red-600 transition-colors z-20 active:scale-90 cursor-pointer"
+                  title="Remove attachment"
+                  aria-label="Remove attachment"
                 >
-                  {hasStagedAtcTag ? '✓ @atc Ref' : 'Use as @atc ref'}
+                  <X size={13} strokeWidth={2.5} />
                 </button>
-                {hasStagedAtcTag && (
-                  <button
-                    type="button"
-                    data-testid="staged-img-toggle"
-                    onClick={() => toggleCommandTag('@img')}
-                    className={`min-h-[36px] px-2.5 py-1 rounded-full text-[11.5px] font-medium flex items-center gap-1 transition-all active:scale-95 cursor-pointer ${
-                      hasStagedImgTag
-                        ? 'bg-[#0b846d] text-white shadow-xs'
-                        : 'bg-white dark:bg-[#2a3942] text-primary border app-border hover:border-[#21c063]'
-                    }`}
-                  >
-                    {hasStagedImgTag ? '✓ + @img Now' : '+ @img Now'}
-                  </button>
+                {stagedAttachment.type === 'image' && (
+                  <div className="relative w-16 h-16 sm:w-20 sm:h-20 overflow-hidden rounded-lg">
+                    <img src={stagedAttachment.data} className="w-full h-full object-cover" alt="preview" />
+                  </div>
+                )}
+                {stagedAttachment.type === 'document' && (
+                  <div className="w-16 h-16 sm:w-20 sm:h-20 flex flex-col items-center justify-center bg-gray-50 dark:bg-[#0b1014] rounded-lg border app-border p-1.5">
+                    <FileText className="text-[#7f66ff] mb-1" size={24} />
+                    <span className="text-[10px] text-[#667781] text-center line-clamp-2 w-full leading-tight font-medium">{stagedAttachment.name}</span>
+                  </div>
                 )}
               </div>
             )}
+
+            {/* Staged Voice Note */}
+            {stagedVoiceNote && (
+              <div className="relative group bg-white dark:bg-[#2a3942] px-2.5 py-2 rounded-xl border app-border shadow-sm flex-1 min-w-0 max-w-[320px] flex items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setStagedVoiceNote(null)}
+                  className="absolute -top-2 -right-2 w-6 h-6 flex items-center justify-center bg-red-500 text-white rounded-full shadow-md ring-2 ring-[#f0f2f5] dark:ring-[#0b1014] hover:bg-red-600 transition-colors z-20 active:scale-90 cursor-pointer"
+                  title="Remove voice note"
+                  aria-label="Remove voice note"
+                >
+                  <X size={13} strokeWidth={2.5} />
+                </button>
+                <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-full bg-[#21c063] flex items-center justify-center text-white shrink-0 shadow-xs">
+                  <Mic size={18} />
+                </div>
+                <div className="flex flex-col min-w-0 flex-1 pr-1">
+                  <span className="text-[12.5px] font-semibold text-primary truncate">{stagedVoiceNote.name || 'Voice Note'}</span>
+                  <span className="text-[11px] text-secondary truncate">Audio attached</span>
+                </div>
+              </div>
+            )}
+
+            {/* Single Image / Document helper text beside thumbnail */}
+            {stagedAttachment && !stagedVoiceNote && (
+              <div className="flex-1 min-w-0 flex flex-col gap-1 sm:hidden">
+                <span className="text-[11.5px] text-secondary leading-snug line-clamp-2">
+                  {stagedAttachment.type === 'image'
+                    ? (hasStagedAtcTag
+                        ? (hasStagedImgTag ? 'Generates right away & consumes @atc' : 'Stages for your next @img generation')
+                        : 'Add a caption or tag as @atc reference')
+                    : stagedAttachment.name}
+                </span>
+              </div>
+            )}
           </div>
+
+          {/* @atc / @img Quick Pills Row — full width, crisp horizontal pills on all phones */}
+          {stagedAttachment?.type === 'image' && (
+            <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+              <button
+                type="button"
+                data-testid="staged-atc-toggle"
+                onClick={() => toggleCommandTag('@atc')}
+                className={`min-h-[34px] px-3 py-1 rounded-full text-[11.5px] font-medium whitespace-nowrap flex items-center gap-1 transition-all active:scale-95 cursor-pointer ${
+                  hasStagedAtcTag
+                    ? 'bg-[#21c063] text-white shadow-xs'
+                    : 'bg-white dark:bg-[#2a3942] text-primary border app-border hover:border-[#21c063]'
+                }`}
+              >
+                {hasStagedAtcTag ? '✓ @atc Ref' : 'Use as @atc ref'}
+              </button>
+              {hasStagedAtcTag && (
+                <button
+                  type="button"
+                  data-testid="staged-img-toggle"
+                  onClick={() => toggleCommandTag('@img')}
+                  className={`min-h-[34px] px-3 py-1 rounded-full text-[11.5px] font-medium whitespace-nowrap flex items-center gap-1 transition-all active:scale-95 cursor-pointer ${
+                    hasStagedImgTag
+                      ? 'bg-[#0b846d] text-white shadow-xs'
+                      : 'bg-white dark:bg-[#2a3942] text-primary border app-border hover:border-[#21c063]'
+                  }`}
+                >
+                  {hasStagedImgTag ? '✓ + @img Now' : '+ @img Now'}
+                </button>
+              )}
+            </div>
+          )}
         </div>
       )}
 
@@ -1394,10 +1421,10 @@ export const MessageInput: React.FC<MessageInputProps> = ({ onSendMessage, activ
                   <button
                     type="button"
                     onClick={startRecording}
-                    className="icon-button text-[#21c063] hover:opacity-80 active:scale-95"
+                    className="icon-button !w-9 !h-9 sm:!w-10 sm:!h-10 text-[#21c063] hover:opacity-80 active:scale-95"
                     title="Attach voice note to photo"
                   >
-                    <Mic size={24} strokeWidth={2.2} />
+                    <Mic size={21} strokeWidth={2.2} />
                   </button>
                 )}
               </div>

@@ -20,6 +20,8 @@ interface VoiceNotePlayerProps {
   isMe?: boolean;
   avatar?: string;
   senderName?: string;
+  /** Compact fluid layout for voice notes embedded inside photo/video bubbles. */
+  compact?: boolean;
 }
 
 // Global reference so only one voice note plays at any given time
@@ -34,6 +36,7 @@ export const VoiceNotePlayer: React.FC<VoiceNotePlayerProps> = ({
   isMe = false,
   avatar,
   senderName,
+  compact = false,
 }) => {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const waveformRef = useRef<HTMLDivElement | null>(null);
@@ -332,15 +335,21 @@ export const VoiceNotePlayer: React.FC<VoiceNotePlayerProps> = ({
   const currentBarIndex = Math.floor(progressPercent * waveform.length);
 
   return (
-    <div className="flex flex-col w-full min-w-[270px] sm:w-[430px] md:w-[480px] lg:w-[500px] max-w-full select-none py-1">
+    <div
+      className={`flex flex-col w-full max-w-full overflow-hidden select-none ${
+        compact
+          ? 'min-w-0 py-0.5'
+          : 'min-w-[min(252px,calc(100vw-60px))] sm:w-[430px] md:w-[480px] lg:w-[500px] py-1'
+      }`}
+    >
       {/* Hidden native audio element */}
       <audio ref={audioRef} src={src} preload="metadata" />
 
       {/* WhatsApp Voice Note Card */}
-      <div className="flex items-center gap-3 px-1 py-1">
+      <div className={`flex items-center min-w-0 ${compact ? 'gap-2 px-0.5 py-0.5' : 'gap-2.5 sm:gap-3 px-1 py-1'}`}>
         {/* Avatar with WhatsApp microphone badge */}
         <div className="relative shrink-0">
-          <div className="w-11 h-11 sm:w-12 sm:h-12 rounded-full overflow-hidden bg-black/5 dark:bg-white/10 flex items-center justify-center border border-black/5 dark:border-white/5 shadow-sm">
+          <div className={`${compact ? 'w-9 h-9' : 'w-10 h-10 sm:w-12 sm:h-12'} rounded-full overflow-hidden bg-black/5 dark:bg-white/10 flex items-center justify-center border border-black/5 dark:border-white/5 shadow-sm`}>
             {avatar ? (
               <img src={avatar} alt={senderName || "Speaker"} className="w-full h-full object-cover" />
             ) : (
@@ -350,8 +359,8 @@ export const VoiceNotePlayer: React.FC<VoiceNotePlayerProps> = ({
             )}
           </div>
           {/* Green microphone badge */}
-          <div className="absolute -bottom-0.5 -right-0.5 w-4 h-4 bg-[#00a884] rounded-full flex items-center justify-center text-white shadow-sm ring-2 ring-white dark:ring-[#1f2c34]">
-            <WhatsAppMicIcon size={10} />
+          <div className={`absolute -bottom-0.5 -right-0.5 ${compact ? 'w-3.5 h-3.5' : 'w-4 h-4'} bg-[#00a884] rounded-full flex items-center justify-center text-white shadow-sm ring-2 ring-white dark:ring-[#1f2c34]`}>
+            <WhatsAppMicIcon size={compact ? 9 : 10} />
           </div>
         </div>
 
@@ -365,17 +374,17 @@ export const VoiceNotePlayer: React.FC<VoiceNotePlayerProps> = ({
           onTouchStart={(e) => e.stopPropagation()}
           type="button"
           aria-label={isPlaying ? "Pause voice note" : "Play voice note"}
-          className="w-10 h-10 sm:w-11 sm:h-11 rounded-full bg-[#00a884] hover:bg-[#008f6f] text-white flex items-center justify-center transition-all duration-200 active:scale-95 shrink-0 shadow-sm"
+          className={`${compact ? 'w-9 h-9' : 'w-10 h-10 sm:w-11 sm:h-11'} rounded-full bg-[#00a884] hover:bg-[#008f6f] text-white flex items-center justify-center transition-all duration-200 active:scale-95 shrink-0 shadow-sm`}
         >
           {isPlaying ? (
-            <Pause size={18} fill="currentColor" />
+            <Pause size={compact ? 16 : 18} fill="currentColor" />
           ) : (
-            <Play size={18} fill="currentColor" className="ml-0.5" />
+            <Play size={compact ? 16 : 18} fill="currentColor" className="ml-0.5" />
           )}
         </button>
 
         {/* Waveform Scrubber & Metadata */}
-        <div className="flex-1 flex flex-col justify-center min-w-0 pr-1">
+        <div className="flex-1 flex flex-col justify-center min-w-0 pr-0.5">
           {/* Waveform Bars Scrubber */}
           <div
             ref={waveformRef}
@@ -384,7 +393,7 @@ export const VoiceNotePlayer: React.FC<VoiceNotePlayerProps> = ({
             onTouchMove={handleTouchMove}
             onTouchEnd={handleTouchEnd}
             onTouchCancel={handleTouchEnd}
-            className="flex items-center justify-between h-7 cursor-pointer group py-1 relative w-full px-1 touch-none select-none"
+            className="flex items-center justify-between gap-[1.5px] sm:gap-[2px] h-7 cursor-pointer group py-1 relative w-full min-w-0 px-1 overflow-hidden touch-none select-none"
             title="Click or drag to seek"
           >
             {waveform.map((barHeight, idx) => {
@@ -392,7 +401,7 @@ export const VoiceNotePlayer: React.FC<VoiceNotePlayerProps> = ({
               return (
                 <span
                   key={idx}
-                  className={`w-[2.5px] sm:w-[3px] rounded-full transition-colors duration-150 shrink-0 ${
+                  className={`flex-1 min-w-[1px] max-w-[3px] rounded-full transition-colors duration-150 ${
                     isPlayed
                       ? 'bg-[#00a884] dark:bg-[#00a884]'
                       : 'bg-[#b4bcc2] dark:bg-[#53616a] group-hover:bg-[#8696a0]'
@@ -415,14 +424,14 @@ export const VoiceNotePlayer: React.FC<VoiceNotePlayerProps> = ({
           </div>
 
           {/* Time & Speed Controls */}
-          <div className="flex items-center justify-between text-[11px] text-secondary font-medium tracking-tight mt-0.5 px-0.5">
-            <span>
+          <div className="flex items-center justify-between gap-1 min-w-0 text-[11px] text-secondary font-medium tracking-tight mt-0.5 px-0.5">
+            <span className="truncate tabular-nums">
               {isPlaying || currentTime > 0
                 ? `${formatAudioDuration(currentTime)} / ${formatAudioDuration(effectiveDisplayDuration > 0 ? Math.max(1, Math.round(effectiveDisplayDuration)) : 0)}`
                 : formatAudioDuration(effectiveDisplayDuration > 0 ? Math.max(1, Math.round(effectiveDisplayDuration)) : 0)}
             </span>
 
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-1 shrink-0">
               <button
                 type="button"
                 onClick={(e) => {
