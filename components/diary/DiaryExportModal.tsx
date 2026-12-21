@@ -6,7 +6,7 @@ import { formatDiaryMonthSpan, getDiaryNotebookTitle, resolveCapsuleState, resol
 import {
   DEFAULT_DIARY_EXPORT_OPTIONS,
   buildDiaryBundleEnvelope,
-  buildDiaryBundleZip,
+  buildDiaryBundleZipParts,
   buildDiaryDocx,
   buildDiaryFileName,
   buildLegacyDiaryJson,
@@ -101,6 +101,7 @@ export const DiaryExportModal: React.FC<DiaryExportModalProps> = ({ chat, entry,
   const [from, setFrom] = useState(dateBounds.from);
   const [to, setTo] = useState(dateBounds.to);
   const [options, setOptions] = useState<DiaryExportOptions>(() => ({ ...DEFAULT_DIARY_EXPORT_OPTIONS, inkSaver: DIARY_THEMES[theme].dark }));
+  const [zipDefaultsApplied, setZipDefaultsApplied] = useState(false);
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const [printInput, setPrintInput] = useState<DiaryExportInput | null>(null);
@@ -177,7 +178,7 @@ export const DiaryExportModal: React.FC<DiaryExportModalProps> = ({ chat, entry,
         ? new Blob([buildDiaryDocx(input) as BlobPart], { type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' })
         : activeFormat === 'html'
           ? new Blob([buildStandaloneDiaryHtml(input)], { type: 'text/html;charset=utf-8' })
-          : new Blob([buildDiaryBundleZip(input) as BlobPart], { type: 'application/zip' });
+          : new Blob(buildDiaryBundleZipParts(input), { type: 'application/zip' });
       downloadDiaryBlob(blob, fileName);
       setBusy('');
       onExported(fileName);
@@ -220,7 +221,14 @@ export const DiaryExportModal: React.FC<DiaryExportModalProps> = ({ chat, entry,
         className="diary-option-list diary-export-formats"
         optionClassName="diary-option"
         value={activeFormat}
-        onChange={value => { setError(''); setFormat(value); }}
+        onChange={value => {
+          setError('');
+          setFormat(value);
+          if (value === 'zip' && !zipDefaultsApplied) {
+            setZipDefaultsApplied(true);
+            setOptions(current => ({ ...current, includeAudio: true, keepsake: false }));
+          }
+        }}
         options={formats.map(item => ({ value: item.value, label: item.label, render: () => <><strong>{item.label}</strong><span>{item.hint}</span></> }))}
       />
       {activeFormat === 'json' && (
@@ -272,12 +280,12 @@ export const DiaryExportModal: React.FC<DiaryExportModalProps> = ({ chat, entry,
             {optionKeys.map(key => (
               <button key={key} type="button" role="switch" aria-checked={options[key]} className="diary-switch" onClick={() => toggle(key)}>
                 <span className="diary-switch-track" aria-hidden="true"><span className="diary-switch-knob" /></span>
-                <span>{OPTION_LABELS[key]}</span>
+                <span>{activeFormat === 'zip' && key === 'keepsake' && options.includeAudio ? 'Offline HTML keepsake inside (text & photos)' : OPTION_LABELS[key]}</span>
               </button>
             ))}
           </div>
           {audioBytes > 0 && <p className="diary-hint">Voice Book audio adds about {formatDiaryBytes(audioBytes)}.</p>}
-          {activeFormat === 'zip' && <p className="diary-hint">The bundle always keeps every entry in full, sealed letters included, so it restores exactly. The skip option applies to the HTML keepsake inside.</p>}
+          {activeFormat === 'zip' && <p className="diary-hint">Packages every entry (including sealed letters), photos, voice clips, cover photo, and Voice Book recordings into one portable .zip for Drive or another device. The optional HTML keepsake stores text &amp; photos only so audio isn&apos;t duplicated inside the zip.</p>}
           {activeFormat === 'pdf' && DIARY_THEMES[theme].dark && !options.inkSaver && <p className="diary-hint">Dark paper prints a lot of ink. Ink-Saver prints a cream page with gold accents instead.</p>}
         </>
       )}

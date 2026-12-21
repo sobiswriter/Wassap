@@ -12,7 +12,7 @@ import type {
 } from '../types';
 import { getLocalDateKey } from './dates';
 import { triggerDownload } from './exportChat';
-import { createZipArchive, dataUrlToUint8Array, parseZipArchive, type ZipEntry } from './zip';
+import { createZipArchive, createZipBlobParts, dataUrlToUint8Array, parseZipArchive, type ZipEntry } from './zip';
 import {
   DIARY_ENTRY_TYPE_LABELS,
   DiaryImportError,
@@ -760,7 +760,7 @@ ${pagesHtml}
 const safeZipId = (value: string) => (value || 'item').replace(/[^A-Za-z0-9_-]+/g, '_').slice(0, 80) || 'item';
 
 /** manifest.json (V2 envelope with assets[]), memories-legacy.json, the media files and an optional keepsake.html. */
-export function buildDiaryBundleZip(input: DiaryExportInput): Uint8Array {
+export function buildDiaryBundleZipEntries(input: DiaryExportInput): ZipEntry[] {
   const files: ZipEntry[] = [];
   const assets: DiaryBundleAsset[] = [];
   const usedPaths = new Set<string>();
@@ -792,8 +792,22 @@ export function buildDiaryBundleZip(input: DiaryExportInput): Uint8Array {
     { name: 'manifest.json', data: JSON.stringify(envelope, null, 2) },
     { name: 'memories-legacy.json', data: buildLegacyDiaryJson(input.entries) },
   ];
-  if (input.options.keepsake) head.push({ name: 'keepsake.html', data: buildStandaloneDiaryHtml(input) });
-  return createZipArchive([...head, ...files]);
+  if (input.options.keepsake) {
+    // Avoid doubling the zip size and mobile RAM with base64 copies of WAV files that already sit in narrations/ and audio-pins/.
+    const htmlInput = input.options.includeAudio
+      ? { ...input, options: { ...input.options, includeAudio: false } }
+      : input;
+    head.push({ name: 'keepsake.html', data: buildStandaloneDiaryHtml(htmlInput) });
+  }
+  return [...head, ...files];
+}
+
+export function buildDiaryBundleZipParts(input: DiaryExportInput): BlobPart[] {
+  return createZipBlobParts(buildDiaryBundleZipEntries(input));
+}
+
+export function buildDiaryBundleZip(input: DiaryExportInput): Uint8Array {
+  return createZipArchive(buildDiaryBundleZipEntries(input));
 }
 
 export interface DiaryBundleContents {
@@ -835,42 +849,82 @@ export async function readDiaryBundleZip(bytes: Uint8Array): Promise<DiaryBundle
   return { raw, assets, files };
 }
 
+export interface DiaryBundleAssetSource {
+  key: string;
+  data: Uint8Array;
+  mimeType: string;
+  kind: DiaryBundleAsset['kind'];
+  forExisting: boolean;
+}
+
 /**
- * The IndexedDB writes an import needs: each bundled asset that a planned entry (or the filled cover) uses,
- * under its new key. Assets of entries already in the notebook are left alone.
+ * Bundled media entries needed for an import, kept as raw Uint8Array bytes so large archives
+ * can be converted and saved to IndexedDB one file at a time without spiking RAM.
  */
-export function collectDiaryImportAssetWrites(plan: DiaryImportPlan, bundle: DiaryBundleContents, target: Pick<Chat, 'diaryNotebookMeta'>): Array<{ key: string; dataUrl: string }> {
-  const wanted = new Set<string>();
+export function collectDiaryImportAssetSources(
+  plan: DiaryImportPlan,
+  bundle: DiaryBundleContents,
+  target: Pick<Chat, 'diaryNotebookMeta'>,
+  options: { includeExisting?: boolean } = {},
+): DiaryBundleAssetSource[] {
+  const newWanted = new Set<string>();
   for (const entry of plan.entries) {
-    for (const moment of entry.photoMoments || []) wanted.add(moment.mediaId);
-    for (const pin of entry.audioPins || []) wanted.add(pin.mediaId);
-    if (entry.narration) wanted.add(entry.narration.mediaId);
+    for (const moment of entry.photoMoments || []) newWanted.add(moment.mediaId);
+    for (const pin of entry.audioPins || []) newWanted.add(pin.mediaId);
+    if (entry.narration) newWanted.add(entry.narration.mediaId);
   }
-  if (plan.notebookMeta?.coverMediaId && !target.diaryNotebookMeta?.coverMediaId) wanted.add(plan.notebookMeta.coverMediaId);
-  const writes: Array<{ key: string; dataUrl: string }> = [];
+  if (plan.notebookMeta?.coverMediaId && !target.diaryNotebookMeta?.coverMediaId) {
+    newWanted.add(plan.notebookMeta.coverMediaId);
+  }
+  const existingWanted = new Set<string>(options.includeExisting ? (plan.existingMediaKeys || []) : []);
+  const sources: DiaryBundleAssetSource[] = [];
+  const seenKeys = new Set<string>();
   for (const asset of bundle.assets) {
     const key = plan.assetKeyMap[asset.key] || asset.key;
-    if (!wanted.has(key)) continue;
+    const isNew = newWanted.has(key);
+    const isExisting = !isNew && existingWanted.has(key);
+    if ((!isNew && !isExisting) || seenKeys.has(key)) continue;
     const data = bundle.files.get(asset.zipPath);
     if (!data) continue;
-    writes.push({ key, dataUrl: bytesToBase64Url(data, asset.mimeType.toLowerCase()) });
+    seenKeys.add(key);
+    sources.push({ key, data, mimeType: asset.mimeType.toLowerCase(), kind: asset.kind, forExisting: isExisting });
   }
-  return writes;
+  return sources;
+}
+
+/**
+ * The IndexedDB writes an import needs: each bundled asset that a planned entry (or the filled cover) uses,
+ * under its new key. Assets of entries already in the notebook are left alone unless `includeExisting` is set.
+ */
+export function collectDiaryImportAssetWrites(
+  plan: DiaryImportPlan,
+  bundle: DiaryBundleContents,
+  target: Pick<Chat, 'diaryNotebookMeta'>,
+  options: { includeExisting?: boolean } = {},
+): Array<{ key: string; dataUrl: string }> {
+  return collectDiaryImportAssetSources(plan, bundle, target, options).map(source => ({
+    key: source.key,
+    dataUrl: bytesToBase64Url(source.data, source.mimeType),
+  }));
+}
+
+export function countBundleAssetSources(sources: DiaryBundleAssetSource[]) {
+  let photos = 0;
+  let narrations = 0;
+  let clips = 0;
+  let covers = 0;
+  for (const source of sources) {
+    if (source.kind === 'photo') photos += 1;
+    else if (source.kind === 'narration') narrations += 1;
+    else if (source.kind === 'audio-pin') clips += 1;
+    else if (source.kind === 'cover') covers += 1;
+  }
+  return { photos, narrations, clips, covers };
 }
 
 /** Media a bundle carries for the planned entries (for the preview line). */
 export function countDiaryBundleMedia(plan: DiaryImportPlan, bundle: DiaryBundleContents, target: Pick<Chat, 'diaryNotebookMeta'>) {
-  const writes = new Set(collectDiaryImportAssetWrites(plan, bundle, target).map(write => write.key));
-  const kindOf = new Map(bundle.assets.map(asset => [plan.assetKeyMap[asset.key] || asset.key, asset.kind]));
-  let photos = 0;
-  let narrations = 0;
-  let clips = 0;
-  for (const key of writes) {
-    const kind = kindOf.get(key);
-    if (kind === 'photo') photos += 1;
-    else if (kind === 'narration') narrations += 1;
-    else if (kind === 'audio-pin') clips += 1;
-  }
+  const { photos, narrations, clips } = countBundleAssetSources(collectDiaryImportAssetSources(plan, bundle, target));
   return { photos, narrations, clips };
 }
 
@@ -952,12 +1006,15 @@ export async function resolveDiaryExportInput(
   const load = async (keys: Set<string>, label: (n: number) => string) => {
     if (!keys.size) return;
     context.onProgress?.(label(keys.size));
-    await Promise.all(Array.from(keys).map(async key => {
-      try {
-        const value = await getMedia(key);
-        if (typeof value === 'string' && value) media[key] = value;
-      } catch { /* not on this device: left out of the export */ }
-    }));
+    const list = Array.from(keys);
+    for (let i = 0; i < list.length; i += 4) {
+      await Promise.all(list.slice(i, i + 4).map(async key => {
+        try {
+          const value = await getMedia(key);
+          if (typeof value === 'string' && value) media[key] = value;
+        } catch { /* not on this device: left out of the export */ }
+      }));
+    }
   };
   await load(photoKeys, n => `Gathering ${n} ${n === 1 ? 'photo' : 'photos'}…`);
   await load(audioKeys, n => `Gathering ${n} ${n === 1 ? 'recording' : 'recordings'}…`);

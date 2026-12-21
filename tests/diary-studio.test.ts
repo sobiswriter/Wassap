@@ -46,9 +46,12 @@ import {
   DEFAULT_DIARY_EXPORT_OPTIONS,
   buildDiaryBundleEnvelope,
   buildDiaryBundleZip,
+  buildDiaryBundleZipParts,
   buildDiaryDocx,
   buildLegacyDiaryJson,
   buildStandaloneDiaryHtml,
+  collectDiaryImportAssetSources,
+  countBundleAssetSources,
   readDiaryBundleZip,
   readImageDimensions,
   sanitizeDiaryFileName,
@@ -1061,4 +1064,106 @@ test('docx, standalone HTML, and zip bundle exports are valid, escaped, and guar
   const safePlan = planDiaryImport(crafted, target, [chat, target], { sourceKind: 'zip-bundle' });
   assert.equal(safePlan.entries[0].photoMoments?.[0].mediaId, 'diary-photo-unique-entry-999-p9');
   assert.equal(safePlan.assetKeyMap['diary-cover-mira'], 'diary-photo-unique-entry-999-p9');
+});
+
+test('zip bundle parts match archive bytes, avoid duplicating WAVs inside keepsake.html, and restore missing media into existing entries', async () => {
+  const photo = 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAA==';
+  const wav = 'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAgD4AAAB9AAACABAAZGF0YQAAAAA=';
+  const clip = 'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAgD4AAAB9AAACABAAZGF0YQAAAAE=';
+  const entry: MemoryBubble = {
+    id: 'memory-zip-1',
+    chatId: 'mira',
+    title: 'Rainy Walk',
+    startDate: '2026-12-01',
+    endDate: '2026-12-01',
+    summary: 'Walked by the park.',
+    createdAt: noon('2026-12-01'),
+    photoMoments: [{ id: 'p1', mediaId: 'diary-photo-memory-zip-1-p1', createdAt: noon('2026-12-01') }],
+    audioPins: [{ id: 'a1', mediaId: 'diary-audio-memory-zip-1-a1', label: 'Rain', durationSec: 2, createdAt: noon('2026-12-01') }],
+    narration: {
+      mediaId: 'diary-narration-memory-zip-1',
+      voiceLabel: 'Aoede (Prebuilt)',
+      voiceModel: 'gemini-3.8-flash-tts',
+      durationSec: 3,
+      createdAt: noon('2026-12-01'),
+      sourceTextHash: 'hash1',
+      chunkCount: 1,
+    },
+  };
+  const sourceChat: Chat = {
+    ...makeChat('mira', 'Mira'),
+    memoryBubbles: [entry],
+    diaryNotebookMeta: { coverMediaId: 'diary-cover-mira' },
+  };
+  const input = {
+    chat: sourceChat,
+    entries: [entry],
+    pages: [entry],
+    sealedIds: [],
+    title: "Mira's Journal",
+    theme: 'cream-parchment' as const,
+    font: 'literary-serif' as const,
+    media: {
+      'diary-photo-memory-zip-1-p1': photo,
+      'diary-audio-memory-zip-1-a1': clip,
+      'diary-narration-memory-zip-1': wav,
+      'diary-cover-mira': photo,
+    },
+    options: { ...DEFAULT_DIARY_EXPORT_OPTIONS, includeAudio: true, keepsake: true },
+  };
+
+  const archiveBytes = buildDiaryBundleZip(input);
+  const partsBlob = new Blob(buildDiaryBundleZipParts(input), { type: 'application/zip' });
+  const partsBytes = new Uint8Array(await partsBlob.arrayBuffer());
+  assert.deepEqual(partsBytes, archiveBytes);
+
+  const bundle = await readDiaryBundleZip(partsBytes);
+  const decoder = new TextDecoder('utf-8');
+  const keepsakeHtml = decoder.decode(bundle.files.get('keepsake.html')!);
+  assert.ok(!keepsakeHtml.includes('<audio'), 'embedded keepsake.html should omit duplicate base64 audio when WAVs are bundled');
+  assert.ok(bundle.files.has('narrations/memory-zip-1.wav'));
+  assert.ok(bundle.files.has('audio-pins/memory-zip-1-a1.wav'));
+  assert.ok(bundle.files.has('photos/memory-zip-1-p1.jpg'));
+  assert.ok(bundle.files.has('cover/cover.jpg'));
+
+  // Re-import into a notebook that already has the entry's text (e.g., from Cloud Save) without its media metadata.
+  const existingEntry: MemoryBubble = {
+    id: 'local-copy-1',
+    chatId: 'mira-b',
+    title: 'Rainy Walk',
+    startDate: '2026-12-01',
+    endDate: '2026-12-01',
+    summary: 'Walked by the park. (local edit)',
+    createdAt: noon('2026-12-01'),
+  };
+  const target: Chat = { ...makeChat('mira-b', 'Mira'), memoryBubbles: [existingEntry] };
+  const plan = planDiaryImport(bundle.raw, target, [target], { sourceKind: 'zip-bundle' });
+  assert.equal(plan.newCount, 0);
+  assert.equal(plan.duplicateCount, 1);
+  assert.equal(plan.mediaMerges?.length, 1);
+
+  const sources = collectDiaryImportAssetSources(plan, bundle, target, { includeExisting: true });
+  const counts = countBundleAssetSources(sources);
+  assert.deepEqual(counts, { photos: 1, clips: 1, narrations: 1, covers: 1 });
+  assert.ok(sources.filter(s => s.kind !== 'cover').every(s => s.forExisting));
+  assert.ok(sources.some(s => s.key === 'diary-narration-local-copy-1'));
+  assert.ok(sources.some(s => s.key === 'diary-photo-local-copy-1-p1'));
+  assert.ok(sources.some(s => s.key === 'diary-audio-local-copy-1-a1'));
+
+  // Applying with only the photo available merges only the photo (never attaches dead narration/clip pointers).
+  const photoOnly = new Set(['diary-photo-local-copy-1-p1', 'diary-cover-mira-b']);
+  const partialMerged = applyDiaryImport(target, plan, photoOnly);
+  assert.equal(partialMerged.memoryBubbles?.[0].summary, 'Walked by the park. (local edit)');
+  assert.equal(partialMerged.memoryBubbles?.[0].photoMoments?.length, 1);
+  assert.equal(partialMerged.memoryBubbles?.[0].audioPins, undefined);
+  assert.equal(partialMerged.memoryBubbles?.[0].narration, undefined);
+
+  // Applying with all bundled keys merges photos, audio pins, and narration cleanly without duplicating the entry.
+  const allKeys = new Set(sources.map(s => s.key));
+  const fullMerged = applyDiaryImport(target, plan, allKeys);
+  assert.equal(fullMerged.memoryBubbles?.length, 1);
+  assert.equal(fullMerged.memoryBubbles?.[0].photoMoments?.[0].mediaId, 'diary-photo-local-copy-1-p1');
+  assert.equal(fullMerged.memoryBubbles?.[0].audioPins?.[0].mediaId, 'diary-audio-local-copy-1-a1');
+  assert.equal(fullMerged.memoryBubbles?.[0].narration?.mediaId, 'diary-narration-local-copy-1');
+  assert.equal(fullMerged.diaryNotebookMeta?.coverMediaId, 'diary-cover-mira-b');
 });

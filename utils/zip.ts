@@ -27,7 +27,7 @@ export interface ZipEntry {
   data: Uint8Array | string;
 }
 
-export function createZipArchive(entries: ZipEntry[]): Uint8Array {
+function buildZipParts(entries: ZipEntry[]): { parts: Uint8Array[]; totalSize: number } {
   const encoder = new TextEncoder();
   const fileRecords: {
     nameBytes: Uint8Array;
@@ -36,6 +36,7 @@ export function createZipArchive(entries: ZipEntry[]): Uint8Array {
     offset: number;
   }[] = [];
 
+  const parts: Uint8Array[] = [];
   let totalLocalSize = 0;
 
   for (const entry of entries) {
@@ -43,89 +44,95 @@ export function createZipArchive(entries: ZipEntry[]): Uint8Array {
     const dataBytes = typeof entry.data === 'string' ? encoder.encode(entry.data) : entry.data;
     const crc = computeCRC32(dataBytes);
 
+    const header = new Uint8Array(30 + nameBytes.length);
+    const view = new DataView(header.buffer);
+    view.setUint32(0, 0x04034B50, true); // Local file header signature
+    view.setUint16(4, 20, true);         // Version needed (2.0)
+    view.setUint16(6, 0x0800, true);     // General purpose bit flag (UTF-8)
+    view.setUint16(8, 0, true);          // Compression: 0 (Store)
+    view.setUint16(10, 0, true);         // Mod time
+    view.setUint16(12, 0, true);         // Mod date
+    view.setUint32(14, crc, true);       // CRC32
+    view.setUint32(18, dataBytes.length, true); // Compressed size
+    view.setUint32(22, dataBytes.length, true); // Uncompressed size
+    view.setUint16(26, nameBytes.length, true); // Filename length
+    view.setUint16(28, 0, true);         // Extra field length
+    header.set(nameBytes, 30);
+
+    parts.push(header, dataBytes);
+
     fileRecords.push({
       nameBytes,
       dataBytes,
       crc,
-      offset: totalLocalSize
+      offset: totalLocalSize,
     });
 
-    // 30 bytes header + name + data
-    totalLocalSize += 30 + nameBytes.length + dataBytes.length;
+    totalLocalSize += header.length + dataBytes.length;
   }
 
   let centralDirSize = 0;
   for (const record of fileRecords) {
-    // 46 bytes CD header + name
     centralDirSize += 46 + record.nameBytes.length;
   }
 
-  // 22 bytes End of Central Directory
-  const totalZipSize = totalLocalSize + centralDirSize + 22;
-  const buffer = new Uint8Array(totalZipSize);
-  const view = new DataView(buffer.buffer);
-
+  const trailer = new Uint8Array(centralDirSize + 22);
+  const trailerView = new DataView(trailer.buffer);
   let pos = 0;
 
-  // 1. Write Local File Headers & Data
   for (const record of fileRecords) {
-    view.setUint32(pos, 0x04034B50, true); // Local file header signature
-    view.setUint16(pos + 4, 20, true);     // Version needed (2.0)
-    view.setUint16(pos + 6, 0x0800, true); // General purpose bit flag (UTF-8)
-    view.setUint16(pos + 8, 0, true);      // Compression: 0 (Store)
-    view.setUint16(pos + 10, 0, true);     // Mod time
-    view.setUint16(pos + 12, 0, true);     // Mod date
-    view.setUint32(pos + 14, record.crc, true); // CRC32
-    view.setUint32(pos + 18, record.dataBytes.length, true); // Compressed size
-    view.setUint32(pos + 22, record.dataBytes.length, true); // Uncompressed size
-    view.setUint16(pos + 26, record.nameBytes.length, true); // Filename length
-    view.setUint16(pos + 28, 0, true);     // Extra field length
-    pos += 30;
-
-    buffer.set(record.nameBytes, pos);
-    pos += record.nameBytes.length;
-
-    buffer.set(record.dataBytes, pos);
-    pos += record.dataBytes.length;
-  }
-
-  const centralDirStartOffset = pos;
-
-  // 2. Write Central Directory Headers
-  for (const record of fileRecords) {
-    view.setUint32(pos, 0x02014B50, true); // Central directory file header signature
-    view.setUint16(pos + 4, 20, true);     // Version made by
-    view.setUint16(pos + 6, 20, true);     // Version needed
-    view.setUint16(pos + 8, 0x0800, true); // Bit flag (UTF-8)
-    view.setUint16(pos + 10, 0, true);     // Compression: Store
-    view.setUint16(pos + 12, 0, true);     // Mod time
-    view.setUint16(pos + 14, 0, true);     // Mod date
-    view.setUint32(pos + 16, record.crc, true); // CRC32
-    view.setUint32(pos + 20, record.dataBytes.length, true); // Compressed size
-    view.setUint32(pos + 24, record.dataBytes.length, true); // Uncompressed size
-    view.setUint16(pos + 28, record.nameBytes.length, true); // Filename length
-    view.setUint16(pos + 30, 0, true);     // Extra field length
-    view.setUint16(pos + 32, 0, true);     // File comment length
-    view.setUint16(pos + 34, 0, true);     // Disk number start
-    view.setUint16(pos + 36, 0, true);     // Internal file attributes
-    view.setUint32(pos + 38, 0, true);     // External file attributes
-    view.setUint32(pos + 42, record.offset, true); // Relative offset of local header
+    trailerView.setUint32(pos, 0x02014B50, true); // Central directory file header signature
+    trailerView.setUint16(pos + 4, 20, true);     // Version made by
+    trailerView.setUint16(pos + 6, 20, true);     // Version needed
+    trailerView.setUint16(pos + 8, 0x0800, true); // Bit flag (UTF-8)
+    trailerView.setUint16(pos + 10, 0, true);     // Compression: Store
+    trailerView.setUint16(pos + 12, 0, true);     // Mod time
+    trailerView.setUint16(pos + 14, 0, true);     // Mod date
+    trailerView.setUint32(pos + 16, record.crc, true); // CRC32
+    trailerView.setUint32(pos + 20, record.dataBytes.length, true); // Compressed size
+    trailerView.setUint32(pos + 24, record.dataBytes.length, true); // Uncompressed size
+    trailerView.setUint16(pos + 28, record.nameBytes.length, true); // Filename length
+    trailerView.setUint16(pos + 30, 0, true);     // Extra field length
+    trailerView.setUint16(pos + 32, 0, true);     // File comment length
+    trailerView.setUint16(pos + 34, 0, true);     // Disk number start
+    trailerView.setUint16(pos + 36, 0, true);     // Internal file attributes
+    trailerView.setUint32(pos + 38, 0, true);     // External file attributes
+    trailerView.setUint32(pos + 42, record.offset, true); // Relative offset of local header
     pos += 46;
 
-    buffer.set(record.nameBytes, pos);
+    trailer.set(record.nameBytes, pos);
     pos += record.nameBytes.length;
   }
 
-  // 3. Write End of Central Directory Record
-  view.setUint32(pos, 0x06054B50, true); // EOCD signature
-  view.setUint16(pos + 4, 0, true);      // Number of this disk
-  view.setUint16(pos + 6, 0, true);      // Disk where central directory starts
-  view.setUint16(pos + 8, fileRecords.length, true);  // Number of CD records on this disk
-  view.setUint16(pos + 10, fileRecords.length, true); // Total number of CD records
-  view.setUint32(pos + 12, centralDirSize, true);     // Size of central directory
-  view.setUint32(pos + 16, centralDirStartOffset, true); // Offset of start of CD
-  view.setUint16(pos + 20, 0, true);     // Comment length
+  trailerView.setUint32(pos, 0x06054B50, true); // EOCD signature
+  trailerView.setUint16(pos + 4, 0, true);      // Number of this disk
+  trailerView.setUint16(pos + 6, 0, true);      // Disk where central directory starts
+  trailerView.setUint16(pos + 8, fileRecords.length, true);  // Number of CD records on this disk
+  trailerView.setUint16(pos + 10, fileRecords.length, true); // Total number of CD records
+  trailerView.setUint32(pos + 12, centralDirSize, true);     // Size of central directory
+  trailerView.setUint32(pos + 16, totalLocalSize, true);     // Offset of start of CD
+  trailerView.setUint16(pos + 20, 0, true);     // Comment length
 
+  parts.push(trailer);
+  return { parts, totalSize: totalLocalSize + trailer.length };
+}
+
+/**
+ * Returns ZIP parts ready for `new Blob(parts, { type: 'application/zip' })` without
+ * allocating a single giant contiguous buffer for large media bundles.
+ */
+export function createZipBlobParts(entries: ZipEntry[]): BlobPart[] {
+  return buildZipParts(entries).parts as BlobPart[];
+}
+
+export function createZipArchive(entries: ZipEntry[]): Uint8Array {
+  const { parts, totalSize } = buildZipParts(entries);
+  const buffer = new Uint8Array(totalSize);
+  let pos = 0;
+  for (const part of parts) {
+    buffer.set(part, pos);
+    pos += part.length;
+  }
   return buffer;
 }
 
@@ -223,7 +230,7 @@ export async function parseZipArchive(bytes: Uint8Array): Promise<ParsedZipEntry
     // Directory entries carry no data.
     if (name.endsWith('/') && compressedSize === 0) continue;
 
-    const data = method === 0 ? raw.slice() : await inflateRaw(raw);
+    const data = method === 0 ? raw : await inflateRaw(raw);
     if (data.length !== uncompressedSize || computeCRC32(data) !== crc) {
       throw new Error(`Zip entry "${name}" failed its integrity check.`);
     }

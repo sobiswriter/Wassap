@@ -1,25 +1,60 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { FileArchive, FileJson, Upload } from 'lucide-react';
 import type { Chat } from '../../types';
 import { DiaryImportError, pickDiaryImportTarget, planDiaryImport, type DiaryImportPlan } from '../../utils/diary';
 import { DiaryText } from '../../utils/diaryMarkdown';
-import { collectDiaryImportAssetWrites, readDiaryBundleZip, type DiaryBundleContents } from '../../utils/diaryExport';
-import { deleteMedia, saveMedia } from '../../utils/storage';
+import {
+  bytesToBase64Url,
+  collectDiaryImportAssetSources,
+  countBundleAssetSources,
+  readDiaryBundleZip,
+  type DiaryBundleAssetSource,
+  type DiaryBundleContents,
+} from '../../utils/diaryExport';
+import { deleteMedia, getMedia, saveMedia } from '../../utils/storage';
 import { forgetDiaryMedia } from './useDiaryMedia';
 import { DiarySheet } from './DiarySheet';
 
 const count = (value: number, one: string, many: string) => `${value} ${value === 1 ? one : many}`;
 
-/** "22 new entries · 0 already present · 0 photos · 0 voice narrations" (+ skipped entries when any). */
-export function formatDiaryImportSummary(plan: DiaryImportPlan): string {
+export interface DiaryImportMediaCounts {
+  photos: number;
+  clips: number;
+  narrations: number;
+  covers: number;
+}
+
+/** "22 new entries · 0 already present · 0 photos · 0 voice narrations" (+ clips / cover / skipped entries when any). */
+export function formatDiaryImportSummary(plan: DiaryImportPlan, bundleMedia?: DiaryImportMediaCounts | null): string {
   const parts = [
     count(plan.newCount, 'new entry', 'new entries'),
     `${plan.duplicateCount} already present`,
-    count(plan.photoCount, 'photo', 'photos'),
-    count(plan.narrationCount, 'voice narration', 'voice narrations'),
   ];
+  if (bundleMedia) {
+    if (plan.newCount === 0 && !bundleMedia.photos && !bundleMedia.clips && !bundleMedia.narrations && !bundleMedia.covers) {
+      parts.push('all media already on this device');
+    } else {
+      const prefix = plan.newCount === 0 ? 'restores ' : '';
+      if (bundleMedia.photos) parts.push(`${prefix}${count(bundleMedia.photos, 'photo', 'photos')}`);
+      if (bundleMedia.clips) parts.push(`${bundleMedia.photos || !prefix ? '' : prefix}${count(bundleMedia.clips, 'voice clip', 'voice clips')}`);
+      if (bundleMedia.narrations) parts.push(`${bundleMedia.photos || bundleMedia.clips || !prefix ? '' : prefix}${count(bundleMedia.narrations, 'voice narration', 'voice narrations')}`);
+      if (bundleMedia.covers) parts.push(`${bundleMedia.photos || bundleMedia.clips || bundleMedia.narrations || !prefix ? '' : prefix}cover photo`);
+      if (!bundleMedia.photos && !bundleMedia.clips && !bundleMedia.narrations && !bundleMedia.covers) {
+        parts.push('0 photos', '0 voice narrations');
+      }
+    }
+  } else {
+    parts.push(count(plan.photoCount, 'photo', 'photos'));
+    if (plan.audioPinCount) parts.push(count(plan.audioPinCount, 'voice clip', 'voice clips'));
+    parts.push(count(plan.narrationCount, 'voice narration', 'voice narrations'));
+  }
   if (plan.skippedCount) parts.push(count(plan.skippedCount, 'unreadable entry skipped', 'unreadable entries skipped'));
   return parts.join(' · ');
+}
+
+export interface DiaryImportCommitOptions {
+  availableAssetKeys?: Set<string>;
+  restoredMediaCount?: number;
 }
 
 interface DiaryImportSheetProps {
@@ -27,7 +62,7 @@ interface DiaryImportSheetProps {
   notebooks: Chat[];
   preferredChatId?: string;
   /** Applies the plan through the app's synchronous save; returns false if saving failed. */
-  onImport: (chatId: string, plan: DiaryImportPlan) => boolean;
+  onImport: (chatId: string, plan: DiaryImportPlan, options?: DiaryImportCommitOptions) => boolean;
   onClose: () => void;
 }
 
@@ -40,6 +75,13 @@ export const DiaryImportSheet: React.FC<DiaryImportSheetProps> = ({ chats, noteb
   const [saveError, setSaveError] = useState('');
   const [bundle, setBundle] = useState<DiaryBundleContents | null>(null);
   const [busy, setBusy] = useState('');
+  const [mediaCheck, setMediaCheck] = useState<{
+    key: string;
+    sources: DiaryBundleAssetSource[];
+    availableKeys: Set<string>;
+    counts: DiaryImportMediaCounts;
+    checking: boolean;
+  } | null>(null);
 
   const result = useMemo((): { plan?: DiaryImportPlan; target?: Chat; error?: string } => {
     if (raw === undefined || !notebooks.length) return {};
@@ -56,12 +98,79 @@ export const DiaryImportSheet: React.FC<DiaryImportSheetProps> = ({ chats, noteb
     }
   }, [raw, bundle, notebooks, chats, targetId, preferredChatId]);
 
+  const plan = result.plan;
+  const checkKey = bundle && plan && result.target ? `${fileName}|${result.target.id}|${plan.newCount}|${plan.duplicateCount}` : '';
+
+  useEffect(() => {
+    if (!bundle || !plan || !result.target || !checkKey) {
+      setMediaCheck(null);
+      return;
+    }
+    const allSources = collectDiaryImportAssetSources(plan, bundle, result.target, { includeExisting: true });
+    const availableKeys = new Set(allSources.map(source => source.key));
+    const existingSources = allSources.filter(source => source.forExisting);
+    if (!existingSources.length) {
+      setMediaCheck({
+        key: checkKey,
+        sources: allSources,
+        availableKeys,
+        counts: countBundleAssetSources(allSources),
+        checking: false,
+      });
+      return;
+    }
+    let cancelled = false;
+    setMediaCheck({
+      key: checkKey,
+      sources: allSources.filter(source => !source.forExisting),
+      availableKeys,
+      counts: countBundleAssetSources(allSources.filter(source => !source.forExisting)),
+      checking: true,
+    });
+    void (async () => {
+      const missingKeys = new Set<string>();
+      for (let i = 0; i < existingSources.length; i += 6) {
+        const batch = existingSources.slice(i, i + 6);
+        const found = await Promise.all(batch.map(async source => {
+          const existing = await getMedia(source.key).catch(() => null);
+          return typeof existing === 'string' && existing ? null : source.key;
+        }));
+        if (cancelled) return;
+        for (const id of found) if (id) missingKeys.add(id);
+      }
+      const queued = allSources.filter(source => !source.forExisting || missingKeys.has(source.key));
+      setMediaCheck({
+        key: checkKey,
+        sources: queued,
+        availableKeys,
+        counts: countBundleAssetSources(queued),
+        checking: false,
+      });
+    })();
+    return () => { cancelled = true; };
+  }, [bundle, plan, result.target, checkKey]);
+
+  const activeCheck = mediaCheck && mediaCheck.key === checkKey ? mediaCheck : null;
+  const queuedSources = activeCheck ? activeCheck.sources : [];
+  const availableAssetKeys = bundle ? activeCheck?.availableKeys : undefined;
+  const canImportMerges = Boolean(
+    bundle && availableAssetKeys && (plan?.mediaMerges || []).some(merge =>
+      (merge.photoMoments || []).some(m => availableAssetKeys.has(m.mediaId))
+      || (merge.audioPins || []).some(p => availableAssetKeys.has(p.mediaId))
+      || Boolean(merge.narration && availableAssetKeys.has(merge.narration.mediaId)),
+    ),
+  );
+  const canConfirm = Boolean(
+    plan && result.target && !busy && !activeCheck?.checking && (plan.newCount > 0 || queuedSources.length > 0 || canImportMerges),
+  );
+
   const readFile = async (file?: File) => {
     if (!file) return;
     setReadError('');
     setSaveError('');
     setRaw(undefined);
     setBundle(null);
+    setMediaCheck(null);
     setTargetId(undefined);
     setFileName(file.name);
     const head = new Uint8Array(await file.slice(0, 4).arrayBuffer().catch(() => new ArrayBuffer(0)));
@@ -88,19 +197,20 @@ export const DiaryImportSheet: React.FC<DiaryImportSheetProps> = ({ chats, noteb
   };
 
   const confirm = async () => {
-    if (busy || !result.plan || !result.target || !result.plan.newCount) return;
-    const { plan, target } = result;
+    if (!canConfirm || !result.plan || !result.target) return;
+    const { plan: activePlan, target } = result;
     setSaveError('');
-    // Bundle media goes into IndexedDB first, under the new keys, so the entries open with their photos.
-    const writes = bundle ? collectDiaryImportAssetWrites(plan, bundle, target) : [];
+    // Stream bundle media into IndexedDB one file at a time so 30+ narrated entries never spike RAM.
     const written: string[] = [];
-    if (writes.length) {
-      setBusy(`Restoring ${writes.length} ${writes.length === 1 ? 'keepsake' : 'keepsakes'}…`);
+    if (bundle && queuedSources.length) {
       try {
-        for (const write of writes) {
-          await saveMedia(write.key, write.dataUrl);
-          forgetDiaryMedia(write.key);
-          written.push(write.key);
+        for (let i = 0; i < queuedSources.length; i += 1) {
+          const source = queuedSources[i];
+          setBusy(`Restoring keepsake ${i + 1}/${queuedSources.length}…`);
+          const dataUrl = bytesToBase64Url(source.data, source.mimeType);
+          await saveMedia(source.key, dataUrl);
+          forgetDiaryMedia(source.key);
+          written.push(source.key);
         }
       } catch {
         for (const key of written) void deleteMedia(key).catch(() => {});
@@ -110,14 +220,16 @@ export const DiaryImportSheet: React.FC<DiaryImportSheetProps> = ({ chats, noteb
       }
     }
     setBusy('');
-    if (!onImport(target.id, plan)) {
+    if (!onImport(target.id, activePlan, { availableAssetKeys, restoredMediaCount: written.length })) {
       for (const key of written) { forgetDiaryMedia(key); void deleteMedia(key).catch(() => {}); }
       setSaveError("Couldn't save the imported entries. Your device storage may be full.");
     }
   };
 
   const error = readError || result.error || saveError;
-  const plan = result.plan;
+  const confirmLabel = plan && plan.newCount === 0 && (queuedSources.length > 0 || canImportMerges)
+    ? 'Restore missing media'
+    : 'Import entries';
   return (
     <DiarySheet
       label="Import diary"
@@ -126,7 +238,7 @@ export const DiaryImportSheet: React.FC<DiaryImportSheetProps> = ({ chats, noteb
       footer={(
         <>
           <button type="button" className="diary-btn" onClick={onClose}>Cancel</button>
-          <button type="button" className="diary-btn diary-btn-primary" onClick={() => { void confirm(); }} disabled={!plan || !plan.newCount || Boolean(busy)}>Import entries</button>
+          <button type="button" className="diary-btn diary-btn-primary" onClick={() => { void confirm(); }} disabled={!canConfirm}>{confirmLabel}</button>
         </>
       )}
     >
@@ -149,7 +261,9 @@ export const DiaryImportSheet: React.FC<DiaryImportSheetProps> = ({ chats, noteb
       {error && <p className="diary-error" role="alert">{error}</p>}
       {plan && result.target && (
         <div className="diary-import-preview">
-          <p className="diary-import-summary" data-diary-import-summary="" role="status">{formatDiaryImportSummary(plan)}</p>
+          <p className="diary-import-summary" data-diary-import-summary="" role="status">
+            {activeCheck?.checking ? 'Checking existing media on this device…' : formatDiaryImportSummary(plan, bundle ? activeCheck?.counts || null : null)}
+          </p>
           <div className="diary-field">
             <label htmlFor="diary-import-target">Import into</label>
             <select id="diary-import-target" className="diary-select" value={result.target.id} onChange={event => { setSaveError(''); setTargetId(event.target.value); }}>
@@ -158,8 +272,10 @@ export const DiaryImportSheet: React.FC<DiaryImportSheetProps> = ({ chats, noteb
           </div>
           <p className="diary-hint">
             {plan.newCount
-              ? `New entries join ${result.target.name}'s journal in date order. Entries already in this journal are left exactly as they are.`
-              : `Everything in this file is already in ${result.target.name}'s journal.`}
+              ? `New entries join ${result.target.name}'s journal in date order. Existing entries keep their words and gain any missing photos, clips, or recordings.`
+              : (queuedSources.length > 0 || canImportMerges)
+                ? `All entries are already in ${result.target.name}'s journal. Restoring adds only the missing photos, voice clips, cover, and recordings from this bundle.`
+                : `Everything in this file is already in ${result.target.name}'s journal.`}
           </p>
         </div>
       )}

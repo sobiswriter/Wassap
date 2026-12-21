@@ -349,13 +349,17 @@ export const DiaryStudioModal: React.FC<DiaryStudioModalProps> = ({ request, cha
     return true;
   };
 
-  const runImport = (chatId: string, plan: DiaryImportPlan): boolean => {
-    if (!onUpdateChat(chatId, chat => applyDiaryImport(chat, plan))) return false;
+  const runImport = (chatId: string, plan: DiaryImportPlan, options?: { availableAssetKeys?: Set<string>; restoredMediaCount?: number }): boolean => {
+    if (!onUpdateChat(chatId, chat => applyDiaryImport(chat, plan, options?.availableAssetKeys))) return false;
     const chat = notebooks.find(item => item.id === chatId);
     const inThatNotebook = route.view === 'notebook' && route.chatId === chatId;
+    const restoredCount = options?.restoredMediaCount || 0;
     closeSheet(true);
+    const message = plan.newCount > 0
+      ? `Imported ${plan.newCount} ${plan.newCount === 1 ? 'entry' : 'entries'}${restoredCount ? ` & ${restoredCount} ${restoredCount === 1 ? 'keepsake' : 'keepsakes'}` : ''}${chat ? ` into ${chat.name}'s journal` : ''}`
+      : `Restored ${restoredCount} missing ${restoredCount === 1 ? 'keepsake' : 'keepsakes'}${chat ? ` in ${chat.name}'s journal` : ''}`;
     showToast(
-      `Imported ${plan.newCount} ${plan.newCount === 1 ? 'entry' : 'entries'}${chat ? ` into ${chat.name}'s journal` : ''}`,
+      message,
       inThatNotebook ? undefined : { label: 'Open notebook', run: () => openNotebook(chatId, 'cover') },
     );
     return true;

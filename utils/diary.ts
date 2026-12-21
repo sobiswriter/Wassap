@@ -1,8 +1,11 @@
 import type {
   Chat,
+  DiaryAudioPin,
   DiaryEntryType,
   DiaryFontPreset,
+  DiaryNarrationMeta,
   DiaryNotebookMeta,
+  DiaryPhotoMoment,
   DiaryStationeryThemeId,
   MemoryBubble,
   Message,
@@ -12,7 +15,7 @@ import { isRawErrorMessage } from '../services/geminiService';
 import { stripEmojis } from './audio';
 import { DIARY_DEFAULT_FONT, DIARY_DEFAULT_THEME, isDiaryFontPreset, isDiaryThemeId, type DiaryTextSize } from './diaryThemeTokens';
 
-import { diaryAudioKey, diaryCoverKey, diaryPhotoKey } from './diaryAssets';
+import { diaryAudioKey, diaryCoverKey, diaryNarrationKey, diaryPhotoKey } from './diaryAssets';
 export * from './diaryAssets';
 
 // Diary Studio data helpers. Everything here is computed on read: browsing, sorting or classifying never
@@ -476,6 +479,13 @@ export function searchDiaryEntries(
 
 export type DiaryImportSourceKind = 'legacy-array' | 'v2-envelope' | 'zip-bundle';
 
+export interface DiaryExistingEntryMediaMerge {
+  entryId: string;
+  photoMoments?: DiaryPhotoMoment[];
+  audioPins?: DiaryAudioPin[];
+  narration?: DiaryNarrationMeta;
+}
+
 export interface DiaryImportPlan {
   entries: MemoryBubble[];
   newCount: number;
@@ -486,8 +496,12 @@ export interface DiaryImportPlan {
   narrationCount: number;
   notebookMeta?: DiaryNotebookMeta;
   sourceKind: DiaryImportSourceKind;
-  /** Old IndexedDB key -> new key, for entries that needed a fresh id. */
+  /** Old IndexedDB key -> new key, for entries that needed a fresh id or merged into an existing entry. */
   assetKeyMap: Record<string, string>;
+  /** IndexedDB keys belonging to matched existing entries (so a .zip can restore missing media). */
+  existingMediaKeys?: string[];
+  /** Missing photos/audio pins/narration metadata that can be added to matched existing entries. */
+  mediaMerges?: DiaryExistingEntryMediaMerge[];
   personaName?: string;
   sourceChatIds: string[];
 }
@@ -597,13 +611,16 @@ export function planDiaryImport(raw: unknown, target: Chat, allChats: Chat[], op
   if (options.sourceKind) source.sourceKind = options.sourceKind;
   const existing = target.memoryBubbles || [];
   const existingIds = new Set(existing.map(entry => entry.id));
-  const existingKeys = new Set(existing.map(duplicateKey));
+  const existingById = new Map(existing.map(entry => [entry.id, entry]));
+  const existingByKey = new Map(existing.map(entry => [duplicateKey(entry), entry]));
   const foreignIds = new Set<string>();
   for (const chat of allChats) if (chat.id !== target.id) for (const entry of chat.memoryBubbles || []) if (entry?.id) foreignIds.add(entry.id);
   const usedIds = new Set<string>([...existingIds, ...foreignIds]);
   const seenInFile = new Set<string>();
   const sourceChatIds = new Set<string>();
   const assetKeyMap: Record<string, string> = {};
+  const existingMediaKeys = new Set<string>();
+  const mediaMerges: DiaryExistingEntryMediaMerge[] = [];
   const entries: MemoryBubble[] = [];
   let duplicateCount = 0;
   let skippedCount = 0;
@@ -613,8 +630,63 @@ export function planDiaryImport(raw: unknown, target: Chat, allChats: Chat[], op
     const clean = isObject(item) ? sanitizeImportedEntry(item) : null;
     if (!clean) { skippedCount += 1; continue; }
     if (typeof clean.chatId === 'string' && clean.chatId) sourceChatIds.add(clean.chatId);
-    if (existingIds.has(clean.id) || existingKeys.has(duplicateKey(clean)) || seenInFile.has(clean.id)) {
+    const matchedExisting = existingById.get(clean.id) || existingByKey.get(duplicateKey(clean));
+    if (matchedExisting || seenInFile.has(clean.id)) {
       duplicateCount += 1;
+      if (matchedExisting && !seenInFile.has(clean.id) && source.sourceKind === 'zip-bundle') {
+        seenInFile.add(clean.id);
+        const existingPhotoById = new Map((matchedExisting.photoMoments || []).map(moment => [moment.id, moment]));
+        const existingPinById = new Map((matchedExisting.audioPins || []).map(pin => [pin.id, pin]));
+        const addPhotos: DiaryPhotoMoment[] = [];
+        const addPins: DiaryAudioPin[] = [];
+        let addNarration: DiaryNarrationMeta | undefined;
+
+        for (const moment of clean.photoMoments || []) {
+          const own = existingPhotoById.get(moment.id);
+          if (own) {
+            if (moment.mediaId !== own.mediaId) assetKeyMap[moment.mediaId] = own.mediaId;
+            existingMediaKeys.add(own.mediaId);
+          } else {
+            const nextKey = diaryPhotoKey(matchedExisting.id, moment.id);
+            if (moment.mediaId !== nextKey) assetKeyMap[moment.mediaId] = nextKey;
+            existingMediaKeys.add(nextKey);
+            addPhotos.push({ ...moment, mediaId: nextKey });
+          }
+        }
+        for (const pin of clean.audioPins || []) {
+          const own = existingPinById.get(pin.id);
+          if (own) {
+            if (pin.mediaId !== own.mediaId) assetKeyMap[pin.mediaId] = own.mediaId;
+            existingMediaKeys.add(own.mediaId);
+          } else {
+            const nextKey = diaryAudioKey(matchedExisting.id, pin.id);
+            if (pin.mediaId !== nextKey) assetKeyMap[pin.mediaId] = nextKey;
+            existingMediaKeys.add(nextKey);
+            addPins.push({ ...pin, mediaId: nextKey });
+          }
+        }
+        if (clean.narration) {
+          if (matchedExisting.narration) {
+            if (clean.narration.mediaId !== matchedExisting.narration.mediaId) {
+              assetKeyMap[clean.narration.mediaId] = matchedExisting.narration.mediaId;
+            }
+            existingMediaKeys.add(matchedExisting.narration.mediaId);
+          } else {
+            const nextKey = diaryNarrationKey(matchedExisting.id);
+            if (clean.narration.mediaId !== nextKey) assetKeyMap[clean.narration.mediaId] = nextKey;
+            existingMediaKeys.add(nextKey);
+            addNarration = { ...clean.narration, mediaId: nextKey };
+          }
+        }
+        if (addPhotos.length || addPins.length || addNarration) {
+          mediaMerges.push({
+            entryId: matchedExisting.id,
+            ...(addPhotos.length ? { photoMoments: addPhotos } : {}),
+            ...(addPins.length ? { audioPins: addPins } : {}),
+            ...(addNarration ? { narration: addNarration } : {}),
+          });
+        }
+      }
       continue;
     }
     seenInFile.add(clean.id);
@@ -655,6 +727,9 @@ export function planDiaryImport(raw: unknown, target: Chat, allChats: Chat[], op
     const coverKey = diaryCoverKey(target.id);
     if (notebookMeta.coverMediaId !== coverKey) assetKeyMap[notebookMeta.coverMediaId] = coverKey;
     notebookMeta.coverMediaId = coverKey;
+    if (source.sourceKind === 'zip-bundle' && target.diaryNotebookMeta?.coverMediaId) {
+      existingMediaKeys.add(target.diaryNotebookMeta.coverMediaId);
+    }
   }
 
   return {
@@ -668,6 +743,8 @@ export function planDiaryImport(raw: unknown, target: Chat, allChats: Chat[], op
     notebookMeta,
     sourceKind: source.sourceKind,
     assetKeyMap,
+    existingMediaKeys: Array.from(existingMediaKeys),
+    mediaMerges,
     personaName: source.personaName,
     sourceChatIds: Array.from(sourceChatIds),
   };
@@ -689,18 +766,52 @@ export function fillEmptyNotebookMeta(current: DiaryNotebookMeta | undefined, in
   return changed ? next : current;
 }
 
-/** Appends the planned entries (still deduped against the latest state) and fills empty cover fields. */
-export function applyDiaryImport(chat: Chat, plan: DiaryImportPlan): Chat {
+/** Appends the planned entries, merges missing media metadata onto existing entries, and fills empty cover fields. */
+export function applyDiaryImport(chat: Chat, plan: DiaryImportPlan, allowedAssetKeys?: Set<string>): Chat {
   const existing = chat.memoryBubbles || [];
   const ids = new Set(existing.map(entry => entry.id));
   const keys = new Set(existing.map(duplicateKey));
   const additions = plan.entries
     .filter(entry => !ids.has(entry.id) && !keys.has(duplicateKey(entry)))
     .map(entry => ({ ...entry, chatId: chat.id }));
+
+  const mergeById = new Map((plan.mediaMerges || []).map(merge => [merge.entryId, merge]));
+  let mergedAny = false;
+  const allowKey = (mediaId: string) => !allowedAssetKeys || allowedAssetKeys.has(mediaId);
+  const updatedExisting = mergeById.size
+    ? existing.map(entry => {
+        const merge = mergeById.get(entry.id);
+        if (!merge) return entry;
+        let next = entry;
+        if (merge.photoMoments?.length) {
+          const ownPhotoIds = new Set((entry.photoMoments || []).map(m => m.id));
+          const add = merge.photoMoments.filter(m => !ownPhotoIds.has(m.id) && allowKey(m.mediaId));
+          if (add.length) {
+            next = { ...next, photoMoments: [...(next.photoMoments || []), ...add] };
+            mergedAny = true;
+          }
+        }
+        if (merge.audioPins?.length) {
+          const ownPinIds = new Set((entry.audioPins || []).map(p => p.id));
+          const add = merge.audioPins.filter(p => !ownPinIds.has(p.id) && allowKey(p.mediaId));
+          if (add.length) {
+            next = { ...next, audioPins: [...(next.audioPins || []), ...add] };
+            mergedAny = true;
+          }
+        }
+        if (merge.narration && !entry.narration && allowKey(merge.narration.mediaId)) {
+          next = { ...next, narration: merge.narration };
+          mergedAny = true;
+        }
+        return next;
+      })
+    : existing;
+
   const meta = fillEmptyNotebookMeta(chat.diaryNotebookMeta, plan.notebookMeta);
+  if (!additions.length && !mergedAny && meta === chat.diaryNotebookMeta) return chat;
   return {
     ...chat,
-    memoryBubbles: [...existing, ...additions],
+    memoryBubbles: [...updatedExisting, ...additions],
     ...(meta !== chat.diaryNotebookMeta ? { diaryNotebookMeta: meta } : {}),
   };
 }
