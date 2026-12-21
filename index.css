@@ -98,7 +98,8 @@ body { overflow: hidden; overscroll-behavior: none; }
 .mobile-navigation { padding: 6px 4px max(8px, env(safe-area-inset-bottom)); }
 .mobile-nav-item { display: flex; flex: 1; min-width: 0; flex-direction: column; align-items: center; gap: 3px; font-size: 12px; line-height: 16px; padding: 2px 0; }
 .mobile-nav-icon { display: flex; align-items: center; justify-content: center; width: 64px; height: 32px; border-radius: 18px; }
-.mobile-chat-fab { bottom: calc(88px + env(safe-area-inset-bottom)); }
+.mobile-chat-fab { bottom: calc(88px + env(safe-area-inset-bottom)); transition: bottom 180ms ease; }
+.mobile-chat-fab.has-diary-player { bottom: calc(144px + env(safe-area-inset-bottom)); }
 .meta-ai-ring { width: 24px; height: 24px; border-radius: 50%; background: conic-gradient(#3d62ff, #9c3cff, #3d62ff, #00c7e4, #3d62ff); position: relative; }
 .meta-ai-ring::after { content: ''; position: absolute; inset: 3px; border-radius: inherit; background: var(--panel-bg); }
 .chat-list-row { position: relative; }

@@ -1,27 +1,63 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { ChevronDown, ChevronUp, Download, Headphones, Lock, Mic, Pause, Play, RefreshCw, RotateCcw, RotateCw, Square, X } from 'lucide-react';
+import {
+  ChevronDown,
+  ChevronUp,
+  Download,
+  Headphones,
+  Lock,
+  Mic,
+  Pause,
+  Play,
+  RefreshCw,
+  Repeat,
+  Repeat1,
+  RotateCcw,
+  RotateCw,
+  Shuffle,
+  SkipBack,
+  SkipForward,
+  Square,
+  X,
+} from 'lucide-react';
 import type { AppSettings, Chat, DiaryNarrationMeta, MemoryBubble } from '../../types';
 import { formatAudioDuration } from '../../utils/audio';
 import { getMedia } from '../../utils/storage';
 import { normalizeDateKey } from '../../utils/dates';
-import { formatDiaryDate, formatDiaryEntryDate, isNarrationOutOfSync, type DiaryPrefs } from '../../utils/diary';
-import { base64ToBytes, buildReadAlongGuide, findReadingPosition } from '../../utils/diaryAudio';
+import { formatDiaryDate, isNarrationOutOfSync, type DiaryPrefs } from '../../utils/diary';
 import { downloadDiaryBlob, sanitizeDiaryFileName } from '../../utils/diaryExport';
 import { DiaryText } from '../../utils/diaryMarkdown';
 import { ConfirmationModal } from '../ConfirmationModal';
 import { useDiaryLayer } from './diaryLayers';
 import { diaryLeave, diaryPop, diaryReveal, gsap } from './diaryMotion';
-import { claimDiaryAudio, releaseDiaryAudio } from './useDiaryMedia';
+import {
+  buildNotebookAudioQueue,
+  clearCachedDiaryNarration,
+  cycleDiaryLoopMode,
+  getDiaryResumePosition,
+  pauseDiaryPlayer,
+  playDiaryNotebookQueue,
+  primeDiaryNarrationBlob,
+  seekDiaryPlayer,
+  setDiaryPlayerRate,
+  skipDiaryNext,
+  skipDiaryPrev,
+  syncDiaryPlayerEntryMeta,
+  toggleDiaryPlayPause,
+  toggleDiaryShuffle,
+  useDiaryPlayer,
+  type DiaryReadAlongState,
+} from './diaryAudioPlayer';
 import { takeFreshNarration, useVoiceBook } from './useVoiceBook';
 import type { UpdateDiaryChat } from './diaryStudioTypes';
 
 /** What the reader needs for read-along: the spoken paragraph and how far into it the voice is. */
-export interface DiaryReadAlong { entryId: string; paragraphIndex: number; fraction: number; playing: boolean }
+export type DiaryReadAlong = DiaryReadAlongState;
 
 interface DiaryVoiceBarProps {
   chat: Chat;
   entry: MemoryBubble;
+  todayKey: string;
   settings: AppSettings;
   prefs: DiaryPrefs;
   layout: 'spread' | 'phone';
@@ -37,52 +73,42 @@ interface DiaryVoiceBarProps {
 
 const RATES = [0.85, 1, 1.25, 1.5];
 const SKIP_SECONDS = 10;
+const LOOP_LABELS = {
+  all: 'Loop all entries',
+  one: 'Repeat this entry',
+  off: 'Loop off',
+} as const;
 const rateLabel = (rate: number) => `${rate}×`;
 const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
 
-// Where each entry's Voice Book was paused, for this page session.
-const lastPositions = new Map<string, number>();
-// A few decoded narrations, so turning between entries never decodes the same audio twice.
-const blobCache = new Map<string, Blob>();
-const rememberBlob = (key: string, blob: Blob) => {
-  blobCache.delete(key);
-  blobCache.set(key, blob);
-  while (blobCache.size > 3) blobCache.delete(blobCache.keys().next().value as string);
-};
-
-function dataUrlToBlob(dataUrl: string): Blob {
-  const comma = dataUrl.indexOf(',');
-  const mime = /^data:([^;,]+)/.exec(dataUrl.slice(0, comma))?.[1] || 'audio/wav';
-  return new Blob([base64ToBytes(dataUrl.slice(comma + 1)) as BlobPart], { type: mime });
-}
-
-/** The narration as a Blob: `undefined` while loading, `null` when the audio isn't on this device. */
-function useNarrationBlob(narration: DiaryNarrationMeta | undefined): Blob | null | undefined {
+/** Checks whether audio exists in IndexedDB (or freshly synthesized) without decoding an extra Audio element. */
+function useNarrationAvailable(narration: DiaryNarrationMeta | undefined, isCurrentTrack: boolean): boolean | undefined {
   const key = narration ? `${narration.mediaId}|${narration.createdAt}` : '';
-  const [state, setState] = useState<{ key: string; blob: Blob | null } | null>(null);
+  const [state, setState] = useState<{ key: string; available: boolean } | null>(null);
   useEffect(() => {
     if (!narration) return;
-    const ready = blobCache.get(key) || takeFreshNarration(narration);
-    if (ready) {
-      rememberBlob(key, ready);
-      setState({ key, blob: ready });
+    if (isCurrentTrack) {
+      setState({ key, available: true });
+      return;
+    }
+    const fresh = takeFreshNarration(narration);
+    if (fresh) {
+      primeDiaryNarrationBlob(narration, fresh);
+      setState({ key, available: true });
       return;
     }
     let cancelled = false;
     getMedia(narration.mediaId)
       .then(data => {
-        if (cancelled) return;
-        if (typeof data !== 'string' || !data.startsWith('data:')) { setState({ key, blob: null }); return; }
-        const blob = dataUrlToBlob(data);
-        rememberBlob(key, blob);
-        setState({ key, blob });
+        if (!cancelled) setState({ key, available: typeof data === 'string' && data.startsWith('data:') });
       })
-      .catch(() => { if (!cancelled) setState({ key, blob: null }); });
+      .catch(() => { if (!cancelled) setState({ key, available: false }); });
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key]);
-  if (!narration) return null;
-  return state && state.key === key ? state.blob : undefined;
+  }, [key, isCurrentTrack]);
+  if (!narration) return false;
+  if (isCurrentTrack) return true;
+  return state && state.key === key ? state.available : undefined;
 }
 
 /** Asks before a new reading replaces the one on this device (a layer, so Escape and Back cancel it). */
@@ -108,165 +134,126 @@ const RegenerateConfirm: React.FC<{ name: string; onConfirm: () => void; onCance
 
 type BarState = 'sealed' | 'running' | 'saving' | 'failed' | 'cancelled' | 'loading' | 'missing' | 'ready' | 'idle';
 
-/** The Voice Book: record an entry in the persona's voice, then listen with read-along and page turns. */
+/** The Voice Book: record an entry in the persona's voice, then listen in the background with queue, loop, shuffle & read-along. */
 export const DiaryVoiceBar: React.FC<DiaryVoiceBarProps> = props => {
-  const { chat, entry, settings, prefs, layout, sealed, onUpdatePrefs, onClose } = props;
+  const { chat, entry, todayKey, settings, prefs, layout, sealed, onUpdatePrefs, onClose } = props;
   const book = useVoiceBook({ chat, entry, settings, prefs, resolvePersonaVoiceName: props.resolvePersonaVoiceName, onUpdateChat: props.onUpdateChat });
+  const player = useDiaryPlayer();
   const narration = entry.narration?.mediaId ? entry.narration : undefined;
   const outOfSync = narration ? isNarrationOutOfSync(entry) : false;
-  const blob = useNarrationBlob(narration);
-  const [url, setUrl] = useState<string | null>(null);
-  useEffect(() => {
-    if (!blob) { setUrl(null); return; }
-    const objectUrl = URL.createObjectURL(blob);
-    setUrl(objectUrl);
-    return () => URL.revokeObjectURL(objectUrl);
-  }, [blob]);
+  const isCurrentTrack = Boolean(
+    player.active &&
+    player.track?.chatId === chat.id &&
+    player.track?.entryId === entry.id &&
+    (!narration || player.track.narration.createdAt === narration.createdAt),
+  );
+  const available = useNarrationAvailable(narration, isCurrentTrack);
+  const notebookQueue = useMemo(() => buildNotebookAudioQueue(chat, todayKey, prefs), [chat, todayKey, prefs]);
+  const hasMultiple = isCurrentTrack ? player.queue.length > 1 : notebookQueue.length > 1;
+  const queueTotal = isCurrentTrack ? player.queue.length : notebookQueue.length;
+  const queuePosLabel = hasMultiple && isCurrentTrack ? `${player.orderPos + 1}/${queueTotal}` : '';
 
   const job = book.job;
   const state: BarState = sealed ? 'sealed'
     : job?.status === 'running' ? 'running'
       : job?.status === 'saving' ? 'saving'
         : job?.status === 'failed' ? 'failed'
-          : narration ? (blob === undefined ? 'loading' : blob === null ? 'missing' : 'ready')
+          : narration
+            ? (isCurrentTrack && player.error ? 'missing'
+              : available === undefined || (isCurrentTrack && player.loading) ? 'loading'
+                : available === false ? 'missing' : 'ready')
             : job?.status === 'cancelled' ? 'cancelled' : 'idle';
 
-  // ---- Playback ----------------------------------------------------------------------------------
-  const audioRef = useRef<HTMLAudioElement | null>(null);
-  const [playing, setPlaying] = useState(false);
-  const [time, setTime] = useState(0);
-  const [duration, setDuration] = useState(0);
-  const total = duration || narration?.durationSec || 0;
-  const rate = RATES.includes(prefs.playbackRate ?? 1) ? (prefs.playbackRate ?? 1) : 1;
-  const dateLabel = formatDiaryEntryDate(entry, 'header');
-  const guide = useMemo(
-    () => (narration && !outOfSync ? buildReadAlongGuide(entry.summary, narration.chunks, { readTitleAndDate: prefs.readTitleAndDate, title: entry.title, dateLabel }) : null),
-    [narration, outOfSync, entry.summary, entry.title, dateLabel, prefs.readTitleAndDate],
-  );
+  // ---- Background-synced Playback -----------------------------------------------------------------
+  const playing = isCurrentTrack && player.playing;
+  const time = isCurrentTrack ? player.time : getDiaryResumePosition(entry.id);
+  const total = (isCurrentTrack ? player.duration : 0) || narration?.durationSec || 0;
+  const rate = RATES.includes(prefs.playbackRate ?? player.rate ?? 1) ? (prefs.playbackRate ?? player.rate ?? 1) : 1;
 
-  // Read-along starts once the listener plays or moves the timeline (never on a silent restore).
-  const engaged = useRef(false);
-  const lastReport = useRef('');
-  const live = useRef({ narration, guide, entryId: entry.id, onReading: props.onReading, onPlayingChange: props.onPlayingChange });
-  live.current = { narration, guide, entryId: entry.id, onReading: props.onReading, onPlayingChange: props.onPlayingChange };
-  const report = useCallback((audio: HTMLAudioElement | null, ended = false) => {
-    const current = live.current;
-    const position = !ended && audio && engaged.current && current.narration ? findReadingPosition(current.narration.chunks, audio.currentTime, current.guide) : null;
-    const next: DiaryReadAlong | null = position
-      ? { entryId: current.entryId, paragraphIndex: position.paragraphIndex, fraction: Math.round(position.fraction * 50) / 50, playing: Boolean(audio && !audio.paused) }
-      : null;
-    const signature = next ? `${next.paragraphIndex}|${next.fraction}|${next.playing}` : '';
-    if (signature === lastReport.current) return;
-    lastReport.current = signature;
-    current.onReading(next);
-  }, []);
-
+  // Keep player metadata & read-along guide fresh if entry text or readTitleAndDate changes.
   useEffect(() => {
-    const audio = new Audio();
-    audio.preload = 'auto';
-    audioRef.current = audio;
-    const onTime = () => {
-      setTime(audio.currentTime);
-      if (audio.currentTime > 0.5) lastPositions.set(live.current.entryId, audio.currentTime);
-      report(audio);
-    };
-    const onPlay = () => { setPlaying(true); live.current.onPlayingChange(live.current.entryId); report(audio); };
-    const onPause = () => { setPlaying(false); live.current.onPlayingChange(null); report(audio); };
-    const onEnded = () => {
-      setPlaying(false);
-      engaged.current = false;
-      lastPositions.delete(live.current.entryId);
-      live.current.onPlayingChange(null);
-      report(audio, true);
-    };
-    const onDuration = () => { if (Number.isFinite(audio.duration) && audio.duration > 0) setDuration(audio.duration); };
-    audio.addEventListener('timeupdate', onTime);
-    audio.addEventListener('play', onPlay);
-    audio.addEventListener('pause', onPause);
-    audio.addEventListener('ended', onEnded);
-    audio.addEventListener('loadedmetadata', onDuration);
-    audio.addEventListener('durationchange', onDuration);
-    // A call owns the speaker: the Voice Book pauses when one starts.
-    const onCallStart = () => audio.pause();
-    window.addEventListener('wassap:call-start', onCallStart);
-    return () => {
-      window.removeEventListener('wassap:call-start', onCallStart);
-      audio.pause();
-      audio.removeEventListener('timeupdate', onTime);
-      audio.removeEventListener('play', onPlay);
-      audio.removeEventListener('pause', onPause);
-      audio.removeEventListener('ended', onEnded);
-      audio.removeEventListener('loadedmetadata', onDuration);
-      audio.removeEventListener('durationchange', onDuration);
-      releaseDiaryAudio(audio);
-      audio.removeAttribute('src');
-      live.current.onPlayingChange(null);
-      live.current.onReading(null);
-    };
-  }, [report]);
-
-  useEffect(() => {
-    const audio = audioRef.current;
-    if (!audio) return;
-    engaged.current = false;
-    report(null);
-    setDuration(0);
-    if (!url) {
-      audio.pause();
-      audio.removeAttribute('src');
-      setTime(0);
-      return;
+    if (isCurrentTrack && narration) {
+      syncDiaryPlayerEntryMeta(chat.id, entry, prefs.readTitleAndDate);
     }
-    audio.defaultPlaybackRate = rate;
-    audio.src = url;
-    audio.playbackRate = rate;
-    const resume = lastPositions.get(entry.id) || 0;
-    setTime(resume);
-    if (resume > 0) {
-      const seek = () => { if (resume < audio.duration - 1) audio.currentTime = resume; else setTime(0); };
-      audio.addEventListener('loadedmetadata', seek, { once: true });
-      return () => audio.removeEventListener('loadedmetadata', seek);
+  }, [isCurrentTrack, chat.id, entry, narration, prefs.readTitleAndDate]);
+
+  useEffect(() => {
+    props.onPlayingChange(playing ? entry.id : null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [playing, entry.id]);
+
+  useEffect(() => {
+    if (isCurrentTrack) {
+      props.onReading(player.reading && player.reading.entryId === entry.id ? player.reading : null);
+    } else {
+      props.onReading(null);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [url]);
-
-  useEffect(() => {
-    const audio = audioRef.current;
-    if (!audio) return;
-    audio.defaultPlaybackRate = rate;
-    audio.playbackRate = rate;
-  }, [rate]);
-  // A new recording or an edit can change the timings: re-read the position.
-  useEffect(() => { if (engaged.current) { lastReport.current = '_'; report(audioRef.current); } }, [guide, report]);
+  }, [isCurrentTrack, player.reading, entry.id]);
 
   const togglePlay = () => {
-    const audio = audioRef.current;
-    if (!audio || !url) return;
-    if (!audio.paused) { audio.pause(); return; }
-    engaged.current = true;
-    if (audio.ended || (total > 0 && audio.currentTime >= total - 0.05)) audio.currentTime = 0;
-    claimDiaryAudio(audio);
-    void audio.play().catch(() => setPlaying(false));
+    if (!narration || available !== true) return;
+    if (isCurrentTrack) {
+      toggleDiaryPlayPause();
+      return;
+    }
+    void playDiaryNotebookQueue(notebookQueue, entry.id, { autoPlay: true, rate, resume: true });
   };
   const seekTo = (value: number) => {
-    const audio = audioRef.current;
-    if (!audio || !url) return;
-    engaged.current = true;
-    const target = Math.max(0, Math.min(total || audio.duration || 0, value));
-    audio.currentTime = target;
-    setTime(target);
-    report(audio);
+    if (!narration || available !== true) return;
+    const target = Math.max(0, Math.min(total || 0, value));
+    if (isCurrentTrack) {
+      seekDiaryPlayer(target);
+      return;
+    }
+    void playDiaryNotebookQueue(notebookQueue, entry.id, { autoPlay: false, rate, resume: false }).then(ok => {
+      if (ok) seekDiaryPlayer(target);
+    });
   };
-  const cycleRate = () => onUpdatePrefs({ playbackRate: RATES[(RATES.indexOf(rate) + 1) % RATES.length] });
+  const handlePrev = () => {
+    if (isCurrentTrack) {
+      void skipDiaryPrev();
+      return;
+    }
+    void playDiaryNotebookQueue(notebookQueue, entry.id, { autoPlay: true, rate, resume: false }).then(ok => {
+      if (ok) void skipDiaryPrev();
+    });
+  };
+  const handleNext = () => {
+    if (isCurrentTrack) {
+      void skipDiaryNext(false);
+      return;
+    }
+    void playDiaryNotebookQueue(notebookQueue, entry.id, { autoPlay: true, rate, resume: false }).then(ok => {
+      if (ok) void skipDiaryNext(false);
+    });
+  };
+  const cycleRate = () => {
+    const next = RATES[(RATES.indexOf(rate) + 1) % RATES.length];
+    setDiaryPlayerRate(next);
+    onUpdatePrefs({ playbackRate: next });
+  };
   const autoTurn = prefs.autoTurnPages !== false;
   const readTitle = prefs.readTitleAndDate !== false;
   const fileName = `${sanitizeDiaryFileName(chat.name)}_${entry.startDate}_Voice_Book.wav`;
-  const download = () => { if (blob) downloadDiaryBlob(blob, fileName); };
+  const download = () => {
+    if (!narration) return;
+    void getMedia(narration.mediaId).then(data => {
+      if (typeof data !== 'string' || !data.startsWith('data:')) return;
+      const comma = data.indexOf(',');
+      const mime = /^data:([^;,]+)/.exec(data.slice(0, comma))?.[1] || 'audio/wav';
+      const binary = atob(data.slice(comma + 1));
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+      downloadDiaryBlob(new Blob([bytes as BlobPart], { type: mime }), fileName);
+    });
+  };
 
   const [confirming, setConfirming] = useState(false);
   const regenerate = () => {
     setConfirming(false);
-    audioRef.current?.pause();
+    if (isCurrentTrack) pauseDiaryPlayer();
+    if (narration) clearCachedDiaryNarration(narration.mediaId);
     book.generate();
   };
   const askRegenerate = () => (state === 'ready' ? setConfirming(true) : regenerate());
@@ -336,8 +323,26 @@ export const DiaryVoiceBar: React.FC<DiaryVoiceBarProps> = props => {
       <span aria-hidden="true">{short}</span>
     </button>
   );
-  const listenControls = (
+  const LoopIcon = player.loopMode === 'one' ? Repeat1 : Repeat;
+  const transportControls = (
     <>
+      {hasMultiple && (
+        <button
+          type="button"
+          className="diary-icon-btn diary-voice-mode"
+          aria-label="Shuffle entries"
+          aria-pressed={player.shuffle}
+          title={player.shuffle ? 'Shuffle on' : 'Shuffle off'}
+          onClick={toggleDiaryShuffle}
+        >
+          <Shuffle size={17} aria-hidden="true" />
+        </button>
+      )}
+      {hasMultiple && (
+        <button type="button" className="diary-icon-btn" aria-label="Previous entry" title="Previous entry" onClick={handlePrev}>
+          <SkipBack size={18} aria-hidden="true" />
+        </button>
+      )}
       <button type="button" className="diary-icon-btn diary-voice-skip" aria-label="Back 10 seconds" disabled={state !== 'ready'} onClick={() => seekTo(time - SKIP_SECONDS)}>
         <RotateCcw size={19} aria-hidden="true" /><span aria-hidden="true">10</span>
       </button>
@@ -345,13 +350,29 @@ export const DiaryVoiceBar: React.FC<DiaryVoiceBarProps> = props => {
       <button type="button" className="diary-icon-btn diary-voice-skip" aria-label="Forward 10 seconds" disabled={state !== 'ready'} onClick={() => seekTo(time + SKIP_SECONDS)}>
         <RotateCw size={19} aria-hidden="true" /><span aria-hidden="true">10</span>
       </button>
+      {hasMultiple && (
+        <button type="button" className="diary-icon-btn" aria-label="Next entry" title="Next entry" onClick={handleNext}>
+          <SkipForward size={18} aria-hidden="true" />
+        </button>
+      )}
+      <button
+        type="button"
+        className="diary-icon-btn diary-voice-mode"
+        aria-label={LOOP_LABELS[player.loopMode]}
+        aria-pressed={player.loopMode !== 'off'}
+        title={LOOP_LABELS[player.loopMode]}
+        onClick={cycleDiaryLoopMode}
+      >
+        <LoopIcon size={17} aria-hidden="true" />
+      </button>
     </>
   );
+  const listenControls = transportControls;
   const extraControls = (
     <>
       <button type="button" className="diary-voice-speed" aria-label="Playback speed" title={`Playback speed: ${rateLabel(rate)}`} onClick={cycleRate}>{rateLabel(rate)}</button>
       {switchButton('Auto-turn pages', 'Auto-turn', autoTurn, () => onUpdatePrefs({ autoTurnPages: !autoTurn }))}
-      <button type="button" className="diary-icon-btn" aria-label="Download .wav" title={`Download ${fileName}`} disabled={!blob} onClick={download}>
+      <button type="button" className="diary-icon-btn" aria-label="Download .wav" title={`Download ${fileName}`} disabled={!available} onClick={download}>
         <Download size={19} aria-hidden="true" />
       </button>
       <button type="button" className="diary-icon-btn" aria-label="Regenerate" title="Record this entry again" disabled={Boolean(book.busyElsewhere)} onClick={askRegenerate}>
@@ -443,9 +464,10 @@ export const DiaryVoiceBar: React.FC<DiaryVoiceBarProps> = props => {
           <span className="diary-voicebar-name">Voice Book</span>
           <span className="diary-voicebar-entry"><DiaryText text={entry.title} /></span>
           <span className="diary-voicebar-voice">{voiceLine}</span>
+          {queuePosLabel && <span className="diary-voice-queue-pill">{queuePosLabel}</span>}
           <span className="diary-voicebar-spacer" />
           {pill}
-          <button type="button" className="diary-icon-btn diary-voicebar-close" aria-label="Close Voice Book" title="Close Voice Book" onClick={closeBar}><X size={18} aria-hidden="true" /></button>
+          <button type="button" className="diary-icon-btn diary-voicebar-close" aria-label="Close Voice Book" title="Hide bar (keeps playing in background)" onClick={closeBar}><X size={18} aria-hidden="true" /></button>
         </div>
         <div className="diary-voicebar-body">{body}</div>
         {confirm}
@@ -461,7 +483,7 @@ export const DiaryVoiceBar: React.FC<DiaryVoiceBarProps> = props => {
   if (state === 'ready' || state === 'loading') {
     primary = playButton;
     line1 = <DiaryText text={entry.title} />;
-    line2 = state === 'loading' ? status : `${formatAudioDuration(time)} / ${formatAudioDuration(total)}${outOfSync ? ' · Out of sync' : ''}`;
+    line2 = state === 'loading' ? status : `${formatAudioDuration(time)} / ${formatAudioDuration(total)}${queuePosLabel ? ` · ${queuePosLabel}` : ''}${outOfSync ? ' · Out of sync' : ''}`;
     lineWidth = playPct;
   } else if (state === 'running' || state === 'saving') {
     primary = (
@@ -508,7 +530,8 @@ export const DiaryVoiceBar: React.FC<DiaryVoiceBarProps> = props => {
         <>
           {pill}
           {timeline}
-          <div className="diary-voicebar-row">{listenControls}{extraControls}</div>
+          <div className="diary-voicebar-row diary-voicebar-transport">{listenControls}</div>
+          <div className="diary-voicebar-row diary-voicebar-extras">{extraControls}</div>
           <p className="diary-voice-note">{voiceLine}</p>
         </>
       );

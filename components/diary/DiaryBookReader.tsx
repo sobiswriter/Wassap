@@ -34,6 +34,7 @@ import { createPaperRustle, type PaperRustle } from '../../utils/diarySound';
 import { DiaryTopbar } from './DiaryTopbar';
 import { useDiaryLayer, useDiaryLayers } from './diaryLayers';
 import { DiaryVoiceBar, type DiaryReadAlong } from './DiaryVoiceBar';
+import { buildNotebookAudioQueue, playDiaryNotebookQueue, useDiaryPlayer } from './diaryAudioPlayer';
 import { isVoiceBookBusy, useVoiceBookJob } from './useVoiceBook';
 import type { UpdateDiaryChat } from './diaryStudioTypes';
 import { DIARY_EASE, diaryFrom, diaryPop, diaryReveal, gsap, prefersReducedMotion } from './diaryMotion';
@@ -543,18 +544,41 @@ export const DiaryBookReader: React.FC<DiaryBookReaderProps> = props => {
   useDiaryLayer(menuOpen, closeMenu);
   const [scrub, setScrub] = useState<number | null>(null);
 
-  // ---- Voice Book: the bar follows the page being read, except while it plays another entry ----
-  const [voiceOpen, setVoiceOpen] = useState(false);
-  const [voicePlayingId, setVoicePlayingId] = useState<string | null>(null);
+  // ---- Voice Book: backed by the persistent global audio player so playback survives leaving Diary Studio ----
+  const diaryPlayer = useDiaryPlayer();
+  const playingHere = diaryPlayer.active && diaryPlayer.track?.chatId === chat.id ? diaryPlayer.track : null;
+  const [voiceOpen, setVoiceOpen] = useState(() => Boolean(playingHere));
+  const [voicePlayingId, setVoicePlayingId] = useState<string | null>(() => (playingHere && diaryPlayer.playing ? playingHere.entryId : null));
   const [reading, setReading] = useState<DiaryReadAlong | null>(null);
   const voiceJob = useVoiceBookJob();
-  const voiceEntry = (voicePlayingId ? entryById.get(voicePlayingId) : undefined) || activeEntry;
+  const voiceEntry = (playingHere ? entryById.get(playingHere.entryId) : undefined)
+    || (voicePlayingId ? entryById.get(voicePlayingId) : undefined)
+    || activeEntry;
+  const pendingListenRef = useRef(false);
   const closeVoice = useCallback(() => {
     setVoiceOpen(false);
-    setVoicePlayingId(null);
     setReading(null);
   }, []);
-  useEffect(() => { if (section !== 'reader') closeVoice(); }, [section, closeVoice]);
+  useEffect(() => {
+    if (section === 'reader' && pendingListenRef.current) {
+      pendingListenRef.current = false;
+      setVoiceOpen(true);
+    } else if (section !== 'reader' && !pendingListenRef.current) {
+      closeVoice();
+    }
+  }, [section, closeVoice]);
+
+  // If Next/Prev/auto-advance switches entries while the Voice Book bar is open, turn the book to follow.
+  const prevTrackEntryRef = useRef<string | null>(playingHere?.entryId || null);
+  useEffect(() => {
+    const nextEntryId = playingHere?.entryId || null;
+    const prevEntryId = prevTrackEntryRef.current;
+    prevTrackEntryRef.current = nextEntryId;
+    if (!nextEntryId || nextEntryId === prevEntryId || !voiceOpen || section !== 'reader') return;
+    if (prefs.autoTurnPages === false || !pagination) return;
+    const firstPage = pagination.entryFirstPage[nextEntryId];
+    if (typeof firstPage === 'number') turnTo(firstPage, 'auto');
+  }, [playingHere?.entryId, voiceOpen, section, prefs.autoTurnPages, pagination, turnTo]);
 
   // Auto-turn: when the voice crosses onto another page of the entry on view, the book follows.
   // A reader browsing a different entry is never pulled back, and manual turns inside the entry
@@ -624,6 +648,14 @@ export const DiaryBookReader: React.FC<DiaryBookReaderProps> = props => {
       setAnchor(resume ? { entryId: resume.entry.id, entryPageIndex: resume.pageIndex } : entries[0] ? { entryId: entries[0].id, entryPageIndex: 0 } : null);
     }
     onSectionChange('reader');
+  };
+  const playNotebookFromCover = () => {
+    const queue = buildNotebookAudioQueue(chat, todayKey, prefs);
+    if (!queue.length) return;
+    pendingListenRef.current = true;
+    openEntry(queue[0].entryId);
+    setVoiceOpen(true);
+    void playDiaryNotebookQueue(queue, queue[0].entryId, { autoPlay: true, rate: prefs.playbackRate, resume: true });
   };
 
   // ---- Rendering helpers -------------------------------------------------------
@@ -922,6 +954,7 @@ export const DiaryBookReader: React.FC<DiaryBookReaderProps> = props => {
       key={voiceEntry.id}
       chat={chat}
       entry={voiceEntry}
+      todayKey={todayKey}
       settings={props.settings}
       prefs={prefs}
       layout={isSpread ? 'spread' : 'phone'}
@@ -1020,6 +1053,7 @@ export const DiaryBookReader: React.FC<DiaryBookReaderProps> = props => {
           hasResume={Boolean(getNotebookResume(chat))}
           onOpenToc={() => onSectionChange('toc')}
           onContinue={continueReading}
+          onPlayNotebook={playNotebookFromCover}
           onEditCover={props.onEditCover}
           onNewEntry={props.onNewEntry}
           onImport={props.onImport}

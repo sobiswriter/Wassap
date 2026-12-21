@@ -4,10 +4,11 @@ import { MessageSquarePlus } from 'lucide-react';
 interface MobileActionFABProps {
   onAddPersona: () => void;
   onMetaAIClick: () => void;
+  liftForMiniPlayer?: boolean;
 }
 
-export const MobileActionFAB: React.FC<MobileActionFABProps> = ({ onAddPersona, onMetaAIClick }) => (
-  <div className="mobile-chat-fab fixed right-4 z-40 flex flex-col items-end gap-3 md:hidden">
+export const MobileActionFAB: React.FC<MobileActionFABProps> = ({ onAddPersona, onMetaAIClick, liftForMiniPlayer }) => (
+  <div className={`mobile-chat-fab ${liftForMiniPlayer ? 'has-diary-player' : ''} fixed right-4 z-40 flex flex-col items-end gap-3 md:hidden`}>
     <button type="button" onClick={onMetaAIClick} aria-label="Ask Meta AI" className="w-11 h-11 rounded-xl app-panel border app-border shadow-sm flex items-center justify-center touch-btn">
       <span className="meta-ai-ring" aria-hidden="true" />
     </button>

@@ -1860,6 +1860,16 @@ span.diary-voice-play { cursor: default; opacity: 0.7; }
   cursor: pointer;
 }
 .diary-voice-speed:hover { background: rgba(255, 255, 255, 0.11); }
+.diary-voicebar .diary-voice-mode[aria-pressed='true'] { color: var(--diary-foil); background: color-mix(in srgb, var(--diary-foil) 18%, transparent); }
+.diary-voice-queue-pill {
+  flex: none;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font: 600 11px/1.2 system-ui, -apple-system, "Segoe UI", sans-serif;
+  font-variant-numeric: tabular-nums;
+  color: var(--diary-foil);
+  background: color-mix(in srgb, var(--diary-foil) 16%, transparent);
+}
 .diary-voicebar .diary-switch { flex: none; gap: 8px; min-height: 40px; color: var(--diary-chrome); font-size: 13.5px; font-weight: 600; }
 .diary-voicebar .diary-switch-track { background: rgba(255, 255, 255, 0.2); }
 .diary-voicebar .diary-switch[aria-checked='true'] .diary-switch-track { background: var(--diary-foil); }
@@ -1942,6 +1952,12 @@ span.diary-voice-play { cursor: default; opacity: 0.7; }
   animation: diary-voicebar-rise 240ms var(--diary-ease) both;
 }
 .diary-voicebar-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.diary-voicebar-transport { justify-content: space-between; gap: 2px; flex-wrap: nowrap; }
+.diary-voicebar-transport .diary-icon-btn { min-width: 36px; width: 36px; height: 36px; }
+.diary-voicebar-transport .diary-voice-skip { min-width: 46px; width: auto; padding: 0 5px; }
+.diary-voicebar-extras { justify-content: space-between; gap: 6px; flex-wrap: nowrap; }
+.diary-voicebar-extras .diary-voice-speed { min-width: 48px; padding: 0 8px; }
+.diary-voicebar-extras .diary-icon-btn { min-width: 36px; width: 36px; height: 36px; }
 .diary-voice-note { margin: 0; font-size: 13.5px; line-height: 19px; color: var(--diary-chrome-muted); overflow-wrap: anywhere; }
 .diary-voicebar-panel .diary-voice-pill { align-self: flex-start; white-space: normal; text-align: left; padding: 6px 12px; }
 .diary-voicebar-panel .diary-voice-timeline { min-width: 0; }

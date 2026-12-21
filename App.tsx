@@ -7,6 +7,8 @@ import { ChatWallpaper } from './components/ChatWallpaper';
 import { ChatWindow } from './components/ChatWindow';
 import { MessageInput } from './components/MessageInput';
 import { MobileNavigation } from './components/MobileNavigation';
+import { DiaryMiniPlayer } from './components/DiaryMiniPlayer';
+import { useDiaryPlayer } from './components/diary/diaryAudioPlayer';
 import { CallOverlay } from './components/CallOverlay';
 import { PersonaCall, generateCallSummary } from './services/liveCall';
 import { getCalls, saveCall, deleteCall, shouldSummarizeCall, formatCallDuration, callHistoryText, type CallRecord } from './utils/calls';
@@ -880,6 +882,11 @@ const App: React.FC = () => {
   const [showCalendarWidget, setShowCalendarWidget] = useState(false);
   const [showUpdates, setShowUpdates] = useState(false);
   const [diaryStudio, setDiaryStudio] = useState<DiaryStudioRequest | null>(null);
+  const diaryPlayer = useDiaryPlayer();
+  const showDiaryMiniPlayer = Boolean(diaryPlayer.active && diaryPlayer.track && !diaryStudio && !callSession);
+  const openDiaryFromMiniPlayer = (chatId: string, entryId: string) => {
+    setDiaryStudio({ origin: 'profile', chatId, intent: { type: 'read', bubbleId: entryId } });
+  };
   // "To Diary" from the chat selection bar (4B bridge).
   const [diarySaveRequest, setDiarySaveRequest] = useState<{ chatId: string; messageIds: string[] } | null>(null);
   const closingPanelHistoryRef = React.useRef(false);
@@ -5167,6 +5174,9 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
             isMobile={isMobile}
             isActive={!isMobile || activeView === 'list'}
           />
+          {isMobile && showDiaryMiniPlayer && (
+            <DiaryMiniPlayer variant="inbox" onOpenEntry={openDiaryFromMiniPlayer} />
+          )}
           {isMobile && <MobileNavigation unreadCount={unreadTotal} onShelfClick={() => setDiaryStudio({ origin: 'shelf' })} onUpdatesClick={() => setShowUpdates(true)} onSettingsClick={() => setShowSettingsPopover(true)} />}
         </div>
 
@@ -5206,6 +5216,9 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
             settings={settings}
             isMemorySyncing={Boolean(activeChat && memorySyncingChatIds.includes(activeChat.id))}
           />
+          {isMobile && showDiaryMiniPlayer && activeChat && (!showProfilePanel) && (
+            <DiaryMiniPlayer variant="chat" onOpenEntry={openDiaryFromMiniPlayer} />
+          )}
           {activeChat && (!isMobile || !showProfilePanel) && (
             <MessageInput
               activeChatId={activeChatId}
@@ -5317,12 +5330,16 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
           )}
         </React.Suspense>
 
+        {showDiaryMiniPlayer && (
+          <DiaryMiniPlayer variant="desktop" onOpenEntry={openDiaryFromMiniPlayer} />
+        )}
         {callSession && <CallOverlay key={callSession.id} call={callSession} onClose={() => { const closedChatId = callSession.chat.id; callSession.end(); setCallSession(null); recordChatActivity(closedChatId); settlePersonaPresenceAfterCall(closedChatId); void flushOfflineQueue(); }} />}
         {/* Mobile Floating Action Button Hub */}
         {isMobile && activeView === 'list' && !showSettingsPopover && !showNewChatPanel && !showNewGroupPanel && !showUserProfilePanel && !showCalendarWidget && !showProfilePanel && !showUpdates && !diaryStudio && (
           <MobileActionFAB
             onAddPersona={() => setShowNewChatPanel(true)}
             onMetaAIClick={() => handleChatSelect('6')}
+            liftForMiniPlayer={showDiaryMiniPlayer}
           />
         )}
       </div>

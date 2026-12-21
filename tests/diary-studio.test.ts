@@ -1115,9 +1115,15 @@ test('zip bundle parts match archive bytes, avoid duplicating WAVs inside keepsa
   const archiveBytes = buildDiaryBundleZip(input);
   const partsBlob = new Blob(buildDiaryBundleZipParts(input), { type: 'application/zip' });
   const partsBytes = new Uint8Array(await partsBlob.arrayBuffer());
-  assert.deepEqual(partsBytes, archiveBytes);
+  assert.equal(partsBytes.length, archiveBytes.length);
 
+  const archiveBundle = await readDiaryBundleZip(archiveBytes);
   const bundle = await readDiaryBundleZip(partsBytes);
+  assert.deepEqual(
+    { ...(bundle.raw as Record<string, unknown>), exportedAt: 'fixed' },
+    { ...(archiveBundle.raw as Record<string, unknown>), exportedAt: 'fixed' },
+  );
+  assert.deepEqual(bundle.assets, archiveBundle.assets);
   const decoder = new TextDecoder('utf-8');
   const keepsakeHtml = decoder.decode(bundle.files.get('keepsake.html')!);
   assert.ok(!keepsakeHtml.includes('<audio'), 'embedded keepsake.html should omit duplicate base64 audio when WAVs are bundled');

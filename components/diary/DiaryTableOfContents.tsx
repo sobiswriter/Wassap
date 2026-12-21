@@ -51,12 +51,13 @@ interface DiaryCoverPageProps {
   hasResume: boolean;
   onOpenToc: () => void;
   onContinue: () => void;
+  onPlayNotebook?: () => void;
   onEditCover: () => void;
   onNewEntry: () => void;
   onImport: () => void;
 }
 
-export const DiaryCoverPage: React.FC<DiaryCoverPageProps> = ({ chat, user, todayKey, hasResume, onOpenToc, onContinue, onEditCover, onNewEntry, onImport }) => {
+export const DiaryCoverPage: React.FC<DiaryCoverPageProps> = ({ chat, user, todayKey, hasResume, onOpenToc, onContinue, onPlayNotebook, onEditCover, onNewEntry, onImport }) => {
   const summary = useMemo(() => summarizeNotebook(chat, todayKey), [chat, todayKey]);
   const meta = chat.diaryNotebookMeta;
   // The app's default profile name is "You", which reads best in lower case inside a sentence.
@@ -125,6 +126,9 @@ export const DiaryCoverPage: React.FC<DiaryCoverPageProps> = ({ chat, user, toda
             {summary.entryCount ? (
               <>
                 <button type="button" className="diary-btn diary-btn-primary" onClick={onContinue}><BookOpen size={18} aria-hidden="true" />Continue Reading</button>
+                {summary.narratedCount > 0 && onPlayNotebook && (
+                  <button type="button" className="diary-btn" onClick={onPlayNotebook}><Headphones size={17} aria-hidden="true" />Listen</button>
+                )}
                 <button type="button" className="diary-btn" onClick={onOpenToc}>Open Table of Contents</button>
               </>
             ) : (

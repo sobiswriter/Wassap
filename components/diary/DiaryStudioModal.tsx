@@ -34,6 +34,7 @@ import { DiaryMomentsDrawer, type DiaryMomentDraft } from './DiaryMomentsDrawer'
 import { DiaryHighlightSheet } from './DiaryHighlightSheet';
 import { DiaryLockScreen, DiaryLockSheet } from './DiaryLockScreen';
 import { cancelVoiceBook } from './useVoiceBook';
+import { removeDeletedDiaryTrack } from './diaryAudioPlayer';
 import { DIARY_CLEAR_PROPS, DIARY_EASE, diaryLeave, diaryReveal, gsap, prefersReducedMotion, rememberDiaryOrigin, useDiaryMotion } from './diaryMotion';
 import type { DiaryComposerPrefill, DiaryStudioRequest, UpdateDiaryChat } from './diaryStudioTypes';
 import './diaryThemes.css';
@@ -397,6 +398,7 @@ export const DiaryStudioModal: React.FC<DiaryStudioModalProps> = ({ request, cha
       forgetDiaryMedia(mediaId);
       void deleteMedia(mediaId).catch(() => {});
     }
+    removeDeletedDiaryTrack(chatId, entryId);
     setRoute(current => (current.view === 'notebook'
       ? neighbour ? { ...current, section: 'reader', target: targetFor(neighbour.id) } : { ...current, section: 'cover', target: null }
       : current));
