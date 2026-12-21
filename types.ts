@@ -46,6 +46,85 @@ export interface Message {
   isGif?: boolean;
 }
 
+// Phase 4 Diary Studio: every field below is optional, so legacy memory exports keep working unchanged.
+export type DiaryEntryType =
+  | 'diary'
+  | 'recollection'
+  | 'chronicle'
+  | 'call'
+  | 'custom'
+  | 'capsule';
+
+export type DiaryStationeryThemeId =
+  | 'cream-parchment'
+  | 'midnight-gold'
+  | 'kraft-scrapbook'
+  | 'pressed-floral'
+  | 'ruled-ledger'
+  | 'rainy-dusk';
+
+export type DiaryFontPreset =
+  | 'literary-serif'
+  | 'handwritten'
+  | 'typewriter'
+  | 'clean-sans';
+
+export type DiaryMoodId =
+  | 'warm'
+  | 'nostalgic'
+  | 'late-night'
+  | 'playful'
+  | 'heartfelt'
+  | 'milestone'
+  | 'quiet'
+  | 'bittersweet';
+
+export interface DiaryPhotoMoment {
+  id: string;
+  mediaId: string;          // IndexedDB key (`diary-photo-...`)
+  caption?: string;
+  takenLabel?: string;      // e.g. "Cafe window, 4:15 PM"
+  frameStyle?: 'polaroid' | 'washi' | 'minimal' | 'stamp';
+  rotation?: number;        // subtle -4..+4 deg tilt
+  afterParagraph?: number;  // anchor placement inside entry prose
+  sourceMessageId?: string; // if picked from chat
+  createdAt: string;
+}
+
+export interface DiaryAudioPin {
+  id: string;
+  mediaId: string;          // IndexedDB key (`diary-audio-...`)
+  label: string;            // e.g. "Her laugh at 1:30 AM"
+  durationSec?: number;
+  afterParagraph?: number;
+  sourceMessageId?: string;
+  createdAt: string;
+}
+
+export interface DiaryHighlight {
+  id: string;
+  quote: string;
+  color?: 'amber' | 'rose' | 'sage' | 'ink';
+  note?: string;            // delicate margin annotation
+}
+
+export interface DiaryNarrationChunkMeta {
+  paragraphIndices: number[];
+  startSec: number;
+  endSec: number;
+}
+
+export interface DiaryNarrationMeta {
+  mediaId: string;          // IndexedDB key (`diary-narration-${bubbleId}`)
+  voiceLabel: string;       // e.g. "Aoede (Prebuilt)"
+  voiceModel: string;       // 'gemini-3.8-flash-tts'
+  durationSec: number;
+  createdAt: string;
+  sourceTextHash: string;   // FNV-1a hex of normalized spoken prose
+  chunkCount: number;
+  chunks?: DiaryNarrationChunkMeta[]; // powers read-along highlight & auto-turn
+}
+
 export interface MemoryBubble {
   callId?: string;
   id: string;
@@ -56,6 +135,64 @@ export interface MemoryBubble {
   summary: string;
   createdAt: string;
   updatedAt?: string;
+
+  // Phase 4 optional extensions:
+  entryType?: DiaryEntryType;
+  mood?: DiaryMoodId;
+  location?: string;
+  weather?: string;         // optional poetic stamp ("Rainy night", "Winter sun")
+  chapter?: string;         // grouping label ("Exam Week", "December Memories")
+  tags?: string[];
+  themeId?: DiaryStationeryThemeId;
+  fontPreset?: DiaryFontPreset;
+  isBookmarked?: boolean;
+  isFavorite?: boolean;
+  unlockAt?: string;        // ISO date YYYY-MM-DD (time-capsule sealed letter)
+  sealedPrompt?: string;    // e.g. "Open on your birthday"
+  signOff?: string;         // optional handwritten closing line override
+  photoMoments?: DiaryPhotoMoment[];
+  audioPins?: DiaryAudioPin[];
+  highlights?: DiaryHighlight[];
+  narration?: DiaryNarrationMeta;
+}
+
+export interface DiaryNotebookMeta {
+  coverTitle?: string;
+  coverSubtitle?: string;
+  dedication?: string;
+  coverTheme?: DiaryStationeryThemeId;
+  coverMediaId?: string;    // optional IndexedDB custom cover photo
+  defaultTheme?: DiaryStationeryThemeId;
+  defaultFont?: DiaryFontPreset;
+  defaultSignOff?: string;
+  soundEffects?: boolean;   // gentle subtle paper-turn sound (default: false)
+  lastOpenedBubbleId?: string;
+  lastOpenedPageIndex?: number;
+  // Local privacy lock (PBKDF2/SHA-256 salted hash via Web Crypto, never a plain PIN)
+  lock?: {
+    enabled: boolean;
+    saltHex: string;
+    hashHex: string;
+    hint?: string;
+    updatedAt: string;
+  };
+}
+
+export interface DiaryBundleAsset {
+  key: string;
+  zipPath: string;
+  mimeType: string;
+  kind: 'photo' | 'audio-pin' | 'narration' | 'cover';
+}
+
+// Versioned envelope for enriched `.json` and `.zip` diary import/export.
+export interface DiaryBundleEnvelope {
+  version: 2;
+  type: 'wassap-diary-bundle';
+  exportedAt: string;
+  persona: { name: string; avatar?: string; notebookMeta?: DiaryNotebookMeta };
+  entries: MemoryBubble[];
+  assets?: DiaryBundleAsset[];
 }
 
 export interface PendingLocationTransition {
@@ -207,6 +344,7 @@ export interface Chat {
   memoryEnabled?: boolean;
   timeAwarenessEnabled?: boolean;
   memoryBubbles?: MemoryBubble[];
+  diaryNotebookMeta?: DiaryNotebookMeta;
   sessionMemory?: SessionMemoryState;
   permaMemories?: PermaMemoryItem[];
   dismissedPermaKeys?: string[];
@@ -236,13 +374,16 @@ export interface PersonaTemplate {
 }
 
 export type AiProvider = 'vertex' | 'studio';
+export type VertexCustomLocation = 'express' | 'global' | 'us';
 export type TimeMode = 'device' | 'custom';
 
 export interface AppSettings {
-  aiProvider?: AiProvider; // 'vertex' (Built-in Server Credits) | 'studio' (Custom API Key)
+  aiProvider?: AiProvider; // 'vertex' (Built-in Server Credits) | 'studio' (Custom API Key: AI Studio or Vertex AI Platform)
   theme: 'light' | 'dark';
   shareUserInfo: boolean;
   apiKey?: string;
+  vertexCustomProjectId?: string;
+  vertexCustomLocation?: VertexCustomLocation;
   shareTimeContext?: boolean;
   shareCalendarNotes?: boolean;
   useSearchGrounding?: boolean;
@@ -294,6 +435,7 @@ export interface PersonaBackupData {
     memoryEnabled?: boolean;
     timeAwarenessEnabled?: boolean;
     memoryBubbles?: MemoryBubble[];
+    diaryNotebookMeta?: DiaryNotebookMeta;
     sessionMemory?: SessionMemoryState;
     permaMemories?: PermaMemoryItem[];
     dismissedPermaKeys?: string[];

@@ -2,15 +2,15 @@ import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { 
   X, ArrowLeft, Camera, Link as LinkIcon, Save, Info, Globe, Check, 
   Users, Trash2, Eraser, Settings, ChevronDown, ChevronRight, 
-  Plus, Clock, RefreshCw, UserX, Brain, BookmarkCheck, Edit3, CalendarDays, Smile, Download, Upload,
+  Plus, Clock, RefreshCw, UserX, Brain, BookmarkCheck, CalendarDays, Smile, Download, Upload,
   Mic, Volume2, Loader2, Play, Sparkles, Wand2, Square, HelpCircle, AlertCircle, Copy
 } from 'lucide-react';
-import { Chat, ClearChatMemoryOptions, MemoryBubble, PermaMemoryItem, PersonaSchedule, PersonaScheduleBlock, PersonaTemplate, AppSettings, PersonaVoiceSettings, VoiceNoteFrequency, CustomVoiceItem, PersonaBackupData, UserProfile } from '../types';
+import { Chat, ClearChatMemoryOptions, PermaMemoryItem, PersonaSchedule, PersonaScheduleBlock, PersonaTemplate, AppSettings, PersonaVoiceSettings, VoiceNoteFrequency, CustomVoiceItem, PersonaBackupData, UserProfile } from '../types';
 import { PermaMemoryPanel } from './PermaMemoryPanel';
 import { curatePassiveMemoryResult, pruneExpiredTemporaryPermaMemories, shouldRunPassiveConsolidation } from '../utils/permaMemory';
 import { ClearChatMemoryOptionsBox } from './ClearChatMemoryOptionsBox';
 import { ConfirmationModal } from './ConfirmationModal';
-import { formatDateRangeLabel, getDaysBetween, getLocalDateKey, normalizeDateKey, getAppNow, getAppDateKey } from '../utils/dates';
+import { normalizeDateKey, getAppNow, getAppDateKey } from '../utils/dates';
 import { DEFAULT_TEMPLATES, GEMINI_TTS_VOICES, DEFAULT_VOICE_SETTINGS, GEMINI_TTS_VOICE_DETAILS, AVAILABLE_IMAGE_MODELS, DEFAULT_IMAGE_MODEL, normalizeImageModel, AVAILABLE_VOICE_MODELS, DEFAULT_VOICE_MODEL, VOICE_STYLE_PRESETS, DEFAULT_VARY_MESSAGE_LENGTH_PROMPT, VARY_MESSAGE_LENGTH_PRESETS } from '../constants';
 import { generateGeminiVoiceNote, getGeminiResponse, runPassiveConsolidationDetailed } from '../services/geminiService';
 import { getSavedCustomVoices, saveCustomVoice, deleteCustomVoiceComplete, craftCustomVoice, replicateCustomVoice, VOICE_DESIGN_INSPIRATIONS, isDesignedVoice, isReplicatedVoice, getVoiceAudioPreview } from '../utils/customVoices';
@@ -21,6 +21,8 @@ import { ProfilePictureModal } from './ProfilePictureModal';
 import { SharedMediaGalleryModal, SharedMediaStripCard } from './SharedMediaGalleryModal';
 import { collectChatSharedMedia, isSafeMediaOrLinkUrl, readAndCompressAvatarFile, type SharedMediaTab } from '../utils/chatMedia';
 import { MemorySyncDot } from './MemorySyncDot';
+import { DiaryNotebookCoverCard } from './diary/DiaryNotebookCoverCard';
+import type { DiaryStudioIntent } from './diary/diaryStudioTypes';
 
 interface ProfilePanelProps {
   closing?: boolean;
@@ -36,6 +38,8 @@ interface ProfilePanelProps {
   userProfile?: UserProfile;
   isMemorySyncing?: boolean;
   onMemorySyncStateChange?: (chatId: string, syncing: boolean) => void;
+  /** Opens Diary Studio on this persona's notebook (optionally straight into compose, import or export). */
+  onOpenDiaryNotebook?: (chatId: string, intent?: DiaryStudioIntent) => void;
 }
 
 const createDefaultSchedule = (): PersonaSchedule => ({
@@ -54,7 +58,7 @@ const createDefaultSchedule = (): PersonaSchedule => ({
 });
 
 export const ProfilePanel: React.FC<ProfilePanelProps> = ({ 
-  chat, allChats, onClose, onUpdate, onDeleteChat, onClearChat, onRefreshPersona, onTestAutomation, settings, userProfile, closing, isMemorySyncing = false, onMemorySyncStateChange
+  chat, allChats, onClose, onUpdate, onDeleteChat, onClearChat, onRefreshPersona, onTestAutomation, settings, userProfile, closing, isMemorySyncing = false, onMemorySyncStateChange, onOpenDiaryNotebook
 }) => {
   const [formData, setFormData] = useState({
     name: chat.name,
@@ -128,13 +132,6 @@ export const ProfilePanel: React.FC<ProfilePanelProps> = ({
       setClearMemoryOpts({ clearActiveMemory: false, clearPassiveMemory: false, clearDiaryMemories: false });
     }
   }, [showClearModal]);
-  const [memoryStartDate, setMemoryStartDate] = useState(getLocalDateKey());
-  const [memoryEndDate, setMemoryEndDate] = useState(getLocalDateKey());
-  const [memoryTitle, setMemoryTitle] = useState('');
-  const [memorySummary, setMemorySummary] = useState('');
-  const [editingMemoryId, setEditingMemoryId] = useState<string | null>(null);
-  const [editMemoryTitle, setEditMemoryTitle] = useState('');
-  const [editMemorySummary, setEditMemorySummary] = useState('');
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -191,7 +188,6 @@ export const ProfilePanel: React.FC<ProfilePanelProps> = ({
       return prev;
     });
     setUrlValue(chat.avatar);
-    setEditingMemoryId(null);
   }, [chat]);
 
   // Custom Voices & Modals State
@@ -685,6 +681,7 @@ export const ProfilePanel: React.FC<ProfilePanelProps> = ({
         permaMemories: chat.permaMemories,
         dismissedPermaKeys: chat.dismissedPermaKeys,
         lastPassiveSyncAt: chat.lastPassiveSyncAt,
+        diaryNotebookMeta: chat.diaryNotebookMeta,
         imageModel: formData.imageModel,
         voiceModel: formData.voiceModel,
       }
@@ -700,115 +697,6 @@ export const ProfilePanel: React.FC<ProfilePanelProps> = ({
     link.click();
     document.body.removeChild(link);
     URL.revokeObjectURL(url);
-  };
-
-  const memoryFileInputRef = useRef<HTMLInputElement>(null);
-
-  const handleExportMemories = () => {
-    if (formData.memoryBubbles.length === 0) {
-      alert("No memories to export.");
-      return;
-    }
-    const dataStr = JSON.stringify(formData.memoryBubbles, null, 2);
-    const blob = new Blob([dataStr], { type: "application/json" });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = `${chat.name.replace(/\s+/g, '_')}_Memories.json`;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
-  };
-
-  const handleImportMemories = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-
-    const reader = new FileReader();
-    reader.onload = (event) => {
-      try {
-        const content = event.target?.result as string;
-        const importedMemories: MemoryBubble[] = JSON.parse(content);
-        
-        if (!Array.isArray(importedMemories)) {
-          alert("Invalid memory file format.");
-          return;
-        }
-
-        const existingIds = new Set(formData.memoryBubbles.map(m => m.id));
-        const newMemories = importedMemories.filter(m => !existingIds.has(m.id));
-
-        if (newMemories.length === 0) {
-          alert("No new memories found to import.");
-        } else {
-          setFormData(prev => ({
-            ...prev,
-            memoryBubbles: [...prev.memoryBubbles, ...newMemories]
-          }));
-          alert(`Successfully imported ${newMemories.length} memories!`);
-        }
-      } catch (err) {
-        console.error("Failed to parse imported memories", err);
-        alert("Failed to parse the memory file. Ensure it is a valid JSON file.");
-      }
-      
-      if (memoryFileInputRef.current) memoryFileInputRef.current.value = '';
-    };
-    reader.readAsText(file);
-  };
-
-  const handleCreateMemory = () => {
-    const normalizedStart = normalizeDateKey(memoryStartDate);
-    const normalizedEnd = normalizeDateKey(memoryEndDate);
-    if (normalizedEnd < normalizedStart) {
-      alert('End date cannot be before start date.');
-      return;
-    }
-    if (getDaysBetween(normalizedStart, normalizedEnd) > 31) {
-      alert('A memory recollection can span up to 31 days at a time.');
-      return;
-    }
-    if (!memorySummary.trim()) {
-      alert('Write a memory note here, or use a chat date divider to auto-compress messages.');
-      return;
-    }
-
-    const newMemory: MemoryBubble = {
-      id: `memory-${Date.now()}`,
-      chatId: chat.id,
-      title: memoryTitle.trim() || `${formData.name} - ${formatDateRangeLabel(normalizedStart, normalizedEnd)}`,
-      startDate: normalizedStart,
-      endDate: normalizedEnd,
-      summary: memorySummary.trim(),
-      createdAt: new Date().toISOString()
-    };
-
-    setFormData(prev => ({
-      ...prev,
-      memoryBubbles: [...prev.memoryBubbles, newMemory]
-    }));
-    setMemoryTitle('');
-    setMemorySummary('');
-  };
-
-  const handleUpdateMemory = (memory: MemoryBubble) => {
-    setFormData(prev => ({
-      ...prev,
-      memoryBubbles: prev.memoryBubbles.map(item =>
-        item.id === memory.id
-          ? { ...item, title: editMemoryTitle.trim() || item.title, summary: editMemorySummary.trim(), updatedAt: new Date().toISOString() }
-          : item
-      )
-    }));
-    setEditingMemoryId(null);
-  };
-
-  const handleDeleteMemory = (memoryId: string) => {
-    setFormData(prev => ({
-      ...prev,
-      memoryBubbles: prev.memoryBubbles.filter(memory => memory.id !== memoryId)
-    }));
   };
 
   const updateScheduleBlock = (kind: 'weekday' | 'weekend', blockId: string, updates: Partial<PersonaScheduleBlock>) => {
@@ -1563,124 +1451,13 @@ export const ProfilePanel: React.FC<ProfilePanelProps> = ({
                   </div>
                 </div>
 
-                <div className="space-y-3">
-                  <div className="flex items-center gap-2 text-[#21c063]">
-                    <Plus size={16} />
-                    <h5 className="text-[calc(var(--msg-font-size)-0.5px)] font-medium">Add Manual Memory</h5>
-                  </div>
-                  <div className="grid grid-cols-2 gap-2">
-                    <input
-                      type="date"
-                      value={memoryStartDate}
-                      onChange={(e) => setMemoryStartDate(e.target.value)}
-                      className="bg-white dark:bg-[#202c33] border app-border rounded px-2 py-2 text-[calc(var(--msg-font-size)-2px)] outline-none text-primary"
-                    />
-                    <input
-                      type="date"
-                      value={memoryEndDate}
-                      onChange={(e) => setMemoryEndDate(e.target.value)}
-                      className="bg-white dark:bg-[#202c33] border app-border rounded px-2 py-2 text-[calc(var(--msg-font-size)-2px)] outline-none text-primary"
-                    />
-                  </div>
-                  <input
-                    value={memoryTitle}
-                    onChange={(e) => setMemoryTitle(e.target.value)}
-                    placeholder="Memory title"
-                    className="w-full bg-white dark:bg-[#202c33] border app-border rounded px-3 py-2 text-[calc(var(--msg-font-size)-1.5px)] outline-none text-primary"
-                  />
-                  <textarea
-                    value={memorySummary}
-                    onChange={(e) => setMemorySummary(e.target.value)}
-                    placeholder="Write the memory note. Use a chat date chip to auto-compress messages."
-                    rows={4}
-                    className="w-full bg-white dark:bg-[#202c33] border app-border rounded px-3 py-2 text-[calc(var(--msg-font-size)-1.5px)] outline-none resize-none text-primary"
-                  />
-                  <button
-                    onClick={handleCreateMemory}
-                    className="w-full bg-[#21c063] hover:bg-[#008f6f] text-white font-medium py-2 rounded transition-colors flex items-center justify-center gap-2 text-[calc(var(--msg-font-size)-1.5px)]"
-                  >
-                    <Save size={16} /> Add Memory
-                  </button>
-                </div>
-
-                <div className="space-y-3">
-                  <div className="flex items-center justify-between pl-1">
-                    <p className="text-[calc(var(--msg-font-size)-3.5px)] font-bold text-secondary uppercase tracking-widest">Saved Memories</p>
-                    <div className="flex items-center gap-2">
-                      <button 
-                        onClick={handleExportMemories}
-                        className="p-1 hover:bg-black/5 rounded text-secondary transition-colors"
-                        title="Export Memories"
-                      >
-                        <Download size={14} />
-                      </button>
-                      <button 
-                        onClick={() => memoryFileInputRef.current?.click()}
-                        className="p-1 hover:bg-black/5 rounded text-secondary transition-colors"
-                        title="Import Memories"
-                      >
-                        <Upload size={14} />
-                      </button>
-                      <input 
-                        type="file" 
-                        ref={memoryFileInputRef} 
-                        onChange={handleImportMemories} 
-                        accept=".json,.txt" 
-                        className="hidden" 
-                      />
-                    </div>
-                  </div>
-                  {formData.memoryBubbles.length === 0 ? (
-                    <p className="text-[calc(var(--msg-font-size)-2.5px)] text-secondary">No memories saved for this persona yet.</p>
-                  ) : formData.memoryBubbles.map(memory => (
-                    <div key={memory.id} className="p-3 bg-white dark:bg-[#202c33] border app-border rounded space-y-2">
-                      {editingMemoryId === memory.id ? (
-                        <>
-                          <input
-                            value={editMemoryTitle}
-                            onChange={(e) => setEditMemoryTitle(e.target.value)}
-                            className="w-full bg-transparent border-b app-border pb-1 text-[calc(var(--msg-font-size)-1.5px)] outline-none text-primary"
-                          />
-                          <textarea
-                            value={editMemorySummary}
-                            onChange={(e) => setEditMemorySummary(e.target.value)}
-                            rows={4}
-                            className="w-full bg-black/5 dark:bg-black/20 border app-border rounded p-2 text-[calc(var(--msg-font-size)-1.5px)] outline-none resize-none text-primary"
-                          />
-                          <div className="flex justify-end gap-2">
-                            <button onClick={() => setEditingMemoryId(null)} className="px-3 py-1 text-secondary hover:bg-black/10 rounded text-[calc(var(--msg-font-size)-2px)]">Cancel</button>
-                            <button onClick={() => handleUpdateMemory(memory)} className="px-3 py-1 bg-[#21c063] text-white rounded text-[calc(var(--msg-font-size)-2px)]">Save</button>
-                          </div>
-                        </>
-                      ) : (
-                        <>
-                          <div className="flex items-start justify-between gap-2">
-                            <div className="min-w-0">
-                              <p className="text-[calc(var(--msg-font-size)-1px)] text-primary font-medium truncate">{memory.title}</p>
-                              <p className="text-[calc(var(--msg-font-size)-3px)] text-secondary">{formatDateRangeLabel(memory.startDate, memory.endDate)}</p>
-                            </div>
-                            <div className="flex gap-1 shrink-0">
-                              <button
-                                onClick={() => {
-                                  setEditingMemoryId(memory.id);
-                                  setEditMemoryTitle(memory.title);
-                                  setEditMemorySummary(memory.summary);
-                                }}
-                                className="p-1.5 text-secondary hover:text-[#21c063] hover:bg-black/5 rounded"
-                              >
-                                <Edit3 size={15} />
-                              </button>
-                              <button onClick={() => handleDeleteMemory(memory.id)} className="p-1.5 text-secondary hover:text-red-500 hover:bg-black/5 rounded">
-                                <Trash2 size={15} />
-                              </button>
-                            </div>
-                          </div>
-                          <p className="text-[calc(var(--msg-font-size)-2px)] text-secondary whitespace-pre-wrap line-clamp-5">{memory.summary}</p>
-                        </>
-                      )}
-                    </div>
-                  ))}
-                </div>
+                <DiaryNotebookCoverCard
+                  chat={chat}
+                  variant="profile"
+                  todayKey={getAppDateKey(settings)}
+                  onOpen={() => onOpenDiaryNotebook?.(chat.id)}
+                  onAction={intent => onOpenDiaryNotebook?.(chat.id, intent)}
+                />
               </div>
             )}
           </div>

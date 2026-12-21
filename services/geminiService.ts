@@ -1,5 +1,6 @@
 import { personaLanguageInstruction } from '../utils/personaLanguage';
-import { GoogleGenAI, ThinkingLevel } from "@google/genai";
+import { ThinkingLevel } from "@google/genai";
+import { createCustomGenAI, describeCustomKeyError, isVertexPlatformApiKey, normalizeVertexCustomLocation, sanitizeVertexProjectId } from '../utils/customGeminiClient';
 import { UserProfile, AppSettings, HumaneSettings, MemoryBubble, PersonaVoiceSettings, SessionMemoryState, LastGeneratedImageContext, PermaMemoryItem } from "../types";
 import {
   downscaleReferenceImageDataUrl,
@@ -40,6 +41,66 @@ export async function checkVertexConnectionStatus(): Promise<{
     return { ...data, ok: res.ok };
   } catch (e: any) {
     return { ok: false, error: e.message || 'Unable to connect to server.' };
+  }
+}
+
+export async function testCustomApiKey(settings: AppSettings): Promise<{
+  ok: boolean;
+  message: string;
+  model: string;
+  endpointLabel: string;
+  latencyMs: number;
+}> {
+  const rawKey = (settings.apiKey || '').trim();
+  const model = normalizeTextModel(settings.selectedModel);
+  const isVertexKey = isVertexPlatformApiKey(rawKey);
+  const location = normalizeVertexCustomLocation(settings.vertexCustomLocation);
+  const projectId = sanitizeVertexProjectId(settings.vertexCustomProjectId);
+  const endpointLabel = !isVertexKey
+    ? 'AI Studio (generativelanguage.googleapis.com)'
+    : location === 'express'
+      ? 'Vertex AI Express (auto-region)'
+      : `Vertex AI ${location === 'us' ? 'US Multi-Region' : 'Global'} (${projectId || 'missing project'})`;
+
+  if (!rawKey) {
+    return { ok: false, message: 'Enter an API key first.', model, endpointLabel, latencyMs: 0 };
+  }
+  if (isVertexKey && location !== 'express' && !projectId) {
+    return {
+      ok: false,
+      message: 'Enter a valid GCP Project ID for Global or US Multi-Region mode, or switch back to Express (auto-region).',
+      model,
+      endpointLabel,
+      latencyMs: 0,
+    };
+  }
+
+  const startedAt = Date.now();
+  try {
+    const ai = createCustomGenAI(rawKey, settings);
+    const response = await ai.models.generateContent({
+      model,
+      contents: [{ role: 'user', parts: [{ text: 'Reply with OK' }] }],
+      config: { maxOutputTokens: 16, httpOptions: { timeout: 15000 } },
+    });
+    const latencyMs = Date.now() - startedAt;
+    const replyText = response?.text?.trim() || 'OK';
+    return {
+      ok: true,
+      message: `${model} responded (HTTP 200) via ${endpointLabel} in ${latencyMs}ms — "${replyText.slice(0, 40)}"`,
+      model,
+      endpointLabel,
+      latencyMs,
+    };
+  } catch (error: any) {
+    const latencyMs = Date.now() - startedAt;
+    return {
+      ok: false,
+      message: `${model} via ${endpointLabel}: ${describeCustomKeyError(error, isVertexKey)}`,
+      model,
+      endpointLabel,
+      latencyMs,
+    };
   }
 }
 
@@ -856,15 +917,16 @@ export const getGeminiResponse = async (
     }, 1, abortSignal, durable);
   }
 
-  // Option B: Custom API Key (Gemini AI Studio)
-  const finalKey = settings?.apiKey || (import.meta as any).env?.VITE_GEMINI_API_KEY;
+  // Option B: Custom API Key (Google AI Studio or Vertex AI Platform)
+  const finalKey = (settings?.apiKey || (import.meta as any).env?.VITE_GEMINI_API_KEY || '').trim();
+  const isVertexKey = isVertexPlatformApiKey(finalKey);
 
   if (!finalKey) {
     if (durable) throw new Error('API_KEY_MISSING');
-    return "API Key not configured. Please enter your Gemini AI Studio API key in Settings, or switch to 'Built-in (Vertex AI)' mode.";
+    return "API Key not configured. Please enter your Gemini AI Studio or Vertex AI Platform API key in Settings, or switch to 'Built-in (Vertex AI)' mode.";
   }
 
-  const ai = new GoogleGenAI({ apiKey: finalKey });
+  const ai = createCustomGenAI(finalKey, settings);
 
   try {
     const { systemInstruction, historyText } = buildPersonaPrompt(
@@ -941,9 +1003,9 @@ export const getGeminiResponse = async (
         return failure();
       } catch (error: any) {
         console.warn(`[Custom Gemini API Attempt ${attempt}/${maxRetries + 1} Error]:`, error?.message || error);
-        if (error.status === 401 || error.status === 403) {
+        if (error?.status === 401 || error?.status === 403 || error?.status === 404) {
           if (durable) throw error;
-          return "Invalid API Key. Please check your settings.";
+          return describeCustomKeyError(error, isVertexKey);
         }
         if (attempt <= maxRetries && isTransientError(error)) {
           const delay = attempt === 1 ? 1200 : 2500;
@@ -958,9 +1020,9 @@ export const getGeminiResponse = async (
   } catch (error: any) {
     if (abortSignal?.aborted) throw abortSignal.reason || new DOMException('Aborted', 'AbortError');
     console.error("Connection error:", error);
-    if (error?.status === 401 || error?.status === 403) {
+    if (error?.status === 401 || error?.status === 403 || error?.status === 404) {
       if (durable) throw error;
-      return "Invalid API Key. Please check your settings.";
+      return describeCustomKeyError(error, isVertexKey);
     }
     const lastUserText = messageHistory?.filter((m: any) => m.sender === 'me')?.pop()?.text;
     return failure();
@@ -1337,7 +1399,7 @@ export const getGeminiDiaryEntry = async (
       }
 
       if (batches.length <= 1) {
-        onProgress?.('Writing recollection with Gemini Helium...');
+        onProgress?.('Writing recollection with Gemini 4 Hydrogen...');
         return await fetchVertexDiary({
           persona,
           messageHistory: mappedHistory,
@@ -1395,7 +1457,7 @@ export const getGeminiDiaryEntry = async (
       return await runMultiBatchRecollection();
     }
 
-    onProgress?.(isMultiDayRange ? 'Writing multi-day recollection (Gemini Helium)...' : 'Writing diary entry (Gemini Helium)...');
+    onProgress?.(isMultiDayRange ? 'Writing multi-day recollection (Gemini 4 Hydrogen)...' : 'Writing diary entry (Gemini 4 Hydrogen)...');
     const singlePassResult = await fetchVertexDiary({
       persona,
       messageHistory: mappedHistory,
@@ -1419,10 +1481,10 @@ export const getGeminiDiaryEntry = async (
   const finalKey = settings?.apiKey || (import.meta as any).env?.VITE_GEMINI_API_KEY;
 
   if (!finalKey) {
-    return "API Key not configured. Please enter your Gemini AI Studio API key in Settings, or switch to 'Built-in (Vertex AI)' mode.";
+    return "API Key not configured. Please enter your Gemini AI Studio or Vertex AI Platform API key in Settings, or switch to 'Built-in (Vertex AI)' mode.";
   }
 
-  const ai = new GoogleGenAI({ apiKey: finalKey });
+  const ai = createCustomGenAI(finalKey, settings);
   const { prompt } = buildDiaryHistoryAndPrompt(persona, messageHistory, startDate, endDate, userProfile);
 
   const fallbackModels = Array.from(new Set([
@@ -1430,7 +1492,7 @@ export const getGeminiDiaryEntry = async (
     'gemini-3.8-flash'
   ]));
 
-  onProgress?.('Writing diary entry (Gemini Helium)...');
+  onProgress?.('Writing diary entry (Gemini 4 Hydrogen)...');
   for (let i = 0; i < fallbackModels.length; i++) {
     const modelToUse = fallbackModels[i];
     try {
@@ -1439,7 +1501,7 @@ export const getGeminiDiaryEntry = async (
         contents: [{ role: 'user', parts: [{ text: prompt }] }],
         config: {
           maxOutputTokens: 32768,
-          ...(modelToUse === 'gemini-helium' ? { thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM } } : {}),
+          ...(modelToUse === 'gemini-4-hydrogen' ? { thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM } } : {}),
           httpOptions: { timeout: 120000 },
         },
       });
@@ -1522,12 +1584,12 @@ export async function transcribeAudioChunk(params: {
     return { ok: false, error: 'Audio transcription unavailable.' };
   }
 
-  const finalKey = settings?.apiKey || (import.meta as any).env?.VITE_GEMINI_API_KEY;
+  const finalKey = (settings?.apiKey || (import.meta as any).env?.VITE_GEMINI_API_KEY || '').trim();
   if (!finalKey) {
-    return { ok: false, error: 'Gemini AI Studio API key missing.' };
+    return { ok: false, error: 'Gemini AI Studio or Vertex AI Platform API key missing.' };
   }
 
-  const ai = new GoogleGenAI({ apiKey: finalKey });
+  const ai = createCustomGenAI(finalKey, settings);
   const resolved = await resolveMediaToInlineDataBrowser(audioDataUrl, mimeType || 'audio/wav');
   if (!resolved) {
     return { ok: false, error: 'Invalid audio data.' };
@@ -1698,7 +1760,7 @@ export const syncSessionMemoryDetailed = async (params: {
   }
 
   try {
-    const ai = new GoogleGenAI({ apiKey: finalKey });
+    const ai = createCustomGenAI(finalKey, settings);
     const companionName = userProfile?.name && userProfile.name !== 'You' ? userProfile.name : 'the user';
     const prompt = buildSessionMemoryExtractorPrompt({
       personaName: persona.name,
@@ -1819,7 +1881,7 @@ export const runYesterdayMemoryReviewDetailed = async (params: {
   let lastError = 'Gemini AI Studio yesterday review failed.';
   for (const modelToUse of modelsToTry) {
     try {
-      const ai = new GoogleGenAI({ apiKey: finalKey });
+      const ai = createCustomGenAI(finalKey, settings);
       const response = await ai.models.generateContent({
         model: modelToUse,
         contents: [{ role: 'user', parts: [{ text: prompt }] }],
@@ -1934,7 +1996,7 @@ export const runPassiveConsolidationDetailed = async (params: {
   }
 
   try {
-    const ai = new GoogleGenAI({ apiKey: finalKey });
+    const ai = createCustomGenAI(finalKey, settings);
     const companionName = userProfile?.name && userProfile.name !== 'You' ? userProfile.name : 'the user';
     const prompt = buildPassiveConsolidationPrompt({
       personaName: persona.name,
@@ -2043,11 +2105,11 @@ export const generateGeminiVoiceNote = async (
   const finalKey = settings?.apiKey || (import.meta as any).env?.VITE_GEMINI_API_KEY;
 
   if (!finalKey) {
-    return { ok: false, error: "API Key not configured. Enter your Gemini AI Studio API key in Settings." };
+    return { ok: false, error: "API Key not configured. Enter your Gemini AI Studio or Vertex AI Platform API key in Settings." };
   }
 
   try {
-    const ai = new GoogleGenAI({ apiKey: finalKey });
+    const ai = createCustomGenAI(finalKey, settings);
     let audioBase64: string | undefined;
     let mimeType = 'audio/wav';
 
@@ -2180,6 +2242,27 @@ export const generateGeminiVoiceNote = async (
     return { ok: false, error: error?.message || "TTS generation error." };
   }
 };
+
+/**
+ * Diary Studio Voice Book: one narration part in the persona's own voice. It reuses the voice-note path
+ * exactly (Built-in Cloud `/api/gemini/tts` or the Studio API key, same voice selection, style and language).
+ */
+export const synthesizeDiaryChunkTTS = (params: {
+  text: string;
+  voiceName: string;
+  settings?: AppSettings;
+  persona: { name?: string; language?: string; speechStyle?: string; role?: string };
+  voiceSettings?: PersonaVoiceSettings;
+  signal?: AbortSignal;
+}): Promise<{ ok: boolean; audioDataUrl?: string; error?: string }> =>
+  generateGeminiVoiceNote(
+    params.text,
+    params.voiceName,
+    params.settings,
+    { name: params.persona.name, speechStyle: params.persona.speechStyle, language: params.persona.language, role: params.persona.role },
+    params.voiceSettings,
+    params.signal
+  );
 
 /**
  * Helper to convert an avatar URL or data URI to base64 inlineData
@@ -2365,7 +2448,7 @@ export async function synthesizeImageContextAndCaption(
   }
 
   try {
-    const ai = new GoogleGenAI({ apiKey: finalKey });
+    const ai = createCustomGenAI(finalKey, settings);
     const sampledActivities = getSuggestedActivitiesSample(7);
 
     const historySnippet = (messageHistory || [])
@@ -2689,7 +2772,7 @@ export async function generatePersonaImage(options: {
   }
 
   try {
-    const ai = new GoogleGenAI({ apiKey: finalKey });
+    const ai = createCustomGenAI(finalKey, settings);
 
     const assembled = assemblePersonaImageParts({
       mode,
@@ -2836,7 +2919,7 @@ export async function generatePersonaImageExcuse(
     const finalKey = settings?.apiKey || (import.meta as any).env?.VITE_GEMINI_API_KEY;
     if (finalKey) {
       try {
-        const ai = new GoogleGenAI({ apiKey: finalKey });
+        const ai = createCustomGenAI(finalKey, settings);
         const excusePrompt = `${personaLanguageInstruction(persona.language)}
 You are ${persona.name}. The user asked you to send a photo ('${userPrompt}'), but right now your camera is unavailable (e.g. app crashed, camera glitch, bad lighting). In your exact natural speech style (${persona.speechStyle || 'casual'}), reply with 1 short, in-character sentence explaining why you can't send one right now. Never say you are an AI.`;
         const res = await ai.models.generateContent({

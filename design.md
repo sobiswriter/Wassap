@@ -1,5 +1,11 @@
 # Wassap Design System (`design.md`)
 
+## Diary Studio (v2.0.0 Phase 4, 20 December 2026)
+- **Papers**: six stationery palettes in `utils/diaryThemeTokens.ts` (Warm Cream Parchment, Midnight Ink & Gold, Kraft Scrapbook, Pressed Floral Linen, Classic Ruled Ledger, Rainy Dusk Paper), each with ink and muted colours checked at ≥ 4.5:1 and ≥ 3:1; `DIARY_INK_SAVER` colours for printing dark papers.
+- **Type**: four font stacks (Literary Serif, Handwritten, Typewriter, Clean Sans) with Devanagari and emoji fallbacks; three text sizes. The paginator measures each font so pages never clip.
+- **Motion**: 3D page turn on the desktop spread, swipe on phones, 700 ms seal-break animation, soft read-along glow. Reduced motion makes all of these instant or static.
+- **Ornaments**: 8 wax-seal moods, Polaroid / Washi Tape / Minimal / Postage Stamp photo frames, cassette-style clip buttons, linen capsule envelope with countdown, brass-clasp lock screen.
+- **Navigation**: phone bar is Chats | Updates | Shelf | Settings; the desktop sidebar has a `Diary Shelf` button; Guide is a tab beside Updates. Touch targets stay 44 px, including the 360 px reader toolbar.
 ## v1.9.9.9 release presentation (4 December 2026)
 
 Browser/PWA titles and metadata show `v1.9.9.9`, with a dated System Updates card highlighting Rolling 2-Day Session Memory, Google Account & Persistent Firestore Sync, Recent Retry & Edit, Instant Online Read, Permanent Failed-Message Deletion, and Voice Note Audio/System Sound options.
@@ -264,3 +270,10 @@ body, input, button, textarea {
 ## Call pickup and history (18 October 2026)
 - Display Ringing during a random 6–12 second local ringback while recent context prepares; keep mute, playback, minimize and End available. Do not show connected time or send microphone audio before pickup. Slow provider setup may show Connecting afterward; show an actionable failure instead of a false pickup.
 - A cancelled ring is labeled Cancelled. Successful call cards show connected duration; under a minute, offer an expandable, selectable labeled transcript. At least a minute with usable speech produces an expandable summary and a diary. Keep previews compact and use theme bubble/text colors in both modes. Raw transcript/summary text is also available to the AI in message history.
+
+## Diary Studio motion (Phase 4 polish, 20 December 2026)
+
+- All diary motion goes through `components/diary/diaryMotion.ts` (GSAP, lazy `vendor-gsap` chunk). Use its eases (`out` entrances, `in` exits, `glide` long travel, `settle` small landings) and durations (fast 0.2 s, base 0.36 s, slow 0.62 s).
+- Animate transform and opacity only; clear inline styles when done so CSS hover/active states return. Pause CSS transitions/animations on an element while GSAP drives it.
+- Under `prefers-reduced-motion` motion becomes a short fade or nothing; page turns jump.
+- Phone first: design at 360 px, keep 320 px working, touch targets stay at least 44 px. Pages turn by swipe on phones and by a turning leaf on the desktop spread; a page that opens presses its mood seal, inks the signature and develops new photos; the capsule seal cracks in two before the flap opens; the phone Voice Book mini-player rises in and sinks out.

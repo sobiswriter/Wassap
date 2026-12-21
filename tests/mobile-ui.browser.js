@@ -108,14 +108,22 @@ async (page) => {
   await profile.waitFor({ state: 'hidden' });
   await page.getByRole('button', { name: 'Back to chats' }).click();
   await page.getByRole('button', { name: 'New chat', exact: true }).waitFor();
-  for (const [button, name] of [['Guide', 'Guide'], ['App updates', 'App updates']]) {
-    await page.getByRole('button', { name: button, exact: true }).click();
-    const panel = page.getByRole('dialog', { name, exact: true });
-    await panel.waitFor();
-    await panel.locator('[data-panel-close]').click();
-    await panel.waitFor({ state: 'hidden' });
-    await page.waitForFunction(() => !history.state?.panelOpen);
-  }
+  // Phase 4: the Guide is a tab inside App updates, and the freed nav slot opens the Diary Shelf.
+  await page.getByRole('button', { name: 'App updates', exact: true }).click();
+  const updatesPanel = page.getByRole('dialog', { name: 'App updates', exact: true });
+  await updatesPanel.waitFor();
+  await updatesPanel.getByRole('tab', { name: 'Guide', exact: true }).click();
+  check(await updatesPanel.getByRole('tab', { name: 'Guide', exact: true }).getAttribute('aria-selected') === 'true', 'Guide tab not selected');
+  await updatesPanel.getByRole('tabpanel').getByText('Living the Dream with').waitFor();
+  await updatesPanel.locator('[data-panel-close]').click();
+  await updatesPanel.waitFor({ state: 'hidden' });
+  await page.waitForFunction(() => !history.state?.panelOpen);
+  await page.getByRole('button', { name: 'Open Diary Shelf', exact: true }).click();
+  const studio = page.getByRole('dialog', { name: 'Diary Studio', exact: true });
+  await studio.waitFor();
+  await studio.locator('[data-panel-close]').click();
+  await studio.waitFor({ state: 'hidden' });
+  await page.waitForFunction(() => !history.state?.panelOpen);
   for (const [button, name] of [['New group', 'New group'], ['Your profile', 'Your profile'], ['Calendar notes', 'Calendar notes']]) {
     await page.getByRole('button', { name: 'More options', exact: true }).click();
     await page.getByRole('button', { name: button, exact: true }).click();

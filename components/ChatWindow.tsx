@@ -1,5 +1,5 @@
 import React, { useRef, useEffect, useState, useMemo } from 'react';
-import { Search, MoreVertical, CheckCheck, Check, Clock, CircleAlert, Upload, Lock, X, Trash2, Info, Eraser, FileText, UserPlus, File, Download, ArrowLeft, User, CornerDownLeft, Copy, Save, Camera, Mic, ChevronDown, ChevronUp, Calendar, Star, Share2, Phone, Archive, ArchiveRestore, Maximize2, RotateCcw, BookmarkPlus } from 'lucide-react';
+import { Search, MoreVertical, CheckCheck, Check, Clock, CircleAlert, Upload, Lock, X, Trash2, Info, Eraser, FileText, UserPlus, File, Download, ArrowLeft, User, CornerDownLeft, Copy, Save, Camera, Mic, ChevronDown, ChevronUp, Calendar, Star, Share2, Phone, Archive, ArchiveRestore, Maximize2, RotateCcw, BookmarkPlus, NotebookPen } from 'lucide-react';
 import { Chat, ClearChatMemoryOptions, MemoryBubble, Message, AppSettings, UserProfile, PermaMemoryCategory, PermaMemoryItem, PermaMemoryRecurrence } from '../types';
 import { ConfirmationModal } from './ConfirmationModal';
 import { ClearChatMemoryOptionsBox } from './ClearChatMemoryOptionsBox';
@@ -37,6 +37,8 @@ interface ChatWindowProps {
   retryDisabled?: boolean;
   onSaveMemory?: (chatId: string, memory: MemoryBubble) => void;
   onSavePermaMemory?: (chatId: string, item: PermaMemoryItem) => void;
+  /** Diary Studio bridge: keep the selected messages as highlights, Polaroids or a new entry. */
+  onSendToDiary?: (chatId: string, messageIds: string[]) => void;
   onDeleteMessages?: (chatId: string, messageIds: string[]) => void;
   onMarkAsRead?: (chatId: string, messageIds?: string[]) => void;
   onToggleReaction?: (chatId: string, messageId: string, emoji: string) => void;
@@ -150,7 +152,7 @@ const DateMemoryModal: React.FC<{
     }
     
     setIsGenerating(true);
-    setProgressStatus(isMultiDay ? 'Preparing recollection with Gemini Helium...' : 'Writing diary with Gemini Helium...');
+    setProgressStatus(isMultiDay ? 'Preparing recollection with Gemini 4 Hydrogen...' : 'Writing diary with Gemini 4 Hydrogen...');
     try {
       const diaryEntry = await getGeminiDiaryEntry(
         { 
@@ -1239,6 +1241,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
   retryDisabled,
   onSaveMemory,
   onSavePermaMemory,
+  onSendToDiary,
   onDeleteMessages, 
   onMarkAsRead, 
   onToggleReaction,
@@ -1944,6 +1947,22 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
                   className="p-1.5 sm:p-2 hover:bg-black/5 dark:hover:bg-white/5 rounded-full transition-colors hover:text-[#21c063] touch-btn shrink-0"
                 >
                   <Sparkles size={20} />
+                </button>
+             )}
+             {!chat.isGroup && onSendToDiary && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    triggerHaptic('tap');
+                    const ids = chat.messages.filter(m => selectedMessageIds.includes(m.id)).map(m => m.id);
+                    if (ids.length > 0) onSendToDiary(chat.id, ids);
+                    setSelectedMessageIds([]);
+                  }}
+                  title="Send to Diary Studio"
+                  aria-label="To Diary"
+                  className="p-1.5 sm:p-2 hover:bg-black/5 dark:hover:bg-white/5 rounded-full transition-colors hover:text-[#21c063] touch-btn shrink-0"
+                >
+                  <NotebookPen size={20} />
                 </button>
              )}
              {!chat.isGroup && onSavePermaMemory && selectedMessageIds.length === 1 && (

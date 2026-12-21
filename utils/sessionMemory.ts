@@ -952,7 +952,7 @@ export function mergeYesterdayReviewResult(
   current: SessionMemoryState,
   rawJsonText: string,
   reviewedDate: string,
-  reviewSource: 'ai-helium' | 'ai-hydrogen' | 'local' | 'user' = 'ai-helium'
+  reviewSource: 'ai-helium' | 'ai-hydrogen' | 'local' | 'user' = 'ai-hydrogen'
 ): SessionMemoryState {
   const trimmed = (rawJsonText || '').trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '').trim();
   let parsed: any = null;

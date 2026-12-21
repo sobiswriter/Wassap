@@ -50,11 +50,78 @@ export function parsePersonaBackup(raw: unknown): PersonaBackupData['persona'] {
     if (automation.lastInactivityTriggered !== undefined && !Number.isFinite(automation.lastInactivityTriggered)) return fail();
     fields(automation, ['lastInactivityType'], 'string');
   }
+  // Phase 4 diary fields are optional; when present they must have the right shape.
+  const finite = (value: Record<string, any>, keys: string[]) => {
+    if (keys.some(key => value[key] !== undefined && !Number.isFinite(value[key]))) fail();
+  };
+  const oneOf = (value: unknown, allowed: readonly string[]) => {
+    if (value !== undefined && !allowed.includes(value as string)) fail();
+  };
+  const required = (value: Record<string, any>, keys: string[]) => {
+    if (keys.some(key => typeof value[key] !== 'string')) fail();
+  };
+  const objects = (items: unknown, check: (item: Record<string, any>) => void) => {
+    if (items === undefined) return;
+    if (!Array.isArray(items)) return fail();
+    for (const item of items) {
+      if (!object(item)) return fail();
+      check(item);
+    }
+  };
+  const DIARY_THEMES = ['cream-parchment', 'midnight-gold', 'kraft-scrapbook', 'pressed-floral', 'ruled-ledger', 'rainy-dusk'];
+  const DIARY_FONTS = ['literary-serif', 'handwritten', 'typewriter', 'clean-sans'];
   if (data.memoryBubbles !== undefined) {
     if (!Array.isArray(data.memoryBubbles)) return fail();
     for (const memory of data.memoryBubbles) {
       if (!object(memory) || ['id', 'chatId', 'title', 'startDate', 'endDate', 'summary', 'createdAt'].some(key => typeof memory[key] !== 'string')) return fail();
-      fields(memory, ['updatedAt'], 'string');
+      fields(memory, ['updatedAt', 'callId', 'location', 'weather', 'chapter', 'unlockAt', 'sealedPrompt', 'signOff'], 'string');
+      fields(memory, ['isBookmarked', 'isFavorite'], 'boolean');
+      oneOf(memory.entryType, ['diary', 'recollection', 'chronicle', 'call', 'custom', 'capsule']);
+      oneOf(memory.mood, ['warm', 'nostalgic', 'late-night', 'playful', 'heartfelt', 'milestone', 'quiet', 'bittersweet']);
+      oneOf(memory.themeId, DIARY_THEMES);
+      oneOf(memory.fontPreset, DIARY_FONTS);
+      if (memory.tags !== undefined && (!Array.isArray(memory.tags) || memory.tags.some((tag: unknown) => typeof tag !== 'string'))) return fail();
+      objects(memory.photoMoments, moment => {
+        required(moment, ['id', 'mediaId', 'createdAt']);
+        fields(moment, ['caption', 'takenLabel', 'sourceMessageId'], 'string');
+        oneOf(moment.frameStyle, ['polaroid', 'washi', 'minimal', 'stamp']);
+        finite(moment, ['rotation', 'afterParagraph']);
+      });
+      objects(memory.audioPins, pin => {
+        required(pin, ['id', 'mediaId', 'label', 'createdAt']);
+        fields(pin, ['sourceMessageId'], 'string');
+        finite(pin, ['durationSec', 'afterParagraph']);
+      });
+      objects(memory.highlights, highlight => {
+        required(highlight, ['id', 'quote']);
+        fields(highlight, ['note'], 'string');
+        oneOf(highlight.color, ['amber', 'rose', 'sage', 'ink']);
+      });
+      if (memory.narration !== undefined) {
+        const narration = memory.narration;
+        if (!object(narration)) return fail();
+        required(narration, ['mediaId', 'voiceLabel', 'voiceModel', 'createdAt', 'sourceTextHash']);
+        if (!Number.isFinite(narration.durationSec) || !Number.isFinite(narration.chunkCount)) return fail();
+        objects(narration.chunks, chunk => {
+          if (!Array.isArray(chunk.paragraphIndices) || chunk.paragraphIndices.some((index: unknown) => !Number.isInteger(index))) fail();
+          if (!Number.isFinite(chunk.startSec) || !Number.isFinite(chunk.endSec)) fail();
+        });
+      }
+    }
+  }
+  if (data.diaryNotebookMeta !== undefined) {
+    const meta = data.diaryNotebookMeta;
+    if (!object(meta)) return fail();
+    fields(meta, ['coverTitle', 'coverSubtitle', 'dedication', 'coverMediaId', 'defaultSignOff', 'lastOpenedBubbleId'], 'string');
+    fields(meta, ['soundEffects'], 'boolean');
+    oneOf(meta.coverTheme, DIARY_THEMES);
+    oneOf(meta.defaultTheme, DIARY_THEMES);
+    oneOf(meta.defaultFont, DIARY_FONTS);
+    finite(meta, ['lastOpenedPageIndex']);
+    if (meta.lock !== undefined) {
+      if (!object(meta.lock) || typeof meta.lock.enabled !== 'boolean') return fail();
+      required(meta.lock, ['saltHex', 'hashHex', 'updatedAt']);
+      fields(meta.lock, ['hint'], 'string');
     }
   }
   if (data.sessionMemory !== undefined) {

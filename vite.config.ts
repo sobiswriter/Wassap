@@ -72,6 +72,11 @@ export default defineConfig(({ mode }) => {
           manualChunks(id) {
             if (id.includes('commonjsHelpers')) return 'vendor-other';
             if (id.includes('node_modules')) {
+              // GSAP is imported only by the lazy Diary Studio chunks. Its own chunk keeps it out of the
+              // startup `vendor-other` preload, so chat never downloads it.
+              if (/[\\/]node_modules[\\/]gsap[\\/]/.test(id)) {
+                return 'vendor-gsap';
+              }
               if (id.includes('react') || id.includes('react-dom')) {
                 return 'vendor-react';
               }

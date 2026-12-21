@@ -14,8 +14,9 @@ import { getCalls, saveCall, deleteCall, shouldSummarizeCall, formatCallDuration
 // Lazy-loaded secondary panels to optimize initial bundle size & load performance
 const ProfilePanel = React.lazy(() => import('./components/ProfilePanel').then(m => ({ default: m.ProfilePanel })));
 const SettingsPopover = React.lazy(() => import('./components/SettingsPopover').then(m => ({ default: m.SettingsPopover })));
-const GuidePanel = React.lazy(() => import('./components/GuidePanel').then(m => ({ default: m.GuidePanel })));
-const UpdatesPanel = React.lazy(() => import('./components/UpdatesPanel').then(m => ({ default: m.UpdatesPanel })));
+const UpdatesAndGuidePanel = React.lazy(() => import('./components/UpdatesAndGuidePanel').then(m => ({ default: m.UpdatesAndGuidePanel })));
+const DiaryStudioModal = React.lazy(() => import('./components/diary/DiaryStudioModal').then(m => ({ default: m.DiaryStudioModal })));
+const DiarySaveFromChatModal = React.lazy(() => import('./components/diary/DiarySaveFromChatModal').then(m => ({ default: m.DiarySaveFromChatModal })));
 const NewChatPanel = React.lazy(() => import('./components/NewChatPanel').then(m => ({ default: m.NewChatPanel })));
 const NewGroupPanel = React.lazy(() => import('./components/NewGroupPanel').then(m => ({ default: m.NewGroupPanel })));
 const UserProfilePanel = React.lazy(() => import('./components/UserProfilePanel').then(m => ({ default: m.UserProfilePanel })));
@@ -75,6 +76,8 @@ import {
 } from './utils/offlineQueue';
 import { resolveRetrySelection, buildRetryHintContext } from './utils/retryTurn';
 import { MobileActionFAB } from './components/MobileActionFAB';
+import type { DiaryStudioRequest, UpdateDiaryChat } from './components/diary/diaryStudioTypes';
+import { collectDiaryAssetMediaIds } from './utils/diaryAssets';
 
 // Helper to determine if a persona should reply with a voice note
 const shouldReplyWithVoiceNote = (
@@ -163,6 +166,8 @@ const buildNotificationPersonaData = (chat: Chat, overrideUser?: UserProfile, ov
     model: normalizeTextModel(currentSettings?.selectedModel),
     provider: currentSettings?.aiProvider || 'vertex',
     customApiKey: currentSettings?.apiKey,
+    vertexCustomProjectId: currentSettings?.vertexCustomProjectId,
+    vertexCustomLocation: currentSettings?.vertexCustomLocation,
     enableTextStacking: currentSettings?.enableTextStacking !== false,
     textStackingDelay: currentSettings?.textStackingDelay || 10,
     clientTimeContext,
@@ -873,25 +878,41 @@ const App: React.FC = () => {
   const [showUserProfilePanel, setShowUserProfilePanel] = useState(false);
   const [showSettingsPopover, setShowSettingsPopover] = useState(false);
   const [showCalendarWidget, setShowCalendarWidget] = useState(false);
-  const [showGuide, setShowGuide] = useState(false);
   const [showUpdates, setShowUpdates] = useState(false);
+  const [diaryStudio, setDiaryStudio] = useState<DiaryStudioRequest | null>(null);
+  // "To Diary" from the chat selection bar (4B bridge).
+  const [diarySaveRequest, setDiarySaveRequest] = useState<{ chatId: string; messageIds: string[] } | null>(null);
   const closingPanelHistoryRef = React.useRef(false);
-  const mobilePanelOpen = isMobile && (showSettingsPopover || showNewChatPanel || showNewGroupPanel || showUserProfilePanel || showCalendarWidget || showProfilePanel || showGuide || showUpdates);
+  const mobilePanelOpen = isMobile && (showSettingsPopover || showNewChatPanel || showNewGroupPanel || showUserProfilePanel || showCalendarWidget || showProfilePanel || showUpdates || Boolean(diaryStudio));
 
   useEffect(() => {
     if (!mobilePanelOpen) return;
     const previousFocus = document.activeElement as HTMLElement | null;
     let panel: HTMLElement | undefined;
+    let addedAttrs: string[] = [];
+    const setAttr = (el: HTMLElement, name: string, value: string) => {
+      if (!el.hasAttribute(name)) addedAttrs.push(name);
+      el.setAttribute(name, value);
+    };
+    const restoreAttrs = () => {
+      if (!panel?.isConnected) return;
+      for (const name of addedAttrs) panel.removeAttribute(name);
+      addedAttrs = [];
+    };
     const focusPanel = () => {
       const next = Array.from(document.querySelectorAll<HTMLElement>('[data-app-panel]'))
         .filter(element => element.getClientRects().length)
         .sort((a, b) => (Number(getComputedStyle(b).zIndex) || 0) - (Number(getComputedStyle(a).zIndex) || 0))[0];
       if (!next || next === panel) return;
+      restoreAttrs();
       panel = next;
-      panel.setAttribute('role', 'dialog');
-      panel.setAttribute('aria-modal', 'true');
-      panel.setAttribute('aria-label', panel.dataset.appPanel || 'Panel');
-      panel.tabIndex = -1;
+      setAttr(panel, 'role', 'dialog');
+      setAttr(panel, 'aria-modal', 'true');
+      setAttr(panel, 'aria-label', panel.dataset.appPanel || 'Panel');
+      if (!panel.hasAttribute('tabindex')) {
+        addedAttrs.push('tabindex');
+        panel.tabIndex = -1;
+      }
       (panel.querySelector<HTMLElement>('[data-panel-close]') || panel).focus({ preventScroll: true });
     };
     const handleKey = (event: KeyboardEvent) => {
@@ -915,12 +936,10 @@ const App: React.FC = () => {
     return () => {
       observer.disconnect();
       window.removeEventListener('keydown', handleKey);
-      if (panel?.isConnected) {
-        panel.removeAttribute('role'); panel.removeAttribute('aria-modal'); panel.removeAttribute('aria-label'); panel.removeAttribute('tabindex');
-      }
+      restoreAttrs();
       if (previousFocus?.isConnected && !previousFocus.closest('[inert]')) previousFocus.focus({ preventScroll: true });
     };
-  }, [mobilePanelOpen, showSettingsPopover, showNewChatPanel, showNewGroupPanel, showUserProfilePanel, showCalendarWidget, showProfilePanel, showGuide, showUpdates]);
+  }, [mobilePanelOpen, showSettingsPopover, showNewChatPanel, showNewGroupPanel, showUserProfilePanel, showCalendarWidget, showProfilePanel, showUpdates, diaryStudio]);
   const [chatSearchTerm, setChatSearchTerm] = useState('');
   const [replyingTo, setReplyingTo] = useState<Message | null>(null);
   const chatsRef = React.useRef<Chat[]>(chats);
@@ -1302,6 +1321,10 @@ const App: React.FC = () => {
     setChats(next);
     return saved;
   };
+
+  // Diary Studio writes go through the same synchronous commit, so chatsRef and localStorage never lag behind.
+  const updateDiaryChat: UpdateDiaryChat = (chatId, updater) =>
+    commitChatUpdate(previous => previous.map(chat => (chat.id === chatId ? updater(chat) : chat)));
 
   const completeQueuedTurn = async (chatId: string, messageIds: string[]) => {
     if (!saveChatsNow(chatsRef.current)) return;
@@ -2725,7 +2748,7 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
 
   // Handle native hardware back button safely
   useEffect(() => {
-    const isPanelOpen = showSettingsPopover || showNewChatPanel || showNewGroupPanel || showUserProfilePanel || showCalendarWidget || showProfilePanel || showGuide || showUpdates;
+    const isPanelOpen = showSettingsPopover || showNewChatPanel || showNewGroupPanel || showUserProfilePanel || showCalendarWidget || showProfilePanel || showUpdates || Boolean(diaryStudio) || Boolean(diarySaveRequest);
 
     if (isMobile && isPanelOpen && !window.history.state?.panelOpen) {
       window.history.pushState({ panelOpen: true }, '');
@@ -2742,6 +2765,20 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
         window.history.pushState({ view: activeView }, '');
         return;
       }
+      if (diarySaveRequest) {
+        setDiarySaveRequest(null);
+        return;
+      }
+      if (diaryStudio) {
+        // Diary Studio closes its own sheets (and Notebook -> Shelf) first; otherwise only the studio closes,
+        // leaving a Contact info panel underneath open (this effect then re-pushes its history entry).
+        if (!window.dispatchEvent(new Event('wassap:diary-back', { cancelable: true }))) {
+          if (isMobile) window.history.pushState({ panelOpen: true }, '');
+          return;
+        }
+        setDiaryStudio(null);
+        return;
+      }
       if (isPanelOpen) {
         if (showProfilePanel) closeProfilePanel();
         setShowNewChatPanel(false);
@@ -2749,7 +2786,6 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
         setShowUserProfilePanel(false);
         setShowSettingsPopover(false);
         setShowCalendarWidget(false);
-        setShowGuide(false);
         setShowUpdates(false);
       } else if (activeView === 'chat') {
         setActiveView('list');
@@ -2757,7 +2793,7 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
     };
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);
-  }, [activeView, isMobile, showSettingsPopover, showNewChatPanel, showNewGroupPanel, showUserProfilePanel, showCalendarWidget, showProfilePanel, showGuide, showUpdates, closeProfilePanel]);
+  }, [activeView, isMobile, showSettingsPopover, showNewChatPanel, showNewGroupPanel, showUserProfilePanel, showCalendarWidget, showProfilePanel, showUpdates, diaryStudio, diarySaveRequest, closeProfilePanel]);
 
 
 
@@ -4233,8 +4269,8 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
     setShowNewChatPanel(false);
     setShowNewGroupPanel(false);
     setShowSettingsPopover(false);
-    setShowGuide(false);
     setShowUpdates(false);
+    setDiaryStudio(null);
     setShowUserProfilePanel(false);
     setShowCalendarWidget(false);
     setChatSearchTerm('');
@@ -4651,8 +4687,12 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
   }, [flushOfflineQueue, reconcileBackgroundExchanges]);
 
   const handleBack = () => {
-    // Instead of setActiveView, use history back to trigger popstate
-    window.history.back();
+    // Use history back only when history is synced to the chat view; otherwise fall back directly to the list.
+    if (window.history.state?.view === 'chat' && !closingPanelHistoryRef.current) {
+      window.history.back();
+    } else {
+      setActiveView('list');
+    }
   };
 
   const handleCreateGroup = (data: { name: string; avatar: string; memberIds: string[] }) => {
@@ -4707,6 +4747,7 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
       automation: personaData.automation,
       humaneSettings: personaData.humaneSettings,
       memoryBubbles: Array.isArray(personaData.memoryBubbles) ? personaData.memoryBubbles : [],
+      diaryNotebookMeta: personaData.diaryNotebookMeta,
       sessionMemory: personaData.sessionMemory,
       permaMemories: Array.isArray(personaData.permaMemories) ? personaData.permaMemories : [],
       dismissedPermaKeys: Array.isArray(personaData.dismissedPermaKeys) ? personaData.dismissedPermaKeys : [],
@@ -4809,6 +4850,11 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
         if (voiceMediaId) {
           deleteMedia(voiceMediaId).catch(() => {});
         }
+      }
+      // D29: deleting the diary entries also deletes their photos, voice clips and narrations (only `diary-*` keys).
+      // The notebook's cover, lock and settings stay.
+      if (clearOpts.clearDiaryMemories) {
+        for (const mediaId of collectDiaryAssetMediaIds(targetChat.memoryBubbles)) deleteMedia(mediaId).catch(() => {});
       }
     }
 
@@ -5061,7 +5107,7 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
             onUserProfileClick={() => setShowUserProfilePanel(!showUserProfilePanel)}
             onSettingsClick={() => setShowSettingsPopover(!showSettingsPopover)}
             onCalendarClick={() => setShowCalendarWidget(!showCalendarWidget)}
-            onGuideClick={() => setShowGuide(true)}
+            onShelfClick={() => setDiaryStudio({ origin: 'shelf' })}
             onUpdatesClick={() => setShowUpdates(true)}
           />
         </div>
@@ -5121,7 +5167,7 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
             isMobile={isMobile}
             isActive={!isMobile || activeView === 'list'}
           />
-          {isMobile && <MobileNavigation unreadCount={unreadTotal} onGuideClick={() => setShowGuide(true)} onUpdatesClick={() => setShowUpdates(true)} onSettingsClick={() => setShowSettingsPopover(true)} />}
+          {isMobile && <MobileNavigation unreadCount={unreadTotal} onShelfClick={() => setDiaryStudio({ origin: 'shelf' })} onUpdatesClick={() => setShowUpdates(true)} onSettingsClick={() => setShowSettingsPopover(true)} />}
         </div>
 
         <div inert={mobilePanelOpen || (isMobile && activeView !== 'chat')} className={`mobile-screen mobile-conversation ${activeView === 'chat' ? 'screen-active' : ''} flex flex-1 min-h-0 flex-col min-w-0 relative overflow-hidden app-chat-bg`}>
@@ -5152,6 +5198,7 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
             retryDisabled={!!callSession || (activeChat ? isBusyChatStatus(activeChat.status) : false)}
             onSaveMemory={handleSaveMemory}
             onSavePermaMemory={handleSavePermaMemory}
+            onSendToDiary={(chatId, messageIds) => setDiarySaveRequest({ chatId, messageIds })}
             onDeleteMessages={handleDeleteMessages}
             onMarkAsRead={handleMarkAsRead}
             onToggleReaction={handleToggleReaction}
@@ -5191,6 +5238,7 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
               onRefreshPersona={handleRefreshPersona}
               isMemorySyncing={memorySyncingChatIds.includes(activeChat.id)}
               onMemorySyncStateChange={markChatMemorySyncing}
+              onOpenDiaryNotebook={(chatId, intent) => setDiaryStudio({ origin: 'profile', chatId, intent })}
               onTestAutomation={(chatId, type, contextOverride) => {
                 setShowProfilePanel(false);
                 const customContext = type === 'inactivity'
@@ -5243,17 +5291,35 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
               }}
             />
           )}
-          {showGuide && (
-            <GuidePanel onClose={() => setShowGuide(false)} />
-          )}
           {showUpdates && (
-            <UpdatesPanel onClose={() => setShowUpdates(false)} />
+            <UpdatesAndGuidePanel onClose={() => setShowUpdates(false)} />
+          )}
+          {diaryStudio && (
+            <DiaryStudioModal
+              request={diaryStudio}
+              chats={chats}
+              user={user}
+              settings={settings}
+              onUpdateChat={updateDiaryChat}
+              onClose={() => setDiaryStudio(null)}
+              resolvePersonaVoiceName={getPersonaDefaultVoice}
+            />
+          )}
+          {diarySaveRequest && (
+            <DiarySaveFromChatModal
+              request={diarySaveRequest}
+              chats={chats}
+              settings={settings}
+              onUpdateChat={updateDiaryChat}
+              onClose={() => setDiarySaveRequest(null)}
+              onOpenStudio={request => { setDiarySaveRequest(null); setDiaryStudio(request); }}
+            />
           )}
         </React.Suspense>
 
         {callSession && <CallOverlay key={callSession.id} call={callSession} onClose={() => { const closedChatId = callSession.chat.id; callSession.end(); setCallSession(null); recordChatActivity(closedChatId); settlePersonaPresenceAfterCall(closedChatId); void flushOfflineQueue(); }} />}
         {/* Mobile Floating Action Button Hub */}
-        {isMobile && activeView === 'list' && !showSettingsPopover && !showNewChatPanel && !showNewGroupPanel && !showUserProfilePanel && !showCalendarWidget && !showProfilePanel && !showGuide && !showUpdates && (
+        {isMobile && activeView === 'list' && !showSettingsPopover && !showNewChatPanel && !showNewGroupPanel && !showUserProfilePanel && !showCalendarWidget && !showProfilePanel && !showUpdates && !diaryStudio && (
           <MobileActionFAB
             onAddPersona={() => setShowNewChatPanel(true)}
             onMetaAIClick={() => handleChatSelect('6')}

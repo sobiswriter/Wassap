@@ -416,15 +416,26 @@ const generateSWPersonaReply = async (notifData, history, promptOverride, replyT
   const prompt = buildSWPrompt(notifData, history, promptOverride);
 
   if ((provider === 'studio' || provider === 'custom') && customApiKey) {
-    const rawModel = notifData.model === 'gemini-4-hydrogen' ? 'gemini-helium' : notifData.model;
-    const model = ['gemini-3.8-flash', 'gemini-4-neon', 'gemini-helium', 'gemini-4-carbon', 'gemini-3.5-flash-lite'].includes(rawModel) ? rawModel : 'gemini-3.8-flash';
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${customApiKey}`;
-    
+    const rawModel = notifData.model === 'gemini-helium' ? 'gemini-4-hydrogen' : notifData.model;
+    const model = ['gemini-3.8-flash', 'gemini-4-neon', 'gemini-4-hydrogen', 'gemini-4-carbon', 'gemini-3.5-flash-lite'].includes(rawModel) ? rawModel : 'gemini-3.8-flash';
+    const trimmedKey = String(customApiKey).trim();
+    const isVertexKey = trimmedKey.startsWith('AQ.');
+    const location = notifData.vertexCustomLocation === 'global' || notifData.vertexCustomLocation === 'us' ? notifData.vertexCustomLocation : 'express';
+    const rawProject = typeof notifData.vertexCustomProjectId === 'string' ? notifData.vertexCustomProjectId.trim() : '';
+    const projectId = /^(?:[a-z][a-z0-9-]{4,61}[a-z0-9]|\d{6,20})$/i.test(rawProject) ? rawProject : '';
+    const url = !isVertexKey
+      ? `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${trimmedKey}`
+      : location !== 'express' && projectId
+        ? `https://${location === 'us' ? 'aiplatform.us.rep.googleapis.com' : 'aiplatform.googleapis.com'}/v1beta1/projects/${encodeURIComponent(projectId)}/locations/${location}/publishers/google/models/${model}:generateContent`
+        : `https://aiplatform.googleapis.com/v1beta1/publishers/google/models/${model}:generateContent`;
+    const headers = isVertexKey
+      ? { 'Content-Type': 'application/json', 'x-goog-api-key': trimmedKey }
+      : { 'Content-Type': 'application/json' };
 
     try {
       const apiJson = await fetchReplyJSON(url, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({
           systemInstruction: { parts: [{ text: prompt.systemInstruction }] },
           contents: [{ role: 'user', parts: [{ text: prompt.historyText }] }],
@@ -455,7 +466,7 @@ const generateSWPersonaReply = async (notifData, history, promptOverride, replyT
       },
       groupContext: notifData.groupContext,
       settings: { ...(notifData.settings || {
-        selectedModel: ['gemini-3.8-flash', 'gemini-4-neon', 'gemini-helium', 'gemini-4-carbon', 'gemini-3.5-flash-lite'].includes(notifData.model === 'gemini-4-hydrogen' ? 'gemini-helium' : notifData.model) ? (notifData.model === 'gemini-4-hydrogen' ? 'gemini-helium' : notifData.model) : 'gemini-3.8-flash',
+        selectedModel: ['gemini-3.8-flash', 'gemini-4-neon', 'gemini-4-hydrogen', 'gemini-4-carbon', 'gemini-3.5-flash-lite'].includes(notifData.model === 'gemini-helium' ? 'gemini-4-hydrogen' : notifData.model) ? (notifData.model === 'gemini-helium' ? 'gemini-4-hydrogen' : notifData.model) : 'gemini-3.8-flash',
         useSearchGrounding: notifData.useSearchGrounding,
         shareTimeContext: notifData.shareTimeContext !== false,
         shareCalendarNotes: notifData.shareCalendarNotes,

@@ -353,13 +353,13 @@ export function getInCharacterGlitchMessage(
 const ALLOWED_VERTEX_TEXT_MODELS = [
   'gemini-3.8-flash',
   'gemini-4-neon',
-  'gemini-helium',
+  'gemini-4-hydrogen',
   'gemini-4-carbon',
   'gemini-3.5-flash-lite',
 ];
 
 export const resolveVertexModel = (selectedModel?: string): string => {
-  if (selectedModel === 'gemini-4-hydrogen') return 'gemini-helium';
+  if (selectedModel === 'gemini-helium') return 'gemini-4-hydrogen';
   return selectedModel && ALLOWED_VERTEX_TEXT_MODELS.includes(selectedModel)
     ? selectedModel
     : 'gemini-3.8-flash';
@@ -941,7 +941,7 @@ export async function handleVertexDiary(payload: DiaryPayload): Promise<{ ok: bo
       rolledOverFrom,
       existingPermaMemories,
     });
-    const reviewModels = ['gemini-helium', 'gemini-3.8-flash'];
+    const reviewModels = ['gemini-4-hydrogen', 'gemini-3.8-flash'];
     const isVercelRuntime = Boolean(process.env.VERCEL);
     const attemptTimeout = isVercelRuntime ? 50000 : 90000;
     let reviewError: any = null;
@@ -959,7 +959,7 @@ export async function handleVertexDiary(payload: DiaryPayload): Promise<{ ok: bo
               maxOutputTokens: 4096,
               temperature: 0.25,
               responseMimeType: 'application/json',
-              ...(modelToUse === 'gemini-helium' ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } : {}),
+              ...(modelToUse === 'gemini-4-hydrogen' ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } : {}),
               httpOptions: { timeout: attemptTimeout },
             },
           }),
@@ -1211,7 +1211,7 @@ PRIVATE RECOLLECTION OF EVENTS BY ${persona.name} (${dateLabel}):`;
 
   const primaryModel = kind === 'call-summary'
     ? resolveVertexModel(settings?.selectedModel)
-    : 'gemini-helium';
+    : 'gemini-4-hydrogen';
   const fallbackModels = Array.from(new Set([
     primaryModel,
     'gemini-3.8-flash',
@@ -1246,7 +1246,7 @@ PRIVATE RECOLLECTION OF EVENTS BY ${persona.name} (${dateLabel}):`;
             ? { maxOutputTokens: 1024 }
             : {
                 maxOutputTokens: 32768,
-                ...(modelToUse === 'gemini-helium' ? { thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM } } : {}),
+                ...(modelToUse === 'gemini-4-hydrogen' ? { thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM } } : {}),
                 httpOptions: { timeout: attemptBudgetMs },
               },
         }),

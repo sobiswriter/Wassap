@@ -4,7 +4,8 @@ import { Moon, Sun, ShieldCheck, ShieldAlert, X, Key, Eye, EyeOff, Clock, Calend
 import { AppSettings, AiProvider } from '../types';
 import { AVAILABLE_MODELS, AVAILABLE_IMAGE_MODELS, AVAILABLE_VOICE_MODELS, AVAILABLE_LIVE_MODELS, DEFAULT_LIVE_MODEL, GCP_CONFIG, DEFAULT_MODEL, DEFAULT_IMAGE_MODEL, DEFAULT_VOICE_MODEL, normalizeTextModel, normalizeImageModel, normalizeLiveModel, WALLPAPER_PRESETS, VERTEX_PASSCODE_HINT } from '../constants';
 import { compressWallpaperImage } from '../utils/imageCompressor';
-import { checkVertexConnectionStatus } from '../services/geminiService';
+import { checkVertexConnectionStatus, testCustomApiKey } from '../services/geminiService';
+import { isVertexPlatformApiKey, normalizeVertexCustomLocation, sanitizeVertexProjectId } from '../utils/customGeminiClient';
 import { parsePersonaBackup } from '../utils/personaBackup';
 import { getLocalDateKey } from '../utils/dates';
 import { listAudioInputDevices, supportsSystemAudioCapture } from '../utils/audio';
@@ -42,6 +43,8 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
   });
   const [testingVertex, setTestingVertex] = useState(false);
   const [vertexTestResult, setVertexTestResult] = useState<{ ok: boolean; message: string } | null>(null);
+  const [testingCustomKey, setTestingCustomKey] = useState(false);
+  const [customKeyTestResult, setCustomKeyTestResult] = useState<{ ok: boolean; message: string } | null>(null);
   const [micDevices, setMicDevices] = useState<MediaDeviceInfo[]>([]);
   const [, setTicker] = useState(0);
   const systemAudioSupported = supportsSystemAudioCapture();
@@ -268,6 +271,22 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
   };
 
   const currentProvider: AiProvider = draftSettings.aiProvider || 'vertex';
+  const isCustomVertexKey = isVertexPlatformApiKey(draftSettings.apiKey);
+  const customVertexLocation = normalizeVertexCustomLocation(draftSettings.vertexCustomLocation);
+  const hasValidCustomVertexProject = Boolean(sanitizeVertexProjectId(draftSettings.vertexCustomProjectId));
+
+  const handleTestCustomKey = async () => {
+    setTestingCustomKey(true);
+    setCustomKeyTestResult(null);
+    try {
+      const res = await testCustomApiKey(draftSettings);
+      setCustomKeyTestResult({ ok: res.ok, message: res.message });
+    } catch (error: any) {
+      setCustomKeyTestResult({ ok: false, message: error?.message || 'Test failed.' });
+    } finally {
+      setTestingCustomKey(false);
+    }
+  };
   const currentWallpaper = resolveWallpaperUrl(draftSettings.chatWallpaper || 'default');
   const isPreset = WALLPAPER_PRESETS.some(p => p.url === currentWallpaper);
   const isUploadedCustom = currentWallpaper !== 'default' && !isPreset;
@@ -447,7 +466,7 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
               )}
             </div>
 
-            {/* Option B: Custom API Key (Gemini AI Studio) */}
+            {/* Option B: Custom API Key (AI Studio / Vertex AI Platform) */}
             <div
               onClick={() => {
                 const updated = { ...draftSettings, aiProvider: 'studio' as const };
@@ -467,12 +486,12 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
                   }`}>
                     {currentProvider === 'studio' && <div className="w-1.5 h-1.5 rounded-full bg-white" />}
                   </div>
-                  <span className="text-[calc(var(--msg-font-size)-1px)] font-medium">Custom API Key (AI Studio)</span>
+                  <span className="text-[calc(var(--msg-font-size)-1px)] font-medium">Custom API Key (AI Studio / Vertex AI)</span>
                 </div>
                 <Key size={14} className="text-secondary" />
               </div>
               <p className="text-[calc(var(--msg-font-size)-3px)] text-secondary mt-1.5 ml-6">
-                Use your personal Google Gemini AI Studio API key.
+                Use a Google AI Studio key (AIza...) or a Vertex AI / Gemini Platform key (AQ...).
               </p>
             </div>
           </div>
@@ -484,11 +503,15 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
                 <input
                   type={showKey ? "text" : "password"}
                   value={draftSettings.apiKey || ''}
-                  onChange={(e) => setDraftSettings({ ...draftSettings, apiKey: e.target.value })}
-                  placeholder="Paste your Gemini AI Studio API key..."
+                  onChange={(e) => {
+                    setDraftSettings({ ...draftSettings, apiKey: e.target.value });
+                    if (customKeyTestResult) setCustomKeyTestResult(null);
+                  }}
+                  placeholder="Paste AI Studio (AIza...) or Vertex AI (AQ...) key..."
                   className="w-full bg-[#f0f2f5] dark:bg-[#202c33] border app-border rounded-lg px-3 py-2 text-[calc(var(--msg-font-size)-1.5px)] outline-none focus:border-[#00a884] transition-all pr-10 font-mono"
                 />
                 <button
+                  type="button"
                   onClick={() => setShowKey(!showKey)}
                   className="absolute right-2 top-1/2 -translate-y-1/2 text-secondary hover:text-primary transition-colors"
                   title={showKey ? "Hide key" : "Show key"}
@@ -497,10 +520,94 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
                 </button>
               </div>
 
+              {draftSettings.apiKey?.trim() && (
+                <div className="flex items-center justify-between gap-2">
+                  <span className={`text-[10px] font-semibold px-2 py-0.5 rounded-full ${
+                    isCustomVertexKey
+                      ? 'bg-sky-500/15 text-sky-700 dark:text-sky-300'
+                      : 'bg-[#00a884]/15 text-[#00a884]'
+                  }`}>
+                    {isCustomVertexKey ? 'Detected: Vertex AI Platform key' : 'Detected: AI Studio key'}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={testingCustomKey}
+                    onClick={handleTestCustomKey}
+                    className="px-2.5 py-1 rounded-md border app-border bg-[#f0f2f5] dark:bg-[#202c33] hover:border-[#00a884] text-[11px] font-medium text-primary transition-colors cursor-pointer disabled:opacity-50"
+                  >
+                    {testingCustomKey ? 'Testing...' : 'Test Key'}
+                  </button>
+                </div>
+              )}
+
+              {isCustomVertexKey && (
+                <div className="p-2.5 rounded-lg border app-border bg-black/[0.02] dark:bg-white/[0.02] space-y-2">
+                  <div className="flex flex-col gap-1">
+                    <label htmlFor="vertex-custom-location" className="text-[10px] font-semibold text-secondary uppercase tracking-wider">
+                      Vertex AI Endpoint
+                    </label>
+                    <select
+                      id="vertex-custom-location"
+                      value={customVertexLocation}
+                      onChange={(e) => {
+                        setDraftSettings({
+                          ...draftSettings,
+                          vertexCustomLocation: normalizeVertexCustomLocation(e.target.value),
+                        });
+                        if (customKeyTestResult) setCustomKeyTestResult(null);
+                      }}
+                      className="w-full bg-[#f0f2f5] dark:bg-[#202c33] border app-border rounded-md px-2.5 py-1.5 text-[calc(var(--msg-font-size)-2px)] outline-none focus:border-[#00a884] cursor-pointer"
+                    >
+                      <option value="express">Express (Auto-region — no Project ID needed)</option>
+                      <option value="global">Global (projects/.../locations/global)</option>
+                      <option value="us">US Multi-Region (locations/us)</option>
+                    </select>
+                  </div>
+
+                  {customVertexLocation !== 'express' && (
+                    <div className="flex flex-col gap-1">
+                      <label htmlFor="vertex-custom-project" className="text-[10px] font-semibold text-secondary uppercase tracking-wider">
+                        GCP Project ID
+                      </label>
+                      <input
+                        id="vertex-custom-project"
+                        type="text"
+                        value={draftSettings.vertexCustomProjectId || ''}
+                        onChange={(e) => {
+                          setDraftSettings({ ...draftSettings, vertexCustomProjectId: e.target.value });
+                          if (customKeyTestResult) setCustomKeyTestResult(null);
+                        }}
+                        placeholder="e.g. gen-lang-client-0100408368"
+                        className="w-full bg-[#f0f2f5] dark:bg-[#202c33] border app-border rounded-md px-2.5 py-1.5 text-[calc(var(--msg-font-size)-2px)] outline-none focus:border-[#00a884] font-mono"
+                      />
+                      {!hasValidCustomVertexProject && (
+                        <p className="text-[10.5px] text-amber-600 dark:text-amber-400">
+                          Enter a valid GCP Project ID to route via {customVertexLocation === 'us' ? 'locations/us' : 'locations/global'}.
+                        </p>
+                      )}
+                    </div>
+                  )}
+
+                  <p className="text-[10.5px] text-secondary leading-snug">
+                    Routes directly to <span className="font-mono">aiplatform.googleapis.com</span> using <span className="font-mono">x-goog-api-key</span>. Express mode auto-routes regionally (so Hydrogen/Transcribe may 404). Direct browser Live calls are unavailable with Vertex keys.
+                  </p>
+                </div>
+              )}
+
+              {customKeyTestResult && (
+                <div className={`p-2 rounded-md border text-[11px] leading-snug break-words ${
+                  customKeyTestResult.ok
+                    ? 'border-[#00a884]/40 bg-[#00a884]/10 text-[#008069] dark:text-[#25d366]'
+                    : 'border-red-500/40 bg-red-500/10 text-red-700 dark:text-red-300'
+                }`}>
+                  {customKeyTestResult.message}
+                </div>
+              )}
+
               {!draftSettings.apiKey?.trim() ? (
                 <div className="flex items-center gap-1.5 text-amber-500 dark:text-amber-400 text-[calc(var(--msg-font-size)-3.5px)]">
                   <AlertCircle size={13} className="shrink-0" />
-                  <span>Please enter your Gemini AI Studio key to chat in custom mode.</span>
+                  <span>Please enter your AI Studio or Vertex AI Platform key to chat in custom mode.</span>
                 </div>
               ) : (
                 <p className="text-[calc(var(--msg-font-size)-3.5px)] text-secondary leading-tight">
@@ -1169,7 +1276,7 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
               </div>
               <ul className="text-[calc(var(--msg-font-size)-3px)] text-secondary leading-snug space-y-1 list-disc list-inside">
                 <li>Updates structured <code className="font-mono text-primary">memory.md</code> via AI once 20+ msgs &amp; 3 min quiet rest pass.</li>
-                <li>Freezes Yesterday (Gemini Helium) &amp; curates enduring Passive traits once daily on rollover so no day is skipped.</li>
+                <li>Freezes Yesterday (Gemini 4 Hydrogen) &amp; curates enduring Passive traits once daily on rollover so no day is skipped.</li>
                 <li>View, edit sections, or trigger instant <strong className="text-primary font-medium">Update Active</strong> inside Contact Info.</li>
               </ul>
             </div>

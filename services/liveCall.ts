@@ -1,5 +1,6 @@
 import { personaLanguageInstruction } from '../utils/personaLanguage';
-import { GoogleGenAI, Modality, StartSensitivity, EndSensitivity, ActivityHandling, ThinkingLevel, type Session } from '@google/genai';
+import { Modality, StartSensitivity, EndSensitivity, ActivityHandling, ThinkingLevel, type Session } from '@google/genai';
+import { createCustomGenAI, isVertexPlatformApiKey } from '../utils/customGeminiClient';
 import type { AppSettings, Chat, UserProfile } from '../types';
 import { GEMINI_TTS_VOICE_DETAILS, normalizeLiveModel, normalizeTextModel } from '../constants';
 import { getSavedCustomVoices, getVoiceAudioPreview } from '../utils/customVoices';
@@ -44,7 +45,7 @@ export async function summarizeCallContext(chat: Chat, settings: AppSettings, si
     if (typeof data.summary !== 'string' || !data.summary.trim()) throw new Error('Call context was empty. Please try again.');
     return data.summary.slice(0, 1600);
   }
-  const result = await new GoogleGenAI({ apiKey: settings.apiKey }).models.generateContent({ model: 'gemini-3.8-flash',
+  const result = await createCustomGenAI(settings.apiKey || '', settings).models.generateContent({ model: 'gemini-3.8-flash',
     contents: JSON.stringify(messages), config: { systemInstruction: CALL_CONTEXT_INSTRUCTION, maxOutputTokens: 1024, abortSignal: signal, httpOptions: { timeout: 15000 } } });
   if (!result.text?.trim()) throw new Error('Call context was empty. Please try again.');
   return result.text.trim().slice(0, 1600);
@@ -65,7 +66,7 @@ export async function generateCallSummary(call: CallRecord, chat: Chat, settings
   }
   if (!settings.apiKey) throw new Error('Add your Gemini key to finish this call summary.');
   const prompt = buildCallSummaryPrompt(persona, messages);
-  const result = await new GoogleGenAI({ apiKey: settings.apiKey }).models.generateContent({ model: settings.selectedModel === 'gemini-3.5-flash-lite' ? settings.selectedModel : normalizeTextModel(settings.selectedModel), contents: prompt, config: { maxOutputTokens: 1024, abortSignal: signal, httpOptions: { timeout: 45000 } } });
+  const result = await createCustomGenAI(settings.apiKey, settings).models.generateContent({ model: settings.selectedModel === 'gemini-3.5-flash-lite' ? settings.selectedModel : normalizeTextModel(settings.selectedModel), contents: prompt, config: { maxOutputTokens: 1024, abortSignal: signal, httpOptions: { timeout: 45000 } } });
   if (!result.text?.trim()) throw new Error('Call summary was empty.');
   return result.text.trim();
 }
@@ -132,6 +133,7 @@ export class PersonaCall {
       if (!navigator.mediaDevices?.getUserMedia) throw new Error('Microphone access needs HTTPS or localhost.');
       if ((this.settings.aiProvider || 'vertex') === 'vertex' && !this.settings.isVertexUnlocked) throw new Error('Unlock Built-in Cloud in Settings before calling.');
       if (this.settings.aiProvider !== 'vertex' && !this.settings.apiKey && this.settings.aiProvider) throw new Error('Add your Gemini API key in Settings before calling.');
+      if (this.settings.aiProvider !== 'vertex' && isVertexPlatformApiKey(this.settings.apiKey)) throw new Error('Live voice calls cannot use a Vertex AI Platform key directly in the browser (WebSocket auth headers are blocked). Switch to Built-in Cloud or use an AI Studio key (AIza...).');
       window.dispatchEvent(new Event('wassap:call-start'));
       this.audio = new AudioContext({ latencyHint: 'interactive' });
       await this.audio.resume();
@@ -278,7 +280,7 @@ export class PersonaCall {
     } else {
       const resumed = !!this.handle;
       const isDuplex = this.model === 'gemini-live-duplex-1';
-      const session = await new GoogleGenAI({ apiKey: this.settings.apiKey }).live.connect({ model: this.model, config: {
+      const session = await createCustomGenAI(this.settings.apiKey || '', this.settings).live.connect({ model: this.model, config: {
         responseModalities: [Modality.AUDIO], systemInstruction: this.sessionPrompt,
         ...(this.model === 'gemini-3.8-live-extended-thinking' ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } : {}),
         ...(!isDuplex ? {

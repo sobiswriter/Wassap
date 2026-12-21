@@ -142,3 +142,92 @@ export function dataUrlToUint8Array(dataUrl: string): Uint8Array {
   }
   return bytes;
 }
+
+export interface ParsedZipEntry {
+  name: string;
+  data: Uint8Array;
+}
+
+const latin1Decode = (bytes: Uint8Array) => {
+  let out = '';
+  for (let i = 0; i < bytes.length; i++) out += String.fromCharCode(bytes[i]);
+  return out;
+};
+
+async function inflateRaw(data: Uint8Array): Promise<Uint8Array> {
+  if (typeof DecompressionStream === 'undefined') {
+    throw new Error('This browser cannot open compressed zip files. Try a Store-mode zip or a newer browser.');
+  }
+  const stream = new Blob([data as BlobPart]).stream().pipeThrough(new DecompressionStream('deflate-raw' as CompressionFormat));
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+
+/**
+ * Reads a ZIP archive (Store and Deflate methods). Sizes come from the central directory, so
+ * archives that use data descriptors work too. ZIP64, encryption and other methods are rejected.
+ */
+export async function parseZipArchive(bytes: Uint8Array): Promise<ParsedZipEntry[]> {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const minEocd = 22;
+  if (bytes.length < minEocd) throw new Error('Not a zip file: too small.');
+
+  let eocd = -1;
+  const searchStart = Math.max(0, bytes.length - minEocd - 0xFFFF);
+  for (let i = bytes.length - minEocd; i >= searchStart; i--) {
+    if (view.getUint32(i, true) === 0x06054B50) { eocd = i; break; }
+  }
+  if (eocd < 0) throw new Error('Not a zip file: end of central directory not found.');
+
+  const totalEntries = view.getUint16(eocd + 10, true);
+  const cdSize = view.getUint32(eocd + 12, true);
+  const cdOffset = view.getUint32(eocd + 16, true);
+  if (totalEntries === 0xFFFF || cdSize === 0xFFFFFFFF || cdOffset === 0xFFFFFFFF) {
+    throw new Error('ZIP64 archives are not supported.');
+  }
+  if (cdOffset + cdSize > bytes.length) throw new Error('Zip file is truncated or damaged.');
+
+  const utf8 = new TextDecoder('utf-8');
+  const results: ParsedZipEntry[] = [];
+  let pos = cdOffset;
+  for (let n = 0; n < totalEntries; n++) {
+    if (pos + 46 > bytes.length || view.getUint32(pos, true) !== 0x02014B50) {
+      throw new Error('Zip central directory is damaged.');
+    }
+    const flags = view.getUint16(pos + 8, true);
+    const method = view.getUint16(pos + 10, true);
+    const crc = view.getUint32(pos + 16, true);
+    const compressedSize = view.getUint32(pos + 20, true);
+    const uncompressedSize = view.getUint32(pos + 24, true);
+    const nameLen = view.getUint16(pos + 28, true);
+    const extraLen = view.getUint16(pos + 30, true);
+    const commentLen = view.getUint16(pos + 32, true);
+    const localOffset = view.getUint32(pos + 42, true);
+    const nameBytes = bytes.subarray(pos + 46, pos + 46 + nameLen);
+    const name = (flags & 0x0800) ? utf8.decode(nameBytes) : latin1Decode(nameBytes);
+    pos += 46 + nameLen + extraLen + commentLen;
+
+    if (compressedSize === 0xFFFFFFFF || uncompressedSize === 0xFFFFFFFF || localOffset === 0xFFFFFFFF) {
+      throw new Error('ZIP64 archives are not supported.');
+    }
+    if (flags & 0x0001) throw new Error(`"${name}" is encrypted; encrypted zips are not supported.`);
+    if (method !== 0 && method !== 8) throw new Error(`"${name}" uses an unsupported compression method (${method}).`);
+    if (localOffset + 30 > bytes.length || view.getUint32(localOffset, true) !== 0x04034B50) {
+      throw new Error(`Zip entry "${name}" is damaged.`);
+    }
+    const localNameLen = view.getUint16(localOffset + 26, true);
+    const localExtraLen = view.getUint16(localOffset + 28, true);
+    const dataStart = localOffset + 30 + localNameLen + localExtraLen;
+    if (dataStart + compressedSize > bytes.length) throw new Error(`Zip entry "${name}" is truncated.`);
+    const raw = bytes.subarray(dataStart, dataStart + compressedSize);
+
+    // Directory entries carry no data.
+    if (name.endsWith('/') && compressedSize === 0) continue;
+
+    const data = method === 0 ? raw.slice() : await inflateRaw(raw);
+    if (data.length !== uncompressedSize || computeCRC32(data) !== crc) {
+      throw new Error(`Zip entry "${name}" failed its integrity check.`);
+    }
+    results.push({ name, data });
+  }
+  return results;
+}

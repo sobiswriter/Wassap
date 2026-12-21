@@ -1,5 +1,14 @@
 # Wassap System Architecture (`architecture.md`)
 
+## Diary Studio (v2.0.0 Phase 4, 20 December 2026)
+The app version stays `1.9.9.9`; only a `v1.9.9.9 · Phase 4` Updates card was added.
+- **Chunks**: `DiaryStudioModal` (Shelf, notebook, composer, Voice Book, exports), `DiarySaveFromChatModal` (chat bridge) and `UpdatesAndGuidePanel` are lazy; the diary CSS ships in its own file. The main bundle stays under 600 kB.
+- **Data and compatibility**: entries are still `MemoryBubble`s on `Chat.memories`, with new optional fields (type, mood, photos, audio pins, highlights, capsule, narration meta). Notebook settings are `Chat.diaryNotebookMeta`, carried by persona backups and validated in `utils/personaBackup.ts`. Media sits in the existing IndexedDB store under `diary-*` keys (`diary-narration-<id>` for Voice Books); reader prefs are localStorage `wassap_diary_prefs`. No existing key or format changed.
+- **History**: the studio joins App's Back handling (Notebook → Shelf → close); hardware Back closes sheets first.
+- **Import/export**: legacy 7-key memory JSON and V2 envelope; `.zip` bundle (`manifest.json`, `memories-legacy.json`, media, optional `keepsake.html`) read by `parseZipArchive`; Word `.docx`, single-file offline HTML (strict CSP, no user data in script) and a printed A4 album.
+- **Voice Book**: `utils/diaryAudio.ts` prepares and splits text, `synthesizeDiaryChunkTTS` in `services/geminiService.ts` reuses the voice-note TTS path for both Built-in Cloud and Custom API key, and parts are joined into one 24 kHz WAV with timing data for read-along.
+- **Endpoints**: none added; `api/` stays at 12 files.
+- **Privacy lock limits**: the PIN is salted and hashed, but entries are not encrypted; anyone with device storage access can read them. Sealed capsule text is kept out of the page, search and snippets, but is in storage.
 ## Release 1.9.9.9 (4 December 2026)
 
 Package/lockfile, document/PWA titles, manifest, metadata and the newest Updates entry identify `1.9.9.9`. Shell cache `wassap-shell-v28` installs refreshed assets while keeping app identity, storage, 12-function Vercel Hobby compliance, and member access intact:
@@ -306,6 +315,8 @@ Wassap/
 │   ├── SettingsPopover.tsx       # Global preferences (Providers, Keys, Passcode, Wallpaper, Models)
 │   ├── Sidebar.tsx               # Left navigation rail (Chats, Communities/Guide, Updates, Settings)
 │   ├── UpdatesPanel.tsx          # In-app changelog timeline
+│   ├── UpdatesAndGuidePanel.tsx  # Updates | Guide tabs (lazy)
+│   ├── diary/                    # Diary Studio: Shelf, reader, composer, moments, Voice Book, exports (lazy)
 │   ├── UserProfilePanel.tsx      # Personal user profile info
 │   └── VoiceNotePlayer.tsx       # WhatsApp audio note card with waveform scrubber & speed pill
 ├── server/                       # Local Development Backend
@@ -314,6 +325,7 @@ Wassap/
 ├── services/
 │   └── geminiService.ts          # Client-side gateway orchestrator (routes Vertex vs AI Studio)
 ├── utils/
+│   ├── diary*.ts(x)              # Diary model, assets, themes, markdown, pagination, audio, export, sound
 │   ├── audio.ts                  # Web Audio API recording, PCM converter, WAV header builder
 │   ├── dates.ts                  # Monotonic chronological date grouping ("Today", "Yesterday", 24h clock)
 │   ├── haptics.ts                # Multi-pattern tactile haptic vibration engine

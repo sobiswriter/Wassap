@@ -1,7 +1,7 @@
 
 import React from 'react';
 import {
-  Users,
+  BookMarked,
   Settings,
   MessageSquareText,
   Phone,
@@ -18,11 +18,11 @@ interface SidebarProps {
   onUserProfileClick: () => void;
   onSettingsClick: () => void;
   onCalendarClick: () => void;
-  onGuideClick: () => void;
+  onShelfClick: () => void;
   onUpdatesClick: () => void;
 }
 
-export const Sidebar: React.FC<SidebarProps> = ({ userAvatar, unreadCount = 0, onUserProfileClick, onSettingsClick, onCalendarClick, onGuideClick, onUpdatesClick }) => {
+export const Sidebar: React.FC<SidebarProps> = ({ userAvatar, unreadCount = 0, onUserProfileClick, onSettingsClick, onCalendarClick, onShelfClick, onUpdatesClick }) => {
   return (
     <div className="w-[64px] app-header border-r app-border flex flex-col justify-between py-3 items-center h-full transition-colors duration-300">
       {/* Top Section */}
@@ -45,11 +45,11 @@ export const Sidebar: React.FC<SidebarProps> = ({ userAvatar, unreadCount = 0, o
           <div className="absolute top-1 right-1 bg-[#ea0038] text-white text-[calc(var(--msg-font-size)-4.5px)] rounded-full w-[18px] h-[18px] flex items-center justify-center font-bold border-2 border-[#f0f2f5] dark:border-[#182229]">3</div>
         </div>
 
-        {/* Updates (Changelog) */}
-        <div className="p-2 relative cursor-pointer group hover:bg-black/5 rounded-lg transition-colors" onClick={onUpdatesClick}>
+        {/* Updates & Guide (Changelog + Guide tabs) */}
+        <button type="button" title="Updates & Guide" aria-label="App updates" className="p-2 relative cursor-pointer group hover:bg-black/5 rounded-lg transition-colors" onClick={onUpdatesClick}>
           <CircleDashed className="text-secondary w-6 h-6" />
-          <div className="absolute top-2 right-2 bg-[#21c063] w-2.5 h-2.5 rounded-full border-2 border-[#f0f2f5] dark:border-[#182229] animate-pulse"></div>
-        </div>
+          <span className="absolute top-2 right-2 bg-[#21c063] w-2.5 h-2.5 rounded-full border-2 border-[#f0f2f5] dark:border-[#182229] animate-pulse"></span>
+        </button>
 
         {/* Channels */}
         <div className="p-2 relative cursor-pointer group hover:bg-black/5 rounded-lg transition-colors">
@@ -57,10 +57,10 @@ export const Sidebar: React.FC<SidebarProps> = ({ userAvatar, unreadCount = 0, o
           <div className="absolute top-2 right-2 bg-[#21c063] w-2.5 h-2.5 rounded-full border-2 border-[#f0f2f5] dark:border-[#182229]"></div>
         </div>
 
-        {/* Communities (Guide) */}
-        <div className="p-2 cursor-pointer group hover:bg-black/5 rounded-lg transition-colors" onClick={onGuideClick}>
-          <Users className="text-secondary w-6 h-6" />
-        </div>
+        {/* Diary Shelf (replaces the old Guide slot; the Guide is a tab beside Updates) */}
+        <button type="button" title="Diary Shelf" aria-label="Open Diary Shelf" className="p-2 cursor-pointer group hover:bg-black/5 rounded-lg transition-colors" onClick={onShelfClick}>
+          <BookMarked className="text-secondary w-6 h-6" />
+        </button>
 
         <div className="w-8 h-[1px] bg-gray-300 dark:bg-gray-700 my-1"></div>
 

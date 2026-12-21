@@ -16,9 +16,11 @@ import {
 
 interface UpdatesPanelProps {
   onClose: () => void;
+  /** Render only the scrolling changelog (used inside the merged Updates & Guide panel). */
+  embedded?: boolean;
 }
 
-export const UpdatesPanel: React.FC<UpdatesPanelProps> = ({ onClose }) => {
+export const UpdatesPanel: React.FC<UpdatesPanelProps> = ({ onClose, embedded = false }) => {
   const UpdateItem = ({ version, title, changes, date, isLatest }: any) => (
     <div className={`relative pl-8 pb-12 border-l-2 ${isLatest ? 'border-[#00a884]' : 'border-gray-200 dark:border-gray-700'} last:pb-0 animate-in slide-in-from-bottom-4 duration-500`}>
       <div className={`absolute left-[-9px] top-0 w-4 h-4 rounded-full border-2 ${isLatest ? 'bg-[#00a884] border-[#00a884] shadow-[0_0_10px_rgba(0,168,132,0.5)]' : 'bg-white dark:bg-[#0b141a] border-gray-300 dark:border-gray-600'}`} />
@@ -44,26 +46,9 @@ export const UpdatesPanel: React.FC<UpdatesPanelProps> = ({ onClose }) => {
     </div>
   );
 
-  return (
-    <div data-app-panel="App updates" className="fixed inset-0 bg-[#f0f2f5] dark:bg-[#0b141a] z-[3500] flex flex-col animate-in fade-in slide-in-from-right duration-250 overflow-hidden">
-      {/* Header */}
-      <div className="min-h-[64px] pt-[max(env(safe-area-inset-top),10px)] pb-2 bg-white dark:bg-[#202c33] flex items-center px-6 border-b app-border shrink-0">
-        <div className="flex items-center gap-4 w-full max-w-4xl mx-auto">
-          <button data-panel-close aria-label="Close updates" onClick={onClose} className="p-2 hover:bg-black/5 dark:hover:bg-white/10 rounded-full transition-colors">
-            <ArrowLeft className="text-secondary" />
-          </button>
-          <div className="flex items-center gap-2">
-            <Rocket size={20} className="text-[#00a884]" />
-            <h2 className="text-[calc(var(--msg-font-size)+3px)] font-bold text-primary uppercase tracking-tighter">System Updates</h2>
-          </div>
-          <div className="ml-auto flex items-center gap-2">
-             <History size={18} className="text-secondary" />
-          </div>
-        </div>
-      </div>
-
-      {/* Content */}
-      <div className="flex-1 overflow-y-auto bg-[url('https://static.whatsapp.net/rsrc.php/v3/y6/r/wa669ae5dbc.png')] bg-repeat">
+  // Content
+  const content = (
+      <div className="flex-1 overflow-y-auto bg-[#f0f2f5] dark:bg-[#0b141a]">
         <div className="max-w-4xl mx-auto px-6 sm:px-10 py-12">
           
           {/* Hero Banner */}
@@ -81,10 +66,23 @@ export const UpdatesPanel: React.FC<UpdatesPanelProps> = ({ onClose }) => {
 
           <div className="space-y-12 mb-20">
             <UpdateItem
+              version="v1.9.9.9 · Phase 4"
+              title="Diary Studio, Shelf & Persona Voice Book"
+              date="20 December 2026"
+              isLatest={true}
+              changes={[
+                "The Shelf: a new Shelf tab in the phone bar and desktop sidebar holds every persona's notebook, with search, On This Day postcards and a ribbon that takes you back to the last page you read. The Guide now sits in a tab beside Updates.",
+                "Diary Studio: each notebook has a cover and dedication, contents grouped by month or chapter, a two-page spread on desktop and swipeable pages on phones, with 6 papers, 4 fonts and 3 text sizes.",
+                "Persona Voice Book: hear an entry read aloud in the persona's own voice with natural pauses, follow along as each paragraph lights up, let the pages turn on their own, download the .wav and play it back offline.",
+                "Moments, capsules and lock: add Polaroids and voice clips from the chat or your device, highlight lines with margin notes, seal time-capsule letters until a chosen date, and set an optional PIN. The PIN is a privacy screen, not encryption.",
+                "Offline exports and imports: save a PDF album, a Word .docx, a single offline HTML keepsake, JSON or a full .zip bundle with photos and audio. Older memory files still import as they are."
+              ]}
+            />
+            <UpdateItem
               version="v1.9.9.9"
               title="Rolling 2-Day Session Memory, Recent Retry & Voice Note Upgrade"
               date="4 December 2026"
-              isLatest={true}
+              isLatest={false}
               changes={[
                 "Rolling 2-Day Session Memory: Tracks each persona's current location, company, Today's timeline, and Yesterday's recap with User > Persona > History priority, 2-stage location move confirmation, Global toggle in Settings, and a dedicated per-persona editor in Contact Info.",
                 "Google Account & Persistent Firestore Sync: Passkey-protected optional Google Sign-In, Create Account, and Sign Out inside Profile & Google Sync with permanent Firestore storage, chunked large-chat support, and explicit overwrite/restore confirmations so local or cloud data is never accidentally wiped.",
@@ -462,6 +460,29 @@ export const UpdatesPanel: React.FC<UpdatesPanelProps> = ({ onClose }) => {
 
         </div>
       </div>
+  );
+
+  if (embedded) return content;
+
+  return (
+    <div data-app-panel="App updates" className="fixed inset-0 bg-[#f0f2f5] dark:bg-[#0b141a] z-[3500] flex flex-col animate-in fade-in slide-in-from-right duration-250 overflow-hidden">
+      {/* Header */}
+      <div className="min-h-[64px] pt-[max(env(safe-area-inset-top),10px)] pb-2 bg-white dark:bg-[#202c33] flex items-center px-6 border-b app-border shrink-0">
+        <div className="flex items-center gap-4 w-full max-w-4xl mx-auto">
+          <button data-panel-close aria-label="Close updates" onClick={onClose} className="p-2 hover:bg-black/5 dark:hover:bg-white/10 rounded-full transition-colors">
+            <ArrowLeft className="text-secondary" />
+          </button>
+          <div className="flex items-center gap-2">
+            <Rocket size={20} className="text-[#00a884]" />
+            <h2 className="text-[calc(var(--msg-font-size)+3px)] font-bold text-primary uppercase tracking-tighter">System Updates</h2>
+          </div>
+          <div className="ml-auto flex items-center gap-2">
+             <History size={18} className="text-secondary" />
+          </div>
+        </div>
+      </div>
+
+      {content}
     </div>
   );
 };

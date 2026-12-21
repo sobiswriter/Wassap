@@ -545,7 +545,7 @@ test('buildYesterdayReviewPrompt, extractPermaCandidatesFromAiJson, and mergeYes
   assert.match(ctx, /Open Plans & Carried-Over Threads:\s*\n-\s*Meet at the cafe today afternoon/);
 });
 
-test('runYesterdayMemoryReviewDetailed + handleVertexDiary use gemini-helium with gemini-3.8-flash fallback and Vercel cap stays <= 12', async (t) => {
+test('runYesterdayMemoryReviewDetailed + handleVertexDiary use gemini-4-hydrogen with gemini-3.8-flash fallback and Vercel cap stays <= 12', async (t) => {
   assert.ok(countApiFunctions(join(process.cwd(), 'api')) <= 12, 'Vercel Hobby function count must stay <= 12');
 
   const prevCred = process.env.GCP_CLIENT_EMAIL;
@@ -594,7 +594,7 @@ test('runYesterdayMemoryReviewDetailed + handleVertexDiary use gemini-helium wit
     ],
   });
 
-  assert.equal(calledModels[0], 'gemini-helium');
+  assert.equal(calledModels[0], 'gemini-4-hydrogen');
   assert.equal(calledModels[1], 'gemini-3.8-flash');
   assert.match(vertexRes.text, /Reviewed full yesterday chat/);
 
@@ -612,7 +612,7 @@ test('runYesterdayMemoryReviewDetailed + handleVertexDiary use gemini-helium wit
   const diaryApiSrc = readFileSync(join(process.cwd(), 'api/gemini/diary.ts'), 'utf8');
   assert.match(diaryApiSrc, /yesterday-review/);
   assert.match(diaryApiSrc, /passive-consolidation/);
-  assert.match(diaryApiSrc, /gemini-helium/);
+  assert.match(diaryApiSrc, /gemini-4-hydrogen/);
   assert.ok(!/from ['"]\.\.\/\.\.\/utils\//.test(diaryApiSrc), 'api/gemini/diary.ts must remain self-contained without utils imports');
 });
 

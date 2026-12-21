@@ -23,9 +23,11 @@ import {
 
 interface GuidePanelProps {
   onClose: () => void;
+  /** Render only the scrolling guide (used inside the merged Updates & Guide panel). */
+  embedded?: boolean;
 }
 
-export const GuidePanel: React.FC<GuidePanelProps> = ({ onClose }) => {
+export const GuidePanel: React.FC<GuidePanelProps> = ({ onClose, embedded = false }) => {
   const SectionHeader = ({ icon: Icon, title, subtitle, color }: any) => (
     <div className="flex items-center gap-4 mb-6 mt-4">
       <div className={`p-3 rounded-2xl shadow-sm bg-gradient-to-br ${color} text-white`}>
@@ -58,27 +60,9 @@ export const GuidePanel: React.FC<GuidePanelProps> = ({ onClose }) => {
     </div>
   );
 
-  return (
-    <div data-app-panel="Guide" className="fixed inset-0 bg-[#f0f2f5] dark:bg-[#0b141a] z-[3500] flex flex-col animate-in fade-in zoom-in-95 duration-200 overflow-hidden">
-      {/* Header */}
-      <div className="min-h-[64px] pt-[max(env(safe-area-inset-top),10px)] pb-2 bg-white dark:bg-[#202c33] flex items-center px-6 border-b app-border shrink-0">
-        <div className="flex items-center gap-4 w-full max-w-6xl mx-auto">
-          <button data-panel-close onClick={onClose} className="p-2 hover:bg-black/5 dark:hover:bg-white/10 rounded-full transition-colors">
-            <ArrowLeft className="text-secondary" />
-          </button>
-          <div className="flex items-center gap-2">
-            <BookOpen size={20} className="text-[#00a884]" />
-            <h2 className="text-[calc(var(--msg-font-size)+3px)] font-bold text-primary uppercase tracking-tighter">Wassap Guide</h2>
-          </div>
-          <div className="ml-auto hidden sm:flex items-center gap-2 px-3 py-1 bg-[#e7fce3] dark:bg-[#064a3d] rounded-full border border-[#00a884]/20">
-              <div className="w-2 h-2 bg-[#00a884] rounded-full animate-pulse"></div>
-              <span className="text-[calc(var(--msg-font-size)-4px)] font-bold text-[#00a884] uppercase tracking-widest">Version 1.8.6 Live</span>
-          </div>
-        </div>
-      </div>
-
-      {/* Content Area */}
-      <div className="flex-1 overflow-y-auto bg-[url('https://static.whatsapp.net/rsrc.php/v3/y6/r/wa669ae5dbc.png')] bg-repeat opacity-100">
+  // Content Area
+  const content = (
+      <div className="flex-1 overflow-y-auto bg-[#f0f2f5] dark:bg-[#0b141a] opacity-100">
         <div className="max-w-6xl mx-auto px-4 sm:px-10 py-10">
           
           {/* Welcome Banner */}
@@ -248,6 +232,30 @@ export const GuidePanel: React.FC<GuidePanelProps> = ({ onClose }) => {
 
         </div>
       </div>
+  );
+
+  if (embedded) return content;
+
+  return (
+    <div data-app-panel="Guide" className="fixed inset-0 bg-[#f0f2f5] dark:bg-[#0b141a] z-[3500] flex flex-col animate-in fade-in zoom-in-95 duration-200 overflow-hidden">
+      {/* Header */}
+      <div className="min-h-[64px] pt-[max(env(safe-area-inset-top),10px)] pb-2 bg-white dark:bg-[#202c33] flex items-center px-6 border-b app-border shrink-0">
+        <div className="flex items-center gap-4 w-full max-w-6xl mx-auto">
+          <button data-panel-close onClick={onClose} className="p-2 hover:bg-black/5 dark:hover:bg-white/10 rounded-full transition-colors">
+            <ArrowLeft className="text-secondary" />
+          </button>
+          <div className="flex items-center gap-2">
+            <BookOpen size={20} className="text-[#00a884]" />
+            <h2 className="text-[calc(var(--msg-font-size)+3px)] font-bold text-primary uppercase tracking-tighter">Wassap Guide</h2>
+          </div>
+          <div className="ml-auto hidden sm:flex items-center gap-2 px-3 py-1 bg-[#e7fce3] dark:bg-[#064a3d] rounded-full border border-[#00a884]/20">
+              <div className="w-2 h-2 bg-[#00a884] rounded-full animate-pulse"></div>
+              <span className="text-[calc(var(--msg-font-size)-4px)] font-bold text-[#00a884] uppercase tracking-widest">Version 1.8.6 Live</span>
+          </div>
+        </div>
+      </div>
+
+      {content}
     </div>
   );
 };
