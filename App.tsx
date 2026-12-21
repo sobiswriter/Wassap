@@ -50,6 +50,7 @@ import {
   syncSessionMemoryDetailed,
   runYesterdayMemoryReviewDetailed,
   runPassiveConsolidationDetailed,
+  getGeminiDiaryEntry,
   transcribeLongAudio
 } from './services/geminiService';
 import { formatDateRangeLabel, getLocalDateKey, getTimeGapAndFrequencyContext, getAppNow, getAppDateKey, getAppFormattedTime, getAppTimeContext, resolveChatMessagesDates } from './utils/dates';
@@ -80,6 +81,15 @@ import { resolveRetrySelection, buildRetryHintContext } from './utils/retryTurn'
 import { MobileActionFAB } from './components/MobileActionFAB';
 import type { DiaryStudioRequest, UpdateDiaryChat } from './components/diary/diaryStudioTypes';
 import { collectDiaryAssetMediaIds } from './utils/diaryAssets';
+import { isDiaryGenerationFailure, toDiaryGenerationHistory } from './utils/diary';
+import {
+  buildAutoDiaryEntryTitle,
+  formatAutoDiaryToast,
+  hasDiaryEntryForDate,
+  hasRecollectionForRange,
+  planAutoDiaryTasks,
+  recordAutoDiaryAttempt,
+} from './utils/autoDiary';
 
 // Helper to determine if a persona should reply with a voice note
 const shouldReplyWithVoiceNote = (
@@ -882,7 +892,13 @@ const App: React.FC = () => {
   const [showCalendarWidget, setShowCalendarWidget] = useState(false);
   const [showUpdates, setShowUpdates] = useState(false);
   const [diaryStudio, setDiaryStudio] = useState<DiaryStudioRequest | null>(null);
+  const [autoDiaryToast, setAutoDiaryToast] = useState<{ id: number; chatId: string; entryId: string; message: string } | null>(null);
   const diaryPlayer = useDiaryPlayer();
+  useEffect(() => {
+    if (!autoDiaryToast) return;
+    const t = window.setTimeout(() => setAutoDiaryToast(current => (current?.id === autoDiaryToast.id ? null : current)), 8000);
+    return () => window.clearTimeout(t);
+  }, [autoDiaryToast]);
   const showDiaryMiniPlayer = Boolean(diaryPlayer.active && diaryPlayer.track && !diaryStudio && !callSession);
   const openDiaryFromMiniPlayer = (chatId: string, entryId: string) => {
     setDiaryStudio({ origin: 'profile', chatId, intent: { type: 'read', bubbleId: entryId } });
@@ -1723,10 +1739,12 @@ const App: React.FC = () => {
 
   const executeActivePassivePipeline = React.useCallback(async (
     chatId: string,
-    opts: { runYesterdayFreeze?: boolean; runPassiveCheck?: boolean; runActiveDelta?: boolean; completedTurnToday?: boolean }
+    opts: { runYesterdayFreeze?: boolean; runPassiveCheck?: boolean; runActiveDelta?: boolean; runAutoDiary?: boolean; completedTurnToday?: boolean }
   ) => {
     const currentSettings = settingsRef.current;
-    if (currentSettings.sessionMemoryEnabled === false) return;
+    const sessionEnabled = currentSettings.sessionMemoryEnabled !== false;
+    const autoDiaryEnabled = currentSettings.autoDiaryEnabled !== false;
+    if (!sessionEnabled && !autoDiaryEnabled) return;
     if (sessionMemorySyncingRef.current.has(chatId)) return;
     if (typeof navigator !== 'undefined' && !navigator.onLine) return;
     const provider = currentSettings.aiProvider || 'vertex';
@@ -1738,24 +1756,32 @@ const App: React.FC = () => {
 
     const todayDate = getDateKey();
     const companionName = userRef.current?.name && userRef.current.name !== 'You' ? userRef.current.name : 'User';
-    const localResult = applyLocalSessionUpdate(initialChat.sessionMemory, initialChat.messages, todayDate, {
-      mode: 'auto',
-      companionName,
-      personaName: initialChat.name,
-      completedTurnToday: opts.completedTurnToday ?? true,
-    });
+    const localResult = sessionEnabled
+      ? applyLocalSessionUpdate(initialChat.sessionMemory, initialChat.messages, todayDate, {
+          mode: 'auto',
+          companionName,
+          personaName: initialChat.name,
+          completedTurnToday: opts.completedTurnToday ?? true,
+        })
+      : null;
 
     const hasPendingYesterdayWork = Boolean(
+      sessionEnabled &&
+      localResult &&
       opts.runYesterdayFreeze &&
       localResult.needsYesterdayFreeze &&
       (localResult.memory.yesterdayDate || localResult.rolledOverFrom?.date)
     );
     const hasPendingActiveWork = Boolean(
+      sessionEnabled &&
+      localResult &&
       opts.runActiveDelta &&
       localResult.shouldArmCooldown &&
       localResult.pendingActiveDelta.length > 0
     );
     const hasPendingPassiveWork = Boolean(
+      sessionEnabled &&
+      localResult &&
       !initialChat.isGroup &&
       (opts.runPassiveCheck || localResult.needsPassiveRolloverCheck || hasPendingYesterdayWork) &&
       (
@@ -1769,7 +1795,13 @@ const App: React.FC = () => {
         })
       )
     );
-    if (!hasPendingYesterdayWork && !hasPendingActiveWork && !hasPendingPassiveWork) {
+    const hasPendingAutoDiaryWork = Boolean(
+      autoDiaryEnabled &&
+      opts.runAutoDiary !== false &&
+      !initialChat.isGroup &&
+      planAutoDiaryTasks(initialChat, todayDate, currentSettings).length > 0
+    );
+    if (!hasPendingYesterdayWork && !hasPendingActiveWork && !hasPendingPassiveWork && !hasPendingAutoDiaryWork) {
       return;
     }
 
@@ -1779,7 +1811,7 @@ const App: React.FC = () => {
         let frozeYesterdayThisPass = false;
 
         // Stage A: Start-of-Day Yesterday Recap + Freeze (built from Yesterday Active Memory + unsynced tail)
-        if (opts.runYesterdayFreeze && localResult.needsYesterdayFreeze) {
+        if (localResult && opts.runYesterdayFreeze && localResult.needsYesterdayFreeze) {
           const rolledFromDate = localResult.memory.yesterdayDate || localResult.rolledOverFrom?.date;
           if (rolledFromDate) {
             try {
@@ -1847,7 +1879,7 @@ const App: React.FC = () => {
 
         // Stage B: Today's Incremental Active Memory Update (memory.md + >=20 unsynced messages after 3m cooldown)
         let updatedActiveThisPass = false;
-        if (opts.runActiveDelta && localResult.shouldArmCooldown && localResult.pendingActiveDelta.length > 0) {
+        if (localResult && opts.runActiveDelta && localResult.shouldArmCooldown && localResult.pendingActiveDelta.length > 0) {
           const chatForActive = chatsRef.current.find(c => c.id === chatId) || initialChat;
           const memoryForActive = chatForActive.sessionMemory || localResult.memory;
           const deltaBatch = localResult.pendingActiveDelta.slice(0, 40);
@@ -1899,10 +1931,15 @@ const App: React.FC = () => {
 
         // Stage C: Passive Long-Term Relationship Memory (strictly built FROM Active Memory once per rollover / skipped-day backlog)
         const latestForPassive = chatsRef.current.find(c => c.id === chatId);
-        const shouldAttemptPassive =
-          frozeYesterdayThisPass ||
-          Boolean(opts.runPassiveCheck) ||
-          Boolean(localResult.needsPassiveRolloverCheck);
+        const shouldAttemptPassive = Boolean(
+          sessionEnabled &&
+          localResult &&
+          (
+            frozeYesterdayThisPass ||
+            opts.runPassiveCheck ||
+            localResult.needsPassiveRolloverCheck
+          )
+        );
         if (latestForPassive && !latestForPassive.isGroup && shouldAttemptPassive) {
           const runPassive = shouldRunPassiveConsolidation({
             mode: 'auto',
@@ -1962,6 +1999,83 @@ const App: React.FC = () => {
             } : c));
           }
         }
+
+        // Stage D: Automatic Diaries (80+ msgs/day) & 2-Day Recollections (300+ msgs across 2 days)
+        if (autoDiaryEnabled && opts.runAutoDiary !== false && !initialChat.isGroup) {
+          const initialTasks = planAutoDiaryTasks(chatsRef.current.find(c => c.id === chatId) || initialChat, todayDate, currentSettings);
+          const createdAutoEntries: MemoryBubble[] = [];
+          for (const planned of initialTasks) {
+            const latestBefore = chatsRef.current.find(c => c.id === chatId);
+            if (!latestBefore || latestBefore.isGroup || latestBefore.memoryEnabled === false) break;
+            const stillPending = planAutoDiaryTasks(latestBefore, todayDate, settingsRef.current)
+              .find(task => task.key === planned.key);
+            if (!stillPending) continue;
+
+            // Record the attempt upfront so concurrent reloads or failures never spin endlessly.
+            commitChatUpdate(prev => prev.map(c => c.id === chatId ? {
+              ...c,
+              autoDiaryAttemptedKeys: recordAutoDiaryAttempt(c.autoDiaryAttemptedKeys, stillPending.key, todayDate),
+            } : c));
+
+            try {
+              const diaryText = await getGeminiDiaryEntry(
+                {
+                  name: latestBefore.name,
+                  about: latestBefore.about,
+                  role: latestBefore.role,
+                  speechStyle: latestBefore.speechStyle,
+                  language: latestBefore.language,
+                  systemInstruction: latestBefore.systemInstruction,
+                  humaneSettings: latestBefore.humaneSettings,
+                },
+                toDiaryGenerationHistory(stillPending.messages),
+                stillPending.startDate,
+                stillPending.endDate,
+                settingsRef.current,
+                userRef.current,
+              );
+              if (isDiaryGenerationFailure(diaryText) || !diaryText.trim()) {
+                console.warn(`Auto ${stillPending.kind} skipped for ${latestBefore.name}:`, diaryText);
+                continue;
+              }
+              const newEntry: MemoryBubble = {
+                id: `memory-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                chatId,
+                title: buildAutoDiaryEntryTitle(latestBefore.name, stillPending.kind, stillPending.startDate, stillPending.endDate),
+                startDate: stillPending.startDate,
+                endDate: stillPending.endDate,
+                summary: diaryText.trim(),
+                createdAt: new Date().toISOString(),
+                entryType: stillPending.kind,
+              };
+              let saved = false;
+              commitChatUpdate(prev => prev.map(c => {
+                if (c.id !== chatId) return c;
+                const alreadyExists = stillPending.kind === 'recollection'
+                  ? hasRecollectionForRange(c.memoryBubbles, stillPending.startDate, stillPending.endDate)
+                  : hasDiaryEntryForDate(c.memoryBubbles, stillPending.startDate);
+                if (alreadyExists) return c;
+                saved = true;
+                return {
+                  ...c,
+                  memoryBubbles: [...(c.memoryBubbles || []), newEntry],
+                };
+              }));
+              if (saved) createdAutoEntries.push(newEntry);
+            } catch (diaryErr) {
+              console.warn(`Auto ${stillPending.kind} failed for ${latestBefore.name}:`, diaryErr);
+            }
+          }
+          if (createdAutoEntries.length > 0) {
+            const latestName = chatsRef.current.find(c => c.id === chatId)?.name || initialChat.name;
+            setAutoDiaryToast({
+              id: Date.now(),
+              chatId,
+              entryId: createdAutoEntries[createdAutoEntries.length - 1].id,
+              message: formatAutoDiaryToast(latestName, createdAutoEntries),
+            });
+          }
+        }
       } catch (err) {
         console.warn('Background memory pipeline error:', err);
       } finally {
@@ -2001,22 +2115,73 @@ const App: React.FC = () => {
       void executeActivePassivePipeline(chatId, {
         runActiveDelta: true,
         runYesterdayFreeze: false,
+        runAutoDiary: true,
         completedTurnToday: true,
       });
     }, Math.max(1000, delayMs));
   }, [clearActiveMemoryCooldownTimer, executeActivePassivePipeline]);
   scheduleActiveMemoryCooldownRef.current = scheduleActiveMemoryCooldownSync;
 
+  // Periodic quiet check so auto-diaries & recollections also fire if the app stays open past midnight.
+  useEffect(() => {
+    const checkQuietAutoDiaries = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+      const currentSettings = settingsRef.current;
+      if (currentSettings.autoDiaryEnabled === false) return;
+      const provider = currentSettings.aiProvider || 'vertex';
+      if (provider === 'vertex' && !currentSettings.isVertexUnlocked) return;
+      if (provider === 'studio' && !currentSettings.apiKey) return;
+      if (callRef.current && callRef.current.snapshot.status !== 'ended') return;
+      if (isRecordingVoiceNoteRef.current) return;
+
+      const todayDate = getDateKey();
+      const candidate = chatsRef.current.find(c => {
+        if (c.isGroup || c.memoryEnabled === false) return false;
+        if (sessionMemorySyncingRef.current.has(c.id)) return false;
+        if (aiRespondingChatsRef.current.has(c.id) || Boolean(aiResponseTimeoutsRef.current[c.id])) return false;
+        return planAutoDiaryTasks(c, todayDate, currentSettings).length > 0;
+      });
+      if (candidate) {
+        void executeActivePassivePipeline(candidate.id, {
+          runYesterdayFreeze: false,
+          runPassiveCheck: false,
+          runActiveDelta: false,
+          runAutoDiary: true,
+        });
+      }
+    };
+    const startupTimer = window.setTimeout(checkQuietAutoDiaries, 10_000);
+    const interval = window.setInterval(checkQuietAutoDiaries, 5 * 60_000);
+    return () => {
+      window.clearTimeout(startupTimer);
+      window.clearInterval(interval);
+    };
+  }, [executeActivePassivePipeline]);
+
   const triggerSessionMemoryUpdate = React.useCallback(async (
     chatId: string,
     options: { completedTurnToday?: boolean } = {}
   ) => {
     const currentSettings = settingsRef.current;
-    if (currentSettings.sessionMemoryEnabled === false) return;
+    const autoDiaryOn = currentSettings.autoDiaryEnabled !== false;
+    if (currentSettings.sessionMemoryEnabled === false && !autoDiaryOn) return;
     const chat = chatsRef.current.find(c => c.id === chatId);
     if (!chat) return;
 
     const todayDate = getDateKey();
+    if (currentSettings.sessionMemoryEnabled === false) {
+      if (autoDiaryOn && options.completedTurnToday && !chat.isGroup && planAutoDiaryTasks(chat, todayDate, currentSettings).length > 0) {
+        void executeActivePassivePipeline(chatId, {
+          runYesterdayFreeze: false,
+          runPassiveCheck: false,
+          runActiveDelta: false,
+          runAutoDiary: true,
+          completedTurnToday: true,
+        });
+      }
+      return;
+    }
     const companionName = userRef.current?.name && userRef.current.name !== 'You' ? userRef.current.name : 'User';
     const localResult = applyLocalSessionUpdate(chat.sessionMemory, chat.messages, todayDate, {
       mode: 'auto',
@@ -2042,12 +2207,14 @@ const App: React.FC = () => {
     if (provider === 'vertex' && !currentSettings.isVertexUnlocked) return;
     if (provider === 'studio' && !currentSettings.apiKey) return;
 
-    // 1. After the first chat turn of a new day completes, run Yesterday Freeze + once-daily Passive curation (including any skipped-day archive)
-    if ((localResult.needsYesterdayFreeze || localResult.needsPassiveRolloverCheck) && options.completedTurnToday) {
+    // 1. After the first chat turn of a new day completes, run Yesterday Freeze + once-daily Passive curation + Auto Diary/Recollection
+    const hasAutoDiaryDue = autoDiaryOn && !chat.isGroup && planAutoDiaryTasks(chat, todayDate, currentSettings).length > 0;
+    if ((localResult.needsYesterdayFreeze || localResult.needsPassiveRolloverCheck || hasAutoDiaryDue) && options.completedTurnToday) {
       void executeActivePassivePipeline(chatId, {
         runYesterdayFreeze: localResult.needsYesterdayFreeze,
         runPassiveCheck: localResult.needsPassiveRolloverCheck,
         runActiveDelta: false,
+        runAutoDiary: true,
         completedTurnToday: true,
       });
     }
@@ -5332,6 +5499,33 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
 
         {showDiaryMiniPlayer && (
           <DiaryMiniPlayer variant="desktop" onOpenEntry={openDiaryFromMiniPlayer} />
+        )}
+        {autoDiaryToast && !diaryStudio && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="fixed top-[max(env(safe-area-inset-top),12px)] md:top-auto md:bottom-4 right-3 left-3 md:left-auto md:right-4 md:w-auto md:max-w-[380px] z-[1300] flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl app-panel border app-border shadow-lg text-xs text-primary"
+          >
+            <span className="flex-1 min-w-0 truncate font-medium">{autoDiaryToast.message}</span>
+            <button
+              type="button"
+              onClick={() => {
+                setDiaryStudio({ origin: 'profile', chatId: autoDiaryToast.chatId, intent: { type: 'read', bubbleId: autoDiaryToast.entryId } });
+                setAutoDiaryToast(null);
+              }}
+              className="px-2.5 py-1 rounded-lg bg-[#00a884] hover:bg-[#008069] text-white font-semibold shrink-0 cursor-pointer"
+            >
+              Open
+            </button>
+            <button
+              type="button"
+              aria-label="Dismiss diary notice"
+              onClick={() => setAutoDiaryToast(null)}
+              className="text-secondary hover:text-primary px-1 shrink-0 cursor-pointer"
+            >
+              ×
+            </button>
+          </div>
         )}
         {callSession && <CallOverlay key={callSession.id} call={callSession} onClose={() => { const closedChatId = callSession.chat.id; callSession.end(); setCallSession(null); recordChatActivity(closedChatId); settlePersonaPresenceAfterCall(closedChatId); void flushOfflineQueue(); }} />}
         {/* Mobile Floating Action Button Hub */}

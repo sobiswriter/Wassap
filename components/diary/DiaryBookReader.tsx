@@ -551,9 +551,11 @@ export const DiaryBookReader: React.FC<DiaryBookReaderProps> = props => {
   const [voicePlayingId, setVoicePlayingId] = useState<string | null>(() => (playingHere && diaryPlayer.playing ? playingHere.entryId : null));
   const [reading, setReading] = useState<DiaryReadAlong | null>(null);
   const voiceJob = useVoiceBookJob();
-  const voiceEntry = (playingHere ? entryById.get(playingHere.entryId) : undefined)
-    || (voicePlayingId ? entryById.get(voicePlayingId) : undefined)
-    || activeEntry;
+  // Always target the entry currently on screen so unrecorded entries always show Generate Voice Book,
+  // even while another entry keeps playing in the background.
+  const voiceEntry = activeEntry;
+  const activeEntryIdRef = useRef<string | null>(activeEntry?.id || null);
+  activeEntryIdRef.current = activeEntry?.id || null;
   const pendingListenRef = useRef(false);
   const closeVoice = useCallback(() => {
     setVoiceOpen(false);
@@ -568,13 +570,15 @@ export const DiaryBookReader: React.FC<DiaryBookReaderProps> = props => {
     }
   }, [section, closeVoice]);
 
-  // If Next/Prev/auto-advance switches entries while the Voice Book bar is open, turn the book to follow.
+  // If Next/Prev/auto-advance switches entries while the user is actively viewing the playing entry, turn to follow.
+  // Never yank the reader away if they browsed to a different (e.g. unrecorded) entry.
   const prevTrackEntryRef = useRef<string | null>(playingHere?.entryId || null);
   useEffect(() => {
     const nextEntryId = playingHere?.entryId || null;
     const prevEntryId = prevTrackEntryRef.current;
     prevTrackEntryRef.current = nextEntryId;
     if (!nextEntryId || nextEntryId === prevEntryId || !voiceOpen || section !== 'reader') return;
+    if (activeEntryIdRef.current && prevEntryId && activeEntryIdRef.current !== prevEntryId) return;
     if (prefs.autoTurnPages === false || !pagination) return;
     const firstPage = pagination.entryFirstPage[nextEntryId];
     if (typeof firstPage === 'number') turnTo(firstPage, 'auto');
@@ -964,6 +968,7 @@ export const DiaryBookReader: React.FC<DiaryBookReaderProps> = props => {
       onUpdatePrefs={onUpdatePrefs}
       onReading={setReading}
       onPlayingChange={setVoicePlayingId}
+      onJumpToPlaying={entryId => openEntry(entryId)}
       onClose={closeVoice}
     />
   ) : null;

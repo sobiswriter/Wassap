@@ -42,6 +42,7 @@ import {
   setDiaryPlayerRate,
   skipDiaryNext,
   skipDiaryPrev,
+  stopDiaryPlayer,
   syncDiaryPlayerEntryMeta,
   toggleDiaryPlayPause,
   toggleDiaryShuffle,
@@ -68,6 +69,7 @@ interface DiaryVoiceBarProps {
   onUpdatePrefs: (patch: Partial<DiaryPrefs>) => void;
   onReading: (reading: DiaryReadAlong | null) => void;
   onPlayingChange: (entryId: string | null) => void;
+  onJumpToPlaying?: (entryId: string) => void;
   onClose: () => void;
 }
 
@@ -147,6 +149,10 @@ export const DiaryVoiceBar: React.FC<DiaryVoiceBarProps> = props => {
     player.track?.entryId === entry.id &&
     (!narration || player.track.narration.createdAt === narration.createdAt),
   );
+  const otherTrack = player.active && player.track && (player.track.chatId !== chat.id || player.track.entryId !== entry.id)
+    ? player.track
+    : null;
+  const otherSameNotebook = Boolean(otherTrack && otherTrack.chatId === chat.id && props.onJumpToPlaying);
   const available = useNarrationAvailable(narration, isCurrentTrack);
   const notebookQueue = useMemo(() => buildNotebookAudioQueue(chat, todayKey, prefs), [chat, todayKey, prefs]);
   const hasMultiple = isCurrentTrack ? player.queue.length > 1 : notebookQueue.length > 1;
@@ -395,6 +401,42 @@ export const DiaryVoiceBar: React.FC<DiaryVoiceBarProps> = props => {
     ? createPortal(<RegenerateConfirm name={name} onConfirm={regenerate} onCancel={() => setConfirming(false)} />, confirmHost)
     : null;
   const voiceLine = state === 'ready' && narration ? `${narration.voiceLabel}${recordedOn ? ` · recorded ${recordedOn}` : ''}` : book.voice.voiceLabel;
+  const backgroundChip = otherTrack ? (
+    <div className="diary-voice-bg-chip" role="status" aria-label="Playing in background">
+      {otherSameNotebook ? (
+        <button
+          type="button"
+          className="diary-voice-bg-jump"
+          onClick={() => props.onJumpToPlaying?.(otherTrack.entryId)}
+          title={`Return to ${otherTrack.entryTitle}`}
+        >
+          <Headphones size={13} aria-hidden="true" />
+          <span>{`${player.playing ? 'Playing' : 'Paused'}: ${otherTrack.entryTitle}`}</span>
+        </button>
+      ) : (
+        <span className="diary-voice-bg-jump">
+          <Headphones size={13} aria-hidden="true" />
+          <span>{`${player.playing ? 'Playing' : 'Paused'}: ${otherTrack.entryTitle}`}</span>
+        </span>
+      )}
+      <button
+        type="button"
+        className="diary-voice-bg-btn"
+        aria-label={player.playing ? 'Pause background Voice Book' : 'Resume background Voice Book'}
+        onClick={toggleDiaryPlayPause}
+      >
+        {player.playing ? <Pause size={13} fill="currentColor" aria-hidden="true" /> : <Play size={13} fill="currentColor" aria-hidden="true" />}
+      </button>
+      <button
+        type="button"
+        className="diary-voice-bg-btn"
+        aria-label="Stop background Voice Book"
+        onClick={stopDiaryPlayer}
+      >
+        <X size={13} aria-hidden="true" />
+      </button>
+    </div>
+  ) : null;
   // Closing: the bar sinks out of view before it unmounts (at once under reduced motion). A second tap is ignored.
   const closeBar = () => {
     const section = sectionRef.current;
@@ -466,6 +508,7 @@ export const DiaryVoiceBar: React.FC<DiaryVoiceBarProps> = props => {
           <span className="diary-voicebar-voice">{voiceLine}</span>
           {queuePosLabel && <span className="diary-voice-queue-pill">{queuePosLabel}</span>}
           <span className="diary-voicebar-spacer" />
+          {backgroundChip}
           {pill}
           <button type="button" className="diary-icon-btn diary-voicebar-close" aria-label="Close Voice Book" title="Hide bar (keeps playing in background)" onClick={closeBar}><X size={18} aria-hidden="true" /></button>
         </div>
@@ -555,6 +598,7 @@ export const DiaryVoiceBar: React.FC<DiaryVoiceBarProps> = props => {
   return (
     <section ref={sectionRef} className="diary-voicebar" data-layout="phone" data-state={state} data-expanded={expanded ? 'true' : undefined} role="region" aria-label="Voice Book">
       {panel}
+      {backgroundChip}
       <div className="diary-voicebar-mini">
         {primary}
         <button type="button" className="diary-voicebar-summary" aria-expanded={expanded} onClick={() => setExpanded(open => !open)}>

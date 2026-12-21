@@ -1870,6 +1870,58 @@ span.diary-voice-play { cursor: default; opacity: 0.7; }
   color: var(--diary-foil);
   background: color-mix(in srgb, var(--diary-foil) 16%, transparent);
 }
+.diary-voice-bg-chip {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 240px;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px 4px 2px 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--diary-foil) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--diary-foil) 32%, transparent);
+  color: var(--diary-foil);
+  font: 600 11.5px/1.2 system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+.diary-voicebar[data-layout='phone'] .diary-voice-bg-chip {
+  max-width: none;
+  width: 100%;
+  box-sizing: border-box;
+  border-radius: 14px 14px 0 0;
+  border: 0;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  padding: 5px 8px 5px 12px;
+}
+.diary-voice-bg-jump {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  padding: 2px 0;
+  text-align: left;
+  cursor: pointer;
+}
+.diary-voice-bg-jump > svg { flex: none; }
+.diary-voice-bg-jump > span { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.diary-voice-bg-btn {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: 0;
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--diary-chrome);
+  cursor: pointer;
+}
+.diary-voice-bg-btn:hover { background: rgba(255, 255, 255, 0.16); }
 .diary-voicebar .diary-switch { flex: none; gap: 8px; min-height: 40px; color: var(--diary-chrome); font-size: 13.5px; font-weight: 600; }
 .diary-voicebar .diary-switch-track { background: rgba(255, 255, 255, 0.2); }
 .diary-voicebar .diary-switch[aria-checked='true'] .diary-switch-track { background: var(--diary-foil); }

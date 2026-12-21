@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { resolveWallpaperUrl } from '../utils/wallpaper';
-import { Moon, Sun, ShieldCheck, ShieldAlert, X, Key, Eye, EyeOff, Clock, CalendarDays, Sparkles, Globe, Bell, ALargeSmall, Cloud, Check, AlertCircle, Image as ImageIcon, Upload, RotateCcw, Lock, Unlock, HelpCircle, Smartphone, RotateCw, Camera, Mic, Zap, Film, Download, Volume2, Brain } from 'lucide-react';
+import { Moon, Sun, ShieldCheck, ShieldAlert, X, Key, Eye, EyeOff, Clock, CalendarDays, Sparkles, Globe, Bell, ALargeSmall, Cloud, Check, AlertCircle, Image as ImageIcon, Upload, RotateCcw, Lock, Unlock, HelpCircle, Smartphone, RotateCw, Camera, Mic, Zap, Film, Download, Volume2, Brain, BookOpen } from 'lucide-react';
 import { AppSettings, AiProvider } from '../types';
 import { AVAILABLE_MODELS, AVAILABLE_IMAGE_MODELS, AVAILABLE_VOICE_MODELS, AVAILABLE_LIVE_MODELS, DEFAULT_LIVE_MODEL, GCP_CONFIG, DEFAULT_MODEL, DEFAULT_IMAGE_MODEL, DEFAULT_VOICE_MODEL, normalizeTextModel, normalizeImageModel, normalizeLiveModel, WALLPAPER_PRESETS, VERTEX_PASSCODE_HINT } from '../constants';
 import { compressWallpaperImage } from '../utils/imageCompressor';
@@ -1279,6 +1279,77 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
                 <li>Freezes Yesterday (Gemini 4 Hydrogen) &amp; curates enduring Passive traits once daily on rollover so no day is skipped.</li>
                 <li>View, edit sections, or trigger instant <strong className="text-primary font-medium">Update Active</strong> inside Contact Info.</li>
               </ul>
+            </div>
+          )}
+        </div>
+
+        <div className="h-[1px] bg-gray-200 dark:bg-gray-800" />
+
+        {/* Auto Diary & Recollections */}
+        <div className="flex flex-col gap-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-3 min-w-0">
+              <BookOpen size={20} className={draftSettings.autoDiaryEnabled !== false ? "text-[#00a884] shrink-0" : "text-gray-400 shrink-0"} />
+              <div className="min-w-0">
+                <p className="text-[length:var(--msg-font-size)] font-medium">Auto Diary &amp; Recollections</p>
+                <p className="text-[calc(var(--msg-font-size)-2.5px)] text-secondary">Writes daily diaries &amp; 2-day recollections automatically after midnight</p>
+              </div>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-label="Auto Diary & Recollections"
+              aria-checked={draftSettings.autoDiaryEnabled !== false}
+              onClick={() => setDraftSettings({ ...draftSettings, autoDiaryEnabled: draftSettings.autoDiaryEnabled === false ? true : false })}
+              className={`settings-switch w-10 h-5 rounded-full relative cursor-pointer transition-colors ${draftSettings.autoDiaryEnabled !== false ? 'bg-[#00a884]' : 'bg-gray-400'}`}
+            >
+              <div className={`absolute top-[2px] w-4 h-4 bg-white rounded-full shadow-sm transition-all ${draftSettings.autoDiaryEnabled !== false ? 'left-[22px]' : 'left-[2px]'}`} />
+            </button>
+          </div>
+
+          {draftSettings.autoDiaryEnabled !== false && (
+            <div className="ml-[32px] p-2.5 rounded-lg bg-[#f0f2f5] dark:bg-[#202c33] border app-border space-y-2.5">
+              <div className="grid grid-cols-2 gap-2.5">
+                <label className="flex flex-col gap-1 text-[calc(var(--msg-font-size)-3px)] text-secondary">
+                  <span>Daily Diary (msgs)</span>
+                  <input
+                    type="number"
+                    min={20}
+                    max={500}
+                    aria-label="Daily Diary minimum messages"
+                    value={draftSettings.autoDiaryMinMessages ?? 80}
+                    onChange={(e) => {
+                      const val = Number(e.target.value);
+                      setDraftSettings({
+                        ...draftSettings,
+                        autoDiaryMinMessages: Number.isFinite(val) ? Math.max(20, Math.min(500, Math.round(val))) : 80,
+                      });
+                    }}
+                    className="w-full rounded-md border app-border bg-white dark:bg-[#111b21] px-2 py-1 text-xs text-primary outline-none focus:border-[#00a884]"
+                  />
+                </label>
+                <label className="flex flex-col gap-1 text-[calc(var(--msg-font-size)-3px)] text-secondary">
+                  <span>2-Day Recollection</span>
+                  <input
+                    type="number"
+                    min={60}
+                    max={2000}
+                    aria-label="2-Day Recollection minimum messages"
+                    value={draftSettings.autoRecollectionMinMessages ?? 300}
+                    onChange={(e) => {
+                      const val = Number(e.target.value);
+                      setDraftSettings({
+                        ...draftSettings,
+                        autoRecollectionMinMessages: Number.isFinite(val) ? Math.max(60, Math.min(2000, Math.round(val))) : 300,
+                      });
+                    }}
+                    className="w-full rounded-md border app-border bg-white dark:bg-[#111b21] px-2 py-1 text-xs text-primary outline-none focus:border-[#00a884]"
+                  />
+                </label>
+              </div>
+              <p className="text-[calc(var(--msg-font-size)-3px)] text-secondary leading-snug">
+                Uses <strong className="text-primary font-medium">Gemini 4 Hydrogen</strong> after midnight&apos;s first message or during quiet rest. Both diaries and recollections stay, and dates that already have an entry are skipped to avoid duplicates.
+              </p>
             </div>
           )}
         </div>

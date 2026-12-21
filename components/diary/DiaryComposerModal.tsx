@@ -27,6 +27,7 @@ import { DiaryBlockView, DiaryText, parseDiaryBlocks } from '../../utils/diaryMa
 import { DIARY_FONTS, DIARY_FONT_ORDER, DIARY_MOODS, DIARY_THEMES, DIARY_THEME_ORDER } from '../../utils/diaryThemeTokens';
 import { compressImage } from '../../utils/imageCompressor';
 import { deleteMedia, saveMedia } from '../../utils/storage';
+import { getAutoDiaryDuplicateNotice, resolveAutoDiaryThresholds } from '../../utils/autoDiary';
 import { DiarySheet } from './DiarySheet';
 import { DiaryRadioGroup } from './DiaryAppearancePopover';
 import { DiaryWaxSeal } from './DiaryWaxSeal';
@@ -453,6 +454,22 @@ export const DiaryComposerModal: React.FC<DiaryComposerModalProps> = ({ chat, en
               </p>
             </div>
             {generating && progress && <p className="diary-loading-line" role="status"><Loader2 size={14} className="diary-spin" aria-hidden="true" />{progress}</p>}
+            {!entry && settings.autoDiaryEnabled !== false && (() => {
+              const { dailyMin, recollectionMin } = resolveAutoDiaryThresholds(settings);
+              return (
+                <p className="diary-hint">
+                  Auto-diary is on: days with {dailyMin}+ messages (and {recollectionMin}+ over 2 days) write automatically after midnight — no need to make one unless you want it early.
+                </p>
+              );
+            })()}
+            {!entry && (() => {
+              const dupNotice = getAutoDiaryDuplicateNotice(chat.memoryBubbles, start, end);
+              return dupNotice ? (
+                <div className="diary-banner" role="status">
+                  <span>{dupNotice}</span>
+                </div>
+              ) : null;
+            })()}
             {aiError && (
               <div className="diary-banner" role="alert">
                 <span>{aiError}</span>

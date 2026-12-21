@@ -349,6 +349,7 @@ export interface Chat {
   permaMemories?: PermaMemoryItem[];
   dismissedPermaKeys?: string[];
   lastPassiveSyncAt?: string;
+  autoDiaryAttemptedKeys?: Record<string, number>;
   lastGeneratedImageMediaId?: string;
   lastGeneratedImageContext?: LastGeneratedImageContext;
   pendingAtcReference?: PendingAtcReference;
@@ -412,6 +413,9 @@ export interface AppSettings {
   includeSystemAudioInVoiceNotes?: boolean;
   sessionMemoryEnabled?: boolean;
   sessionMemoryMode?: 'auto' | 'local';
+  autoDiaryEnabled?: boolean;
+  autoDiaryMinMessages?: number;
+  autoRecollectionMinMessages?: number;
 }
 
 export type FilterType = 'All' | 'Unread' | 'Favourites' | 'Groups';
