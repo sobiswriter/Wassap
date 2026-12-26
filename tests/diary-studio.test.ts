@@ -8,6 +8,13 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { Models } from '@google/genai';
 import type { Chat, MemoryBubble, Message } from '../types';
 import { parsePersonaBackup } from '../utils/personaBackup';
+import { handleVertexDiary } from '../server/vertexHandler';
+import {
+  STORY_WRITING_STYLE_PRESETS,
+  buildStoryOptionsPromptBlock,
+  countActiveStoryOptions,
+  sanitizeStoryOptions,
+} from '../utils/storyOptions';
 import {
   DIARY_ENTRY_FILTERS,
   DIARY_ENTRY_TYPE_LABELS,
@@ -308,6 +315,118 @@ test('classifies all 22 legacy-shaped entries without errors', () => {
     call: { id: 'c1', duration: 95, outcome: 'ended', diary: 'none', summary: 'Talked about weekend coffee.' },
   }]);
   assert.match(callHistory[0].text, /VOICE CALL RECORD.*95s.*weekend coffee/i);
+
+  // Optional Storycraft controls: empty by default, author-locked when style/POV/language are set
+  assert.equal(countActiveStoryOptions({}), 0);
+  assert.equal(buildStoryOptionsPromptBlock('Maya', {}), '');
+  assert.equal(sanitizeStoryOptions({ language: '   ', writingStyle: '' }), undefined);
+  assert.ok(STORY_WRITING_STYLE_PRESETS.some(p => /Arthur Conan Doyle/i.test(p.label)));
+  assert.ok(STORY_WRITING_STYLE_PRESETS.some(p => /George Orwell/i.test(p.label)));
+  const optsBlock = buildStoryOptionsPromptBlock('Maya', {
+    language: 'Hinglish',
+    length: 'Short story (~350–550 words)',
+    pov: 'Third-person close',
+    writingStyle: 'Arthur Conan Doyle (Sherlock Holmes)',
+    background: 'Met at the corner cafe last winter.',
+  });
+  assert.match(optsBlock, /OVERRIDE FOR THIS STORY ONLY.*Hinglish/);
+  assert.match(optsBlock, /CRITICAL AUTHOR LOCK.*STILL 100% Maya/s);
+  assert.match(optsBlock, /corner cafe last winter/);
+  const standaloneDiary = readFileSync('api/gemini/diary.ts', 'utf8');
+  assert.match(standaloneDiary, /buildStandaloneStoryOptionsBlock/);
+  assert.match(standaloneDiary, /USER-SELECTED \$\{kind === 'story' \? 'STORY' : 'ENTRY'\} LANGUAGE/);
+  assert.equal(countActiveStoryOptions({ writingStyle: 'Custom poet', background: 'Old letters' }), 2);
+
+  // Diary/Recollection mode keeps compatible journal preferences and omits story-only POV/pacing/ending
+  const diaryOptsBlock = buildStoryOptionsPromptBlock('Maya', {
+    language: 'Urdu',
+    length: 'Medium story (~700–1,000 words)',
+    pov: 'Third-person literary narrator',
+    writingStyle: 'Rabindranath Tagore',
+    genreMood: 'Nostalgic / bittersweet',
+    tense: 'Past tense',
+    openingHook: 'Sensory atmosphere',
+    pacing: 'Brisk & cinematic',
+    endingTone: 'Soft cliffhanger',
+    voiceCadence: 'Gentle bedtime rhythm',
+    background: 'Rainy bookstore memory',
+    focusNote: 'Stay warm',
+  }, { mode: 'diary' });
+  assert.match(diaryOptsBlock, /OPTIONAL JOURNAL PREFERENCES/);
+  assert.match(diaryOptsBlock, /Urdu/);
+  assert.match(diaryOptsBlock, /Rabindranath Tagore/);
+  assert.match(diaryOptsBlock, /Gentle bedtime rhythm/);
+  assert.match(diaryOptsBlock, /Rainy bookstore memory/);
+  assert.doesNotMatch(diaryOptsBlock, /Narrative Perspective \(POV\)/);
+  assert.doesNotMatch(diaryOptsBlock, /Pacing & Dialogue Balance/);
+  assert.doesNotMatch(diaryOptsBlock, /Ending Feel/);
+  assert.equal(buildStoryOptionsPromptBlock('Maya', { pov: 'Third-person', pacing: 'Fast', endingTone: 'Cliffhanger' }, { mode: 'diary' }), '');
+});
+
+test('handleVertexDiary forwards storyOptions across single-day diary, multi-day recollection, and story (clamping temperature)', async () => {
+  const captured: any[] = [];
+  const transport = mock.method(Models.prototype as any, 'generateContentInternal', async (args: any) => {
+    captured.push(args);
+    return { text: 'Generated entry.' };
+  });
+  const prevEmail = process.env.GCP_CLIENT_EMAIL;
+  const prevKey = process.env.GCP_PRIVATE_KEY;
+  process.env.GCP_CLIENT_EMAIL = 'test@example.iam.gserviceaccount.com';
+  process.env.GCP_PRIVATE_KEY = 'synthetic-key';
+  try {
+    const base = {
+      persona: { name: 'Maya', language: 'English' },
+      messageHistory: [{ sender: 'me', text: 'Rainy coffee talk', date: '2026-12-20', timestamp: '19:00' }],
+      userProfile: { name: 'Alex', about: '', status: '', avatar: '' },
+    };
+    // 1. Single-day diary with Hinglish + Orwell + background (and story-only POV ignored!)
+    const diaryRes = await handleVertexDiary({
+      ...base,
+      startDate: '2026-12-20',
+      endDate: '2026-12-20',
+      storyOptions: { language: 'Hinglish', writingStyle: 'George Orwell', pov: 'Third-person', background: 'Met last autumn' },
+    });
+    assert.equal(diaryRes.ok, true);
+    const diaryPrompt = captured[0].contents[0].parts[0].text;
+    assert.match(diaryPrompt, /USER-SELECTED ENTRY LANGUAGE.*Hinglish/);
+    assert.match(diaryPrompt, /George Orwell/);
+    assert.match(diaryPrompt, /STILL 100% Maya/);
+    assert.doesNotMatch(diaryPrompt, /Narrative Perspective \(POV\)/);
+
+    // 2. Multi-day recollection with journal preferences
+    const recollRes = await handleVertexDiary({
+      ...base,
+      startDate: '2026-12-19',
+      endDate: '2026-12-20',
+      storyOptions: { length: 'Long story (~1,300–1,900 words)', voiceCadence: 'Gentle bedtime rhythm' },
+    });
+    assert.equal(recollRes.ok, true);
+    const recollPrompt = captured[1].contents[0].parts[0].text;
+    assert.match(recollPrompt, /OPTIONAL JOURNAL PREFERENCES/);
+    assert.match(recollPrompt, /Gentle bedtime rhythm/);
+
+    // 3. Story clamps temperature 2.8 -> 1.5 and honors POV + sourceText
+    const storyRes = await handleVertexDiary({
+      ...base,
+      kind: 'story',
+      temperature: 2.8,
+      sourceText: 'Two umbrellas by the metro gate.',
+      sourceLabel: 'Notes',
+      startDate: '2026-12-20',
+      endDate: '2026-12-20',
+      storyOptions: { pov: 'Third-person close', endingTone: 'Soft cliffhanger' },
+    });
+    assert.equal(storyRes.ok, true);
+    assert.equal(captured[2].config.temperature, 1.5);
+    const storyPrompt = captured[2].contents[0].parts[0].text;
+    assert.match(storyPrompt, /Two umbrellas by the metro gate/);
+    assert.match(storyPrompt, /Narrative Perspective \(POV\): Third-person close/);
+    assert.match(storyPrompt, /Ending Feel: Close with Soft cliffhanger/);
+  } finally {
+    transport.mock.restore();
+    if (prevEmail === undefined) delete process.env.GCP_CLIENT_EMAIL; else process.env.GCP_CLIENT_EMAIL = prevEmail;
+    if (prevKey === undefined) delete process.env.GCP_PRIVATE_KEY; else process.env.GCP_PRIVATE_KEY = prevKey;
+  }
 });
 
 test('sorts by startDate, then endDate, then createdAt (never createdAt alone)', () => {

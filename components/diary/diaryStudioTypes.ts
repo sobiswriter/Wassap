@@ -1,4 +1,4 @@
-import type { Chat, DiaryEntryType } from '../../types';
+import type { Chat, DiaryEntryType, StoryGenerationOptions } from '../../types';
 
 // Types shared between App (eager, type-only import) and the lazy Diary Studio chunk.
 
@@ -14,6 +14,7 @@ export interface DiaryComposerPrefill {
   storySourceText?: string;
   storySourceLabel?: string;
   creativity?: number;
+  storyOptions?: StoryGenerationOptions;
   photoSources?: Array<{ src: string; caption?: string; sourceMessageId?: string }>;
 }
 

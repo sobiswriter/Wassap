@@ -179,6 +179,21 @@ export interface DiaryNotebookMeta {
   };
 }
 
+export interface StoryGenerationOptions {
+  language?: string;
+  length?: string;
+  pov?: string;
+  writingStyle?: string;
+  genreMood?: string;
+  tense?: string;
+  openingHook?: string;
+  pacing?: string;
+  endingTone?: string;
+  voiceCadence?: string;
+  background?: string;
+  focusNote?: string;
+}
+
 export interface DiaryBundleAsset {
   key: string;
   zipPath: string;

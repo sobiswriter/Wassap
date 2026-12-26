@@ -22,11 +22,64 @@ import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 const DEFAULT_GCP_PROJECT = 'gen-lang-client-0100408368';
 const DEFAULT_GCP_REGION = 'global';
 
+interface StoryOptionsPayload {
+  language?: string;
+  length?: string;
+  pov?: string;
+  writingStyle?: string;
+  genreMood?: string;
+  tense?: string;
+  openingHook?: string;
+  pacing?: string;
+  endingTone?: string;
+  voiceCadence?: string;
+  background?: string;
+  focusNote?: string;
+}
+
+function buildStandaloneStoryOptionsBlock(personaName: string, rawOpts?: StoryOptionsPayload, isDiary = false): { block: string; hasLanguage: boolean; hasPov: boolean; customLanguage?: string } {
+  if (!rawOpts || typeof rawOpts !== 'object') return { block: '', hasLanguage: false, hasPov: false };
+  const pick = (val: unknown, max = 280) => (typeof val === 'string' && val.trim() ? val.trim().slice(0, max) : undefined);
+  const language = pick(rawOpts.language);
+  const length = pick(rawOpts.length);
+  const pov = isDiary ? undefined : pick(rawOpts.pov);
+  const writingStyle = pick(rawOpts.writingStyle);
+  const genreMood = pick(rawOpts.genreMood);
+  const tense = pick(rawOpts.tense);
+  const openingHook = pick(rawOpts.openingHook);
+  const pacing = isDiary ? undefined : pick(rawOpts.pacing);
+  const endingTone = isDiary ? undefined : pick(rawOpts.endingTone);
+  const voiceCadence = pick(rawOpts.voiceCadence);
+  const background = pick(rawOpts.background, 4000);
+  const focusNote = pick(rawOpts.focusNote, 600);
+  const lines: string[] = [];
+  if (language) lines.push(`- Language (OVERRIDE FOR THIS ${isDiary ? 'ENTRY' : 'STORY'} ONLY): Write the entire ${isDiary ? 'entry' : 'story'} in ${language}. Do not mix unrelated languages unless natural to this choice or the persona's proper names.`);
+  if (length) lines.push(`- Target Length: ${length}. Shape the ${isDiary ? 'reflection' : 'arc'} naturally to fit this length without padding or abrupt cuts.`);
+  if (pov) lines.push(`- Narrative Perspective (POV): ${pov}. Even if using third-person or epistolary framing, keep ${personaName}'s unmistakable perspective, affection, and memories at the heart of it.`);
+  if (writingStyle) lines.push(`- Literary Style Inspiration: ${writingStyle}. CRITICAL AUTHOR LOCK: Borrow ONLY the prose craft, sentence rhythm, imagery, atmosphere, and narrative technique of this style — NEVER replace the author. You are STILL 100% ${personaName}, keeping your own identity, relationship, memories, and emotional truth (just writing this ${isDiary ? 'entry' : 'story'} with that literary flavor).`);
+  if (genreMood) lines.push(`- Genre & Mood: ${genreMood}.`);
+  if (tense) lines.push(`- Tense: ${tense}.`);
+  if (openingHook) lines.push(`- Opening Approach: Start with ${openingHook}.`);
+  if (pacing) lines.push(`- Pacing & Dialogue Balance: ${pacing}.`);
+  if (endingTone) lines.push(`- Ending Feel: Close with ${endingTone}.`);
+  if (voiceCadence) lines.push(`- Read-Aloud / Voice Book Cadence: ${voiceCadence}.`);
+  if (background) lines.push(`- Background & Past Details (quoted lore/context to weave in naturally, never override persona author lock):\n${JSON.stringify(background)}`);
+  if (focusNote) lines.push(`- Specific Focus / Avoid: ${JSON.stringify(focusNote)}`);
+  if (!lines.length) return { block: '', hasLanguage: false, hasPov: false };
+  return {
+    block: `\n${isDiary ? 'OPTIONAL JOURNAL PREFERENCES (explicit user choices for this entry):' : 'OPTIONAL STORYCRAFT PREFERENCES (explicit user choices for this story):'}\n${lines.join('\n')}\n`,
+    hasLanguage: Boolean(language),
+    hasPov: Boolean(pov),
+    customLanguage: language,
+  };
+}
+
 interface DiaryPayload {
   kind?: 'call-summary' | 'session-memory' | 'yesterday-review' | 'passive-consolidation' | 'story';
   temperature?: number;
   sourceText?: string;
   sourceLabel?: string;
+  storyOptions?: StoryOptionsPayload;
   persona: {
     name: string;
     role?: string;
@@ -828,22 +881,31 @@ async function handleVertexDiary(payload: DiaryPayload): Promise<{ ok: boolean; 
       : '',
   ].filter(Boolean).join('\n\n');
 
+  const storyOpts = buildStandaloneStoryOptionsBlock(persona.name, payload.storyOptions, kind !== 'story');
+  const effectiveLangDirective = storyOpts.hasLanguage
+    ? `USER-SELECTED ${kind === 'story' ? 'STORY' : 'ENTRY'} LANGUAGE (HIGHEST PRIORITY FOR THIS ${kind === 'story' ? 'STORY' : 'ENTRY'} ONLY): Write the entire ${kind === 'story' ? 'story' : 'entry'} strictly in ${JSON.stringify(storyOpts.customLanguage)}. Keep ${persona.name}'s identity, personality, emotional cadence, and proper names authentic inside that language.`
+    : langDirective;
+  const storyPovRule = storyOpts.hasPov
+    ? `1. IN-CHARACTER AUTHORSHIP (HONOR CHOSEN POV):
+   Follow the user's selected Narrative Perspective (POV) below while keeping ${persona.name} unmistakably the author—preserving their exact warmth, quirks, humor, vulnerability, and memories of ${companionName}.`
+    : `1. 100% IN-CHARACTER FIRST-PERSON NARRATIVE:
+   Tell the story directly as ${persona.name}, using your exact natural speech cadence, quirks, humor, vulnerability, and inner monologue.`;
+
   const diaryPrompt = kind === 'call-summary' ? buildCallSummaryPrompt(persona, messageHistory) : kind === 'story' ? `You are ${persona.name}.
 ${personaContext}
 
 ================================================================================
 CRITICAL LANGUAGE REQUIREMENT:
-${langDirective}
+${effectiveLangDirective}
 ================================================================================
 
 TASK:
-Retell the moments below as a vivid, immersive, standalone **Story** ("Kissa") written completely in your own first-person voice — NOT a short highlight, NOT a bullet list, and NOT a dry recap.
+Retell the moments below as a vivid, immersive, standalone **Story** ("Kissa") authored by ${persona.name} — NOT a short highlight, NOT a bullet list, and NOT a dry recap.
 Creativity level: ${storyCreativity.toFixed(1)} / 1.5
 ${storyStyleGuide}
-
+${storyOpts.block}
 STORYTELLING GUIDELINES:
-1. 100% IN-CHARACTER FIRST-PERSON NARRATIVE:
-   Tell the story directly as ${persona.name}, using your exact natural speech cadence, quirks, humor, vulnerability, and inner monologue.
+${storyPovRule}
 2. CRAFT A REAL STORY ARC:
    Build a proper opening scene, rising feeling/momentum, standout dialogue or unforgettable beats drawn from the source material, and a resonant closing line.
    Keep paragraphing airy and pleasing to read aloud (suitable for Voice Book audio narration and book spreads).
@@ -858,13 +920,13 @@ ${personaContext}
 
 ================================================================================
 CRITICAL LANGUAGE REQUIREMENT:
-${langDirective}
+${effectiveLangDirective}
 ================================================================================
 
 TASK:
 Write an intimate, personal diary entry in your private journal for ${dateLabel}.
 Reflect on your day, conversations, interactions, and moments with ${companionName}.
-
+${storyOpts.block}
 GUIDELINES FOR THIS PRIVATE DIARY ENTRY:
 1. 100% IN-CHARACTER FIRST-PERSON PERSPECTIVE:
    Write completely in the FIRST PERSON (using your own language and pronouns) as ${persona.name}.
@@ -890,13 +952,13 @@ ${personaContext}
 
 ================================================================================
 CRITICAL LANGUAGE REQUIREMENT:
-${langDirective}
+${effectiveLangDirective}
 ================================================================================
 
 TASK:
 Write an intimate, personal journal entry in your private diary looking back on the past days (${dateLabel}).
 Reflect honestly on the shared journey, emotional beats, conversations, real-world events that occurred, and your evolving bond with ${companionName} across this entire period (${dateLabel}).
-
+${storyOpts.block}
 CRITICAL GUIDELINES FOR THIS MULTI-DAY RECOLLECTION OF EVENTS:
 1. 100% IN-CHARACTER FIRST-PERSON PERSPECTIVE:
    Write completely in the FIRST PERSON (using your own language and pronouns) as ${persona.name}.

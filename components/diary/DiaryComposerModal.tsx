@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ImagePlus, Loader2, Mic, RotateCcw, Sparkles, X } from 'lucide-react';
-import type { AppSettings, Chat, DiaryAudioPin, DiaryFontPreset, DiaryMoodId, DiaryPhotoMoment, DiaryStationeryThemeId, MemoryBubble, UserProfile } from '../../types';
+import type { AppSettings, Chat, DiaryAudioPin, DiaryFontPreset, DiaryMoodId, DiaryPhotoMoment, DiaryStationeryThemeId, MemoryBubble, StoryGenerationOptions, UserProfile } from '../../types';
 import { getGeminiDiaryEntry, isRawErrorMessage } from '../../services/geminiService';
 import { formatDateRangeLabel, getDaysBetween, normalizeDateKey } from '../../utils/dates';
 import {
@@ -32,6 +32,7 @@ import { DiarySheet } from './DiarySheet';
 import { DiaryRadioGroup } from './DiaryAppearancePopover';
 import { DiaryWaxSeal } from './DiaryWaxSeal';
 import { DiaryMomentsDrawer } from './DiaryMomentsDrawer';
+import { DiaryStoryOptionsPanel } from './DiaryStoryOptionsPanel';
 import { forgetDiaryMedia, primeDiaryMedia, useDiaryMedia } from './useDiaryMedia';
 import type { DiaryComposerPrefill } from './diaryStudioTypes';
 
@@ -135,6 +136,7 @@ export const DiaryComposerModal: React.FC<DiaryComposerModalProps> = ({ chat, en
       ? Math.max(0, Math.min(1.5, prefill.creativity))
       : 0.9,
   );
+  const [storyOptions, setStoryOptions] = useState<StoryGenerationOptions>(() => prefill?.storyOptions || {});
   const [generating, setGenerating] = useState(false);
   const [progress, setProgress] = useState('');
   const [aiError, setAiError] = useState('');
@@ -303,7 +305,9 @@ export const DiaryComposerModal: React.FC<DiaryComposerModalProps> = ({ chat, en
         settings,
         user,
         status => { if (token === requestToken.current && mounted.current) setProgress(status); },
-        isStoryMode ? { kind: 'story', temperature: creativity, sourceText: effectiveStoryText, sourceLabel: effectiveStoryLabel } : undefined,
+        isStoryMode
+          ? { kind: 'story', temperature: creativity, sourceText: effectiveStoryText, sourceLabel: effectiveStoryLabel, storyOptions }
+          : { storyOptions },
       );
       if (token !== requestToken.current || !mounted.current) return;
       if (isDiaryGenerationFailure(text)) { setAiError(describeFailure(text)); return; }
@@ -562,6 +566,21 @@ export const DiaryComposerModal: React.FC<DiaryComposerModalProps> = ({ chat, en
                   />
                   <p className="diary-hint">0.0–0.4 stays faithful · 0.5–0.8 warm &amp; vivid · 0.9–1.2 expressive &amp; romantic · 1.3–1.5 bold &amp; cinematic.</p>
                 </div>
+                <DiaryStoryOptionsPanel
+                  personaName={chat.name}
+                  value={storyOptions}
+                  onChange={setStoryOptions}
+                />
+              </div>
+            )}
+            {!isStoryMode && (
+              <div className="diary-story-controls">
+                <DiaryStoryOptionsPanel
+                  personaName={chat.name}
+                  mode="diary"
+                  value={storyOptions}
+                  onChange={setStoryOptions}
+                />
               </div>
             )}
             <div className="diary-ai-row">

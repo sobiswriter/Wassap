@@ -1,9 +1,10 @@
 import { personaLanguageInstruction } from '../utils/personaLanguage';
 import { buildSessionMemoryExtractorPrompt, buildYesterdayReviewPrompt } from '../utils/sessionMemory';
 import { buildPassiveConsolidationPrompt } from '../utils/permaMemory';
+import { buildStoryOptionsPromptBlock, sanitizeStoryOptions } from '../utils/storyOptions';
 import { fetchRemoteMedia } from './remoteMedia';
 import { GoogleGenAI, ThinkingLevel } from '@google/genai';
-import { HumaneSettings, UserProfile, AppSettings, PersonaVoiceSettings, LastGeneratedImageContext } from '../types';
+import { HumaneSettings, UserProfile, AppSettings, PersonaVoiceSettings, LastGeneratedImageContext, StoryGenerationOptions } from '../types';
 import {
   formatLastSceneContextPrompt,
   buildImageSynthesisContinuityBlock,
@@ -64,6 +65,7 @@ export interface DiaryPayload {
   temperature?: number;
   sourceText?: string;
   sourceLabel?: string;
+  storyOptions?: StoryGenerationOptions;
   persona: {
     name: string;
     role?: string;
@@ -1161,22 +1163,32 @@ export async function handleVertexDiary(payload: DiaryPayload): Promise<{ ok: bo
       : '',
   ].filter(Boolean).join('\n\n');
 
+  const cleanStoryOpts = sanitizeStoryOptions(payload.storyOptions);
+  const storyOptsBlock = buildStoryOptionsPromptBlock(persona.name, cleanStoryOpts, { mode: kind === 'story' ? 'story' : 'diary' });
+  const effectiveLangDirective = cleanStoryOpts?.language
+    ? `USER-SELECTED ${kind === 'story' ? 'STORY' : 'ENTRY'} LANGUAGE (HIGHEST PRIORITY FOR THIS ${kind === 'story' ? 'STORY' : 'ENTRY'} ONLY): Write the entire ${kind === 'story' ? 'story' : 'entry'} strictly in ${JSON.stringify(cleanStoryOpts.language)}. Keep ${persona.name}'s identity, personality, emotional cadence, and proper names authentic inside that language.`
+    : langDirective;
+  const storyPovRule = cleanStoryOpts?.pov
+    ? `1. IN-CHARACTER AUTHORSHIP (HONOR CHOSEN POV):
+   Follow the user's selected Narrative Perspective (POV) below while keeping ${persona.name} unmistakably the author—preserving their exact warmth, quirks, humor, vulnerability, and memories of ${companionName}.`
+    : `1. 100% IN-CHARACTER FIRST-PERSON NARRATIVE:
+   Tell the story directly as ${persona.name}, using your exact natural speech cadence, quirks, humor, vulnerability, and inner monologue.`;
+
   const diaryPrompt = kind === 'call-summary' ? buildCallSummaryPrompt(persona, messageHistory) : kind === 'story' ? `You are ${persona.name}.
 ${personaContext}
 
 ================================================================================
 CRITICAL LANGUAGE REQUIREMENT:
-${langDirective}
+${effectiveLangDirective}
 ================================================================================
 
 TASK:
-Retell the moments below as a vivid, immersive, standalone **Story** ("Kissa") written completely in your own first-person voice — NOT a short highlight, NOT a bullet list, and NOT a dry recap.
+Retell the moments below as a vivid, immersive, standalone **Story** ("Kissa") authored by ${persona.name} — NOT a short highlight, NOT a bullet list, and NOT a dry recap.
 Creativity level: ${storyCreativity.toFixed(1)} / 1.5
 ${storyStyleGuide}
-
+${storyOptsBlock}
 STORYTELLING GUIDELINES:
-1. 100% IN-CHARACTER FIRST-PERSON NARRATIVE:
-   Tell the story directly as ${persona.name}, using your exact natural speech cadence, quirks, humor, vulnerability, and inner monologue.
+${storyPovRule}
 2. CRAFT A REAL STORY ARC:
    Build a proper opening scene, rising feeling/momentum, standout dialogue or unforgettable beats drawn from the source material, and a resonant closing line.
    Keep paragraphing airy and pleasing to read aloud (suitable for Voice Book audio narration and book spreads).
@@ -1191,13 +1203,13 @@ ${personaContext}
 
 ================================================================================
 CRITICAL LANGUAGE REQUIREMENT:
-${langDirective}
+${effectiveLangDirective}
 ================================================================================
 
 TASK:
 Write an intimate, personal diary entry in your private journal for ${dateLabel}.
 Reflect on your day, conversations, interactions, and moments with ${companionName}.
-
+${storyOptsBlock}
 GUIDELINES FOR THIS PRIVATE DIARY ENTRY:
 1. 100% IN-CHARACTER FIRST-PERSON PERSPECTIVE:
    Write completely in the FIRST PERSON (using your own language and pronouns) as ${persona.name}.
@@ -1223,13 +1235,13 @@ ${personaContext}
 
 ================================================================================
 CRITICAL LANGUAGE REQUIREMENT:
-${langDirective}
+${effectiveLangDirective}
 ================================================================================
 
 TASK:
 Write an intimate, personal journal entry in your private diary looking back on the past days (${dateLabel}).
 Reflect honestly on the shared journey, emotional beats, conversations, real-world events that occurred, and your evolving bond with ${companionName} across this entire period (${dateLabel}).
-
+${storyOptsBlock}
 CRITICAL GUIDELINES FOR THIS MULTI-DAY RECOLLECTION OF EVENTS:
 1. 100% IN-CHARACTER FIRST-PERSON PERSPECTIVE:
    Write completely in the FIRST PERSON (using your own language and pronouns) as ${persona.name}.

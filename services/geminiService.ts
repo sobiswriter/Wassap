@@ -1,7 +1,8 @@
 import { personaLanguageInstruction } from '../utils/personaLanguage';
 import { ThinkingLevel } from "@google/genai";
 import { createCustomGenAI, describeCustomKeyError, isVertexPlatformApiKey, normalizeVertexCustomLocation, sanitizeVertexProjectId } from '../utils/customGeminiClient';
-import { UserProfile, AppSettings, HumaneSettings, MemoryBubble, PersonaVoiceSettings, SessionMemoryState, LastGeneratedImageContext, PermaMemoryItem } from "../types";
+import { UserProfile, AppSettings, HumaneSettings, MemoryBubble, PersonaVoiceSettings, SessionMemoryState, LastGeneratedImageContext, PermaMemoryItem, StoryGenerationOptions } from "../types";
+import { buildStoryOptionsPromptBlock, sanitizeStoryOptions } from '../utils/storyOptions';
 import {
   downscaleReferenceImageDataUrl,
   formatLastSceneContextPrompt,
@@ -1334,6 +1335,7 @@ export interface DiaryGenerationOptions {
   temperature?: number;
   sourceText?: string;
   sourceLabel?: string;
+  storyOptions?: StoryGenerationOptions;
 }
 
 function buildStoryGenerationPrompt(
@@ -1356,6 +1358,14 @@ function buildStoryGenerationPrompt(
         : 'BOLD & CINEMATIC: Go all out as a storyteller—dramatize, romanticize, heighten tension or wonder, add vivid scenes/imagery and unforgettable narrative arcs inspired directly by the source material, keeping both characters unmistakably themselves.';
   const dateLabel = startDate === endDate ? startDate : `${startDate} to ${endDate}`;
   const companionName = userProfile?.name && userProfile.name !== 'You' ? userProfile.name : 'the user';
+  const cleanOpts = sanitizeStoryOptions(options.storyOptions);
+  const optsBlock = buildStoryOptionsPromptBlock(persona.name, cleanOpts);
+  const langLine = cleanOpts?.language
+    ? `USER-SELECTED STORY LANGUAGE (HIGHEST PRIORITY FOR THIS STORY ONLY): Write the entire story strictly in ${JSON.stringify(cleanOpts.language)}. Keep ${persona.name}'s identity, personality, emotional cadence, and proper names authentic inside that language.`
+    : personaLanguageInstruction(persona.language);
+  const povRule = cleanOpts?.pov
+    ? `1. Honor the chosen Narrative Perspective (POV) below while keeping ${persona.name} unmistakably the author—preserving their exact warmth, quirks, humor, vulnerability, and memories of ${companionName}.`
+    : `1. Write 100% in character as ${persona.name} with your natural voice, quirks, humor, warmth, and inner monologue.`;
   const sourceBlock = [
     options.sourceText?.trim()
       ? `PRIMARY SOURCE MATERIAL${options.sourceLabel?.trim() ? ` (${options.sourceLabel.trim()})` : ''}:\n${options.sourceText.trim().slice(0, 120000)}`
@@ -1372,15 +1382,15 @@ ${persona.speechStyle ? `- Speech Style: ${persona.speechStyle}` : ''}
 ${persona.systemInstruction ? `- Guidelines: ${persona.systemInstruction}` : ''}
 - Companion: ${companionName}
 
-${personaLanguageInstruction(persona.language)}
+${langLine}
 
 TASK:
-Retell the moments below as a vivid, immersive, standalone **Story** ("Kissa") written completely in your own first-person voice — NOT a short highlight, NOT a bullet list, and NOT a dry recap.
+Retell the moments below as a vivid, immersive, standalone **Story** ("Kissa") authored by ${persona.name} — NOT a short highlight, NOT a bullet list, and NOT a dry recap.
 Creativity level: ${temperature.toFixed(1)} / 1.5
 ${styleGuide}
-
+${optsBlock}
 STORYTELLING GUIDELINES:
-1. Write 100% in character as ${persona.name} with your natural voice, quirks, humor, warmth, and inner monologue.
+${povRule}
 2. Shape a compelling narrative arc with opening scene, rising feeling, standout moments/dialogue from the source, and a resonant closing line.
 3. Keep paragraphing airy and pleasing to read aloud (suitable for Voice Book narration and printed book spreads).
 4. Do NOT write "Title:", "Story:", "Chapter:", AI disclaimers, or greetings to the reader. Start directly with the story.
@@ -1436,6 +1446,8 @@ export const getGeminiDiaryEntry = async (
     if (!settings?.isVertexUnlocked) {
       return "Built-in Cloud (Vertex AI) is locked. Please enter the passcode in Settings to unlock server credits.";
     }
+    const cleanOpts = sanitizeStoryOptions(options?.storyOptions);
+    const optsField = cleanOpts ? { storyOptions: cleanOpts } : {};
 
     if (isStory) {
       onProgress?.(`Weaving story with Gemini 4 Hydrogen (creativity ${storyTemp.toFixed(1)})...`);
@@ -1444,6 +1456,7 @@ export const getGeminiDiaryEntry = async (
         temperature: storyTemp,
         sourceText: options?.sourceText,
         sourceLabel: options?.sourceLabel,
+        ...optsField,
         persona,
         messageHistory: mappedHistory,
         startDate,
@@ -1488,6 +1501,7 @@ export const getGeminiDiaryEntry = async (
           messageHistory: mappedHistory,
           startDate,
           endDate,
+          ...optsField,
           settings: { selectedModel: DEFAULT_DIARY_MODEL },
           userProfile,
         });
@@ -1504,6 +1518,7 @@ export const getGeminiDiaryEntry = async (
           messageHistory: batch.msgs,
           startDate: bStart,
           endDate: bEnd,
+          ...optsField,
           settings: { selectedModel: DEFAULT_DIARY_MODEL },
           userProfile,
         });
@@ -1531,6 +1546,7 @@ export const getGeminiDiaryEntry = async (
         messageHistory: finalEventsOnly,
         startDate,
         endDate,
+        ...optsField,
         settings: { selectedModel: DEFAULT_DIARY_MODEL },
         userProfile,
       });
@@ -1546,6 +1562,7 @@ export const getGeminiDiaryEntry = async (
       messageHistory: mappedHistory,
       startDate,
       endDate,
+      ...optsField,
       settings: { selectedModel: DEFAULT_DIARY_MODEL },
       userProfile,
     });
@@ -1580,7 +1597,12 @@ export const getGeminiDiaryEntry = async (
   const storyBuilt = isStory
     ? buildStoryGenerationPrompt(persona, storyHistoryText, startDate, endDate, { ...options, temperature: storyTemp }, userProfile)
     : null;
-  const prompt = storyBuilt ? storyBuilt.prompt : built.prompt;
+  const cleanDiaryOpts = !isStory ? sanitizeStoryOptions(options?.storyOptions) : undefined;
+  const diaryOptsBlock = cleanDiaryOpts ? buildStoryOptionsPromptBlock(persona.name, cleanDiaryOpts, { mode: 'diary' }) : '';
+  const diaryStudioOverride = cleanDiaryOpts?.language
+    ? `\nUSER-SELECTED ENTRY LANGUAGE (HIGHEST PRIORITY FOR THIS ENTRY ONLY): Write the entire entry strictly in ${JSON.stringify(cleanDiaryOpts.language)}. Keep ${persona.name}'s identity, personality, emotional cadence, and proper names authentic inside that language.\n`
+    : '';
+  const prompt = storyBuilt ? storyBuilt.prompt : `${diaryStudioOverride}${built.prompt}${diaryOptsBlock ? `\n${diaryOptsBlock}` : ''}`;
 
   const fallbackModels = Array.from(new Set([
     DEFAULT_DIARY_MODEL,
