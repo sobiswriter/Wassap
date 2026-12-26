@@ -27,32 +27,52 @@ const makeMsg = (id: string, sender: 'me' | 'other', text: string, extra: Partia
   ...extra,
 });
 
-test('rolloverSessionMemory enforces a strict 2-day Today + Yesterday window', () => {
+test('rolloverSessionMemory enforces a 3-day Today + Yesterday active window plus Day-Before recap', () => {
   const day1: SessionMemoryState = {
     todayDate: '2026-12-02',
     currentLocation: 'Cafe near college',
     currentCompany: 'With Alex',
     todayTimeline: ['Texted about breakfast', 'Went to college', 'At cafe sitting together'],
     yesterdayDate: '2026-12-01',
-    yesterdaySummary: 'Old summary from 2 days ago that should roll off',
+    yesterdaySummary: 'Old summary from 2 days ago that stays in frozen slot on day 2',
   };
 
-  // Next day (diff = 1): day1 becomes yesterdaySummary, old day0 is dropped, todayTimeline resets
+  // Next day (diff = 1): day1 stays INSIDE Active tagged [Yesterday], and day0 stays in Day-Before Recap slot
   const nextDay = rolloverSessionMemory(day1, '2026-12-03');
   assert.equal(nextDay.rolledOver, true);
   assert.equal(nextDay.memory.todayDate, '2026-12-03');
-  assert.deepEqual(nextDay.memory.todayTimeline, []);
-  assert.equal(nextDay.memory.yesterdayDate, '2026-12-02');
-  assert.match(nextDay.memory.yesterdaySummary || '', /Went to college/);
-  assert.match(nextDay.memory.yesterdaySummary || '', /Cafe near college/);
+  assert.equal(nextDay.memory.activeWindowStartDate, '2026-12-02');
+  assert.deepEqual(nextDay.memory.todayTimeline, [
+    '[Yesterday] Texted about breakfast',
+    '[Yesterday] Went to college',
+    '[Yesterday] At cafe sitting together',
+  ]);
+  assert.equal(nextDay.memory.yesterdayDate, '2026-12-01');
   assert.equal(nextDay.memory.currentLocation, 'Cafe near college');
 
-  // Skip 2+ days: yesterday older than 1 day is pruned automatically
-  const skipped = rolloverSessionMemory(nextDay.memory, '2026-12-06');
-  assert.equal(skipped.rolledOver, true);
-  assert.equal(skipped.memory.yesterdayDate, undefined);
-  assert.equal(skipped.memory.yesterdaySummary, undefined);
-  assert.equal(skipped.memory.currentLocation, '');
+  // Next day again (diff = 1, 2026-12-04): [Yesterday] (2026-12-02) rolls out into frozen Day-Before Recap slot!
+  const day3 = rolloverSessionMemory(
+    { ...nextDay.memory, todayTimeline: [...nextDay.memory.todayTimeline, '[Today] Watched sunset'] },
+    '2026-12-04'
+  );
+  assert.equal(day3.memory.yesterdayDate, '2026-12-02');
+  assert.match(day3.memory.yesterdaySummary || '', /Went to college/);
+  assert.deepEqual(day3.memory.todayTimeline, ['[Yesterday] Watched sunset']);
+
+  // Skip 2 days (diff = 2): 2026-12-04's [Today] rolls straight into frozen Day-Before Recap; 2026-12-03's [Yesterday] archives into Passive backlog
+  const day3WithToday = { ...day3.memory, todayTimeline: [...day3.memory.todayTimeline, '[Today] Dinner at rooftop'] };
+  const skipped2 = rolloverSessionMemory(day3WithToday, '2026-12-06');
+  assert.equal(skipped2.rolledOver, true);
+  assert.equal(skipped2.memory.yesterdayDate, '2026-12-04');
+  assert.match(skipped2.memory.yesterdaySummary || '', /Dinner at rooftop/);
+  assert.match(skipped2.memory.pendingPassiveActiveDoc || '', /Watched sunset/);
+
+  // Skip 3+ days (diff >= 3): stale Day-Before recap is pruned automatically
+  const skipped3 = rolloverSessionMemory(day3.memory, '2026-12-08');
+  assert.equal(skipped3.rolledOver, true);
+  assert.equal(skipped3.memory.yesterdayDate, undefined);
+  assert.equal(skipped3.memory.yesterdaySummary, undefined);
+  assert.equal(skipped3.memory.currentLocation, '');
 });
 
 test('applyLocalSessionUpdate avoids AI calls and noisy regex overwrites in auto mode while keeping local-only mode working', () => {
@@ -216,7 +236,8 @@ test('Studio and local Vertex session-memory endpoints use gemini-3.8-flash with
   assert.match(standaloneDiary, /kind === 'passive-consolidation'/);
   assert.match(standaloneDiary, /USER AUTHORITATIVE CORRECTION/);
   assert.match(standaloneDiary, /RULES FOR STRUCTURED ACTIVE MEMORY/);
-  assert.match(standaloneDiary, /25-TILE INCREMENTAL RULE/);
+  assert.match(standaloneDiary, /25-TILE 2-DAY ACTIVE WINDOW/);
+  assert.match(standaloneDiary, /kind === 'story'/);
   assert.match(standaloneDiary, /pendingTransition/);
 
   // Persona backup preserves valid sessionMemory (including pendingTransition) and rejects invalid shapes

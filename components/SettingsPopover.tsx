@@ -41,6 +41,8 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
     isVertexUnlocked: settings.isVertexUnlocked ?? false,
     enableDynamicOnlinePresence: settings.enableDynamicOnlinePresence ?? false,
   });
+  const [autoDiaryMinDraft, setAutoDiaryMinDraft] = useState(() => String(settings.autoDiaryMinMessages ?? 80));
+  const [autoRecollectionMinDraft, setAutoRecollectionMinDraft] = useState(() => String(settings.autoRecollectionMinMessages ?? 300));
   const [testingVertex, setTestingVertex] = useState(false);
   const [vertexTestResult, setVertexTestResult] = useState<{ ok: boolean; message: string } | null>(null);
   const [testingCustomKey, setTestingCustomKey] = useState(false);
@@ -1247,20 +1249,20 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
 
         <div className="h-[1px] bg-gray-200 dark:bg-gray-800" />
 
-        {/* Active Memory (2-Day Working Memory & Timeline) */}
+        {/* Active Memory (3-Day Working Memory & Timeline) */}
         <div className="flex flex-col gap-3">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-3">
               <Brain size={20} className={draftSettings.sessionMemoryEnabled !== false ? "text-[#00a884]" : "text-gray-400"} />
               <div>
-                <p className="text-[length:var(--msg-font-size)] font-medium">Active Memory (2-Day)</p>
-                <p className="text-[calc(var(--msg-font-size)-2.5px)] text-secondary">Maintains live scene, Active Notes (memory.md) &amp; Yesterday Recap across Today &amp; Yesterday</p>
+                <p className="text-[length:var(--msg-font-size)] font-medium">Active Memory (3-Day)</p>
+                <p className="text-[calc(var(--msg-font-size)-2.5px)] text-secondary">Keeps Today + Yesterday inside 25 active tiles &amp; freezes Day Before Yesterday</p>
               </div>
             </div>
             <button
               type="button"
               role="switch"
-              aria-label="Active Memory (2-Day)"
+              aria-label="Active Memory (3-Day)"
               aria-checked={draftSettings.sessionMemoryEnabled !== false}
               onClick={() => setDraftSettings({ ...draftSettings, sessionMemoryEnabled: draftSettings.sessionMemoryEnabled === false ? true : false })}
               className={`settings-switch w-10 h-5 rounded-full relative cursor-pointer transition-colors ${draftSettings.sessionMemoryEnabled !== false ? 'bg-[#00a884]' : 'bg-gray-400'}`}
@@ -1275,8 +1277,8 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
                 AI Living Memory Pipeline (Active)
               </div>
               <ul className="text-[calc(var(--msg-font-size)-3px)] text-secondary leading-snug space-y-1 list-disc list-inside">
-                <li>Updates structured <code className="font-mono text-primary">memory.md</code> via AI once 20+ msgs &amp; 3 min quiet rest pass.</li>
-                <li>Freezes Yesterday (Gemini 4 Hydrogen) &amp; curates enduring Passive traits once daily on rollover so no day is skipped.</li>
+                <li>Updates structured <code className="font-mono text-primary">memory.md</code> via AI once 20+ msgs &amp; 3 min quiet rest pass (Today + Yesterday share 25 tiles).</li>
+                <li>Freezes Day Before Yesterday (Gemini 4 Hydrogen) &amp; curates enduring Passive traits once daily on rollover so no day is skipped.</li>
                 <li>View, edit sections, or trigger instant <strong className="text-primary font-medium">Update Active</strong> inside Contact Info.</li>
               </ul>
             </div>
@@ -1314,16 +1316,33 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
                   <span>Daily Diary (msgs)</span>
                   <input
                     type="number"
-                    min={20}
-                    max={500}
+                    min={1}
+                    inputMode="numeric"
                     aria-label="Daily Diary minimum messages"
-                    value={draftSettings.autoDiaryMinMessages ?? 80}
+                    value={autoDiaryMinDraft}
                     onChange={(e) => {
-                      const val = Number(e.target.value);
-                      setDraftSettings({
-                        ...draftSettings,
-                        autoDiaryMinMessages: Number.isFinite(val) ? Math.max(20, Math.min(500, Math.round(val))) : 80,
-                      });
+                      const raw = e.target.value;
+                      setAutoDiaryMinDraft(raw);
+                      const trimmed = raw.trim();
+                      if (!trimmed) {
+                        setDraftSettings({ ...draftSettings, autoDiaryMinMessages: undefined });
+                        return;
+                      }
+                      const val = Number(trimmed);
+                      if (Number.isFinite(val) && val >= 1) {
+                        setDraftSettings({ ...draftSettings, autoDiaryMinMessages: Math.round(val) });
+                      }
+                    }}
+                    onBlur={() => {
+                      const val = Number(autoDiaryMinDraft.trim());
+                      if (!autoDiaryMinDraft.trim() || !Number.isFinite(val) || val < 1) {
+                        setAutoDiaryMinDraft('80');
+                        setDraftSettings({ ...draftSettings, autoDiaryMinMessages: 80 });
+                      } else {
+                        const rounded = Math.round(val);
+                        setAutoDiaryMinDraft(String(rounded));
+                        setDraftSettings({ ...draftSettings, autoDiaryMinMessages: rounded });
+                      }
                     }}
                     className="w-full rounded-md border app-border bg-white dark:bg-[#111b21] px-2 py-1 text-xs text-primary outline-none focus:border-[#00a884]"
                   />
@@ -1332,21 +1351,49 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
                   <span>2-Day Recollection</span>
                   <input
                     type="number"
-                    min={60}
-                    max={2000}
+                    min={1}
+                    inputMode="numeric"
                     aria-label="2-Day Recollection minimum messages"
-                    value={draftSettings.autoRecollectionMinMessages ?? 300}
+                    value={autoRecollectionMinDraft}
                     onChange={(e) => {
-                      const val = Number(e.target.value);
-                      setDraftSettings({
-                        ...draftSettings,
-                        autoRecollectionMinMessages: Number.isFinite(val) ? Math.max(60, Math.min(2000, Math.round(val))) : 300,
-                      });
+                      const raw = e.target.value;
+                      setAutoRecollectionMinDraft(raw);
+                      const trimmed = raw.trim();
+                      if (!trimmed) {
+                        setDraftSettings({ ...draftSettings, autoRecollectionMinMessages: undefined });
+                        return;
+                      }
+                      const val = Number(trimmed);
+                      if (Number.isFinite(val) && val >= 1) {
+                        setDraftSettings({ ...draftSettings, autoRecollectionMinMessages: Math.round(val) });
+                      }
+                    }}
+                    onBlur={() => {
+                      const val = Number(autoRecollectionMinDraft.trim());
+                      if (!autoRecollectionMinDraft.trim() || !Number.isFinite(val) || val < 1) {
+                        setAutoRecollectionMinDraft('300');
+                        setDraftSettings({ ...draftSettings, autoRecollectionMinMessages: 300 });
+                      } else {
+                        const rounded = Math.round(val);
+                        setAutoRecollectionMinDraft(String(rounded));
+                        setDraftSettings({ ...draftSettings, autoRecollectionMinMessages: rounded });
+                      }
                     }}
                     className="w-full rounded-md border app-border bg-white dark:bg-[#111b21] px-2 py-1 text-xs text-primary outline-none focus:border-[#00a884]"
                   />
                 </label>
               </div>
+              {(() => {
+                const dailyVal = Number(autoDiaryMinDraft.trim());
+                const recVal = Number(autoRecollectionMinDraft.trim());
+                const isLow = (autoDiaryMinDraft.trim() !== '' && Number.isFinite(dailyVal) && dailyVal >= 1 && dailyVal < 15)
+                  || (autoRecollectionMinDraft.trim() !== '' && Number.isFinite(recVal) && recVal >= 1 && recVal < 15);
+                return isLow ? (
+                  <p className="text-[calc(var(--msg-font-size)-3px)] text-amber-600 dark:text-amber-400 leading-snug">
+                    Note: Low thresholds (&lt; 15 messages) can create automatic entries more often.
+                  </p>
+                ) : null;
+              })()}
               <p className="text-[calc(var(--msg-font-size)-3px)] text-secondary leading-snug">
                 Uses <strong className="text-primary font-medium">Gemini 4 Hydrogen</strong> after midnight&apos;s first message or during quiet rest. Both diaries and recollections stay, and dates that already have an entry are skipped to avoid duplicates.
               </p>

@@ -184,13 +184,15 @@ export class PersonaCall {
         const preview = selected.item?.sampleAudioDataUrl || getVoiceAudioPreview(selected.id);
         if (preview?.startsWith('data:audio/') && preview.length <= 3 * 1024 * 1024) {
           try {
-            const { base64Wav, durationSec } = await convertAudioTo24kMonoWav(await (await fetch(preview)).arrayBuffer());
+            const { base64Wav, durationSec } = await convertAudioTo24kMonoWav(await (await fetch(preview)).arrayBuffer(), { maxDurationSec: 20 });
             if (durationSec >= 10) {
-              const wav = atob(base64Wav);
-              this.voiceSample = btoa(wav.slice(44, 44 + 20 * 24000 * 2));
+              // ReplicatedVoiceConfig requires a valid 24 kHz 16-bit mono WAV container (`audio/wav`).
+              this.voiceSample = base64Wav;
               this.voiceNotice = 'Using your custom voice sample. Google must enable custom Live voices for this Cloud project.';
             } else this.voiceNotice = `Call fallback: ${this.voice}. Your custom preview is shorter than 10 seconds.`;
           } catch { this.voiceNotice = `Call fallback: ${this.voice}. Your custom voice preview could not be read.`; }
+        } else {
+          this.voiceNotice = `Call fallback: ${this.voice}. Re-save or preview this custom voice in Profile before calling so its sample stays loaded.`;
         }
       } else if (selected.custom) this.voiceNotice = `Call fallback: ${this.voice}. Custom Live voices require supported Built-in Cloud access.`;
       if (this.ended) { this.voiceSample = undefined; return; }
@@ -264,7 +266,7 @@ export class PersonaCall {
       if (content.interrupted) { this.update({ processing: false }); this.stopAudio(); this.commitTurns(true); }
       if (content.inputTranscription?.text) this.input += content.inputTranscription.text;
       if (content.outputTranscription?.text) this.output += content.outputTranscription.text;
-      for (const part of content.modelTurn?.parts || []) if (part.inlineData?.data) this.play(part.inlineData.data);
+      for (const part of content.modelTurn?.parts || []) if (part.inlineData?.data) this.play(part.inlineData.data, part.inlineData.mimeType);
       if (content.turnComplete) this.commitTurns(false);
     };
     if ((this.settings.aiProvider || 'vertex') === 'vertex') {
@@ -318,14 +320,16 @@ export class PersonaCall {
     this.update({ turns });
     this.persist();
   }
-  private play(base64: string) {
+  private play(base64: string, mimeType?: string) {
     if (!this.audio || !this.gain || this.ended) return;
     if (this.audio.state !== 'running') { this.playbackInterrupted = true; this.stopAudio(); void this.audio.resume().catch(() => {}); return; }
     const binary = atob(base64);
     if (binary.length % 2 || binary.length > 1024 * 1024) return;
+    const rateMatch = typeof mimeType === 'string' ? mimeType.match(/rate=(\d{4,6})/i) : null;
+    const sampleRate = rateMatch ? Math.max(8000, Math.min(96000, Number(rateMatch[1]))) : 24000;
     const bytes = Uint8Array.from(binary, char => char.charCodeAt(0));
     const view = new DataView(bytes.buffer);
-    const buffer = this.audio.createBuffer(1, bytes.length / 2, 24000);
+    const buffer = this.audio.createBuffer(1, bytes.length / 2, sampleRate);
     const samples = buffer.getChannelData(0);
     for (let i = 0; i < samples.length; i++) samples[i] = view.getInt16(i * 2, true) / 32768;
     if (this.nextPlay - this.audio.currentTime > 30) { this.playbackInterrupted = true; this.stopAudio(); return; }
@@ -357,6 +361,7 @@ export class PersonaCall {
   private installControls() {
     document.addEventListener('play', this.otherAudio, true);
     navigator.serviceWorker?.addEventListener('message', this.workerMessage);
+    navigator.mediaDevices?.addEventListener?.('devicechange', this.deviceChanged);
     document.addEventListener('visibilitychange', this.visible);
     window.addEventListener('pagehide', this.pagehide);
     try {
@@ -372,6 +377,7 @@ export class PersonaCall {
   }
   private workerMessage = (event: MessageEvent) => { if (event.data?.callId !== this.id) return; if (event.data.type === 'CALL_END') this.end(); else if (event.data.type === 'CALL_OPEN') window.dispatchEvent(new CustomEvent('wassap:call-open')); };
   private visible = () => { if (!document.hidden) { void this.checkEndRequest(); void this.audio?.resume().catch(() => {}); } };
+  private deviceChanged = () => { if (!this.ended && this.audio?.state === 'suspended') void this.audio.resume().catch(() => {}); };
   private pagehide = () => this.end();
   private otherAudio = (event: Event) => { if (event.target instanceof HTMLMediaElement && event.target !== this.player && event.target !== this.ringPlayer) event.target.pause(); };
   private async checkEndRequest() {
@@ -404,6 +410,7 @@ export class PersonaCall {
     void this.audio?.close().catch(() => {});
     this.session?.close(); this.socket?.close(); this.voiceSample = undefined;
     navigator.serviceWorker?.removeEventListener('message', this.workerMessage);
+    navigator.mediaDevices?.removeEventListener?.('devicechange', this.deviceChanged);
     navigator.serviceWorker?.controller?.postMessage({ type: 'CALL_STATE', callId: this.id, chatId: this.chat.id, ended: true });
     document.removeEventListener('visibilitychange', this.visible); window.removeEventListener('pagehide', this.pagehide);
     document.removeEventListener('play', this.otherAudio, true);

@@ -262,9 +262,15 @@ sockets.on('connection', (socket: WebSocket) => {
       if (!['gemini-4-live', 'gemini-live-1', 'gemini-live-duplex-1', 'gemini-3.8-live', 'gemini-3.8-live-extended-thinking'].includes(model)) throw new Error('Invalid Live model');
       if (typeof message.prompt !== 'string' || message.prompt.length > 60000 || typeof message.voice !== 'string' || !/^[A-Za-z]{2,30}$/.test(message.voice)
         || (message.resume && (typeof message.resume !== 'string' || message.resume.length > 8192))) throw new Error('Invalid call configuration');
-      if (message.voiceSample !== undefined && (typeof message.voiceSample !== 'string' || message.voiceSample.length < 640000
-        || message.voiceSample.length > 1280000 || message.voiceSample.length % 4 || !/^[A-Za-z0-9+/]+={0,2}$/.test(message.voiceSample)
-        || Buffer.from(message.voiceSample, 'base64').length % 2)) throw new Error('Invalid custom voice sample');
+      if (message.voiceSample !== undefined) {
+        if (typeof message.voiceSample !== 'string' || message.voiceSample.length < 640000
+          || message.voiceSample.length > 1300000 || message.voiceSample.length % 4 || !/^[A-Za-z0-9+/]+={0,2}$/.test(message.voiceSample)) {
+          throw new Error('Invalid custom voice sample');
+        }
+        const wavBytes = Buffer.from(message.voiceSample, 'base64');
+        const isValidWav = wavBytes.length >= 44 && wavBytes.toString('ascii', 0, 4) === 'RIFF' && wavBytes.toString('ascii', 8, 12) === 'WAVE' && (wavBytes.length - 44) % 2 === 0;
+        if (!isValidWav) throw new Error('Invalid custom voice sample');
+      }
       const client = getVertexClient();
       if (message.voiceSample && !client.vertexai) {
         send({ error: 'Custom call voices require a Vertex AI Cloud connection with custom Live voice access.' }); cleanup(); return;
@@ -282,7 +288,7 @@ sockets.on('connection', (socket: WebSocket) => {
               endOfSpeechSensitivity: EndSensitivity.END_SENSITIVITY_LOW, prefixPaddingMs: 200, silenceDurationMs: 900 }, activityHandling: ActivityHandling.START_OF_ACTIVITY_INTERRUPTS },
           } : {}),
           speechConfig: { voiceConfig: message.voiceSample
-            ? { replicatedVoiceConfig: { voiceSampleAudio: message.voiceSample, mimeType: 'audio/pcm;rate=24000' } }
+            ? { replicatedVoiceConfig: { voiceSampleAudio: message.voiceSample, mimeType: 'audio/wav' } }
             : { prebuiltVoiceConfig: { voiceName: message.voice } } },
           inputAudioTranscription: {}, outputAudioTranscription: {},
           sessionResumption: message.resume ? { handle: message.resume } : {},

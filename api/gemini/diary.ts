@@ -23,7 +23,10 @@ const DEFAULT_GCP_PROJECT = 'gen-lang-client-0100408368';
 const DEFAULT_GCP_REGION = 'global';
 
 interface DiaryPayload {
-  kind?: 'call-summary' | 'session-memory' | 'yesterday-review' | 'passive-consolidation';
+  kind?: 'call-summary' | 'session-memory' | 'yesterday-review' | 'passive-consolidation' | 'story';
+  temperature?: number;
+  sourceText?: string;
+  sourceLabel?: string;
   persona: {
     name: string;
     role?: string;
@@ -48,6 +51,7 @@ interface DiaryPayload {
   userProfile?: any;
   sessionMemory?: {
     todayDate: string;
+    activeWindowStartDate?: string;
     currentLocation: string;
     currentCompany: string;
     todayTimeline: string[];
@@ -377,12 +381,16 @@ CRITICAL GUARDRAIL: Accept the user's edited state as ground truth. Only incorpo
     ? `CAPACITY FULL (${tileCount}/${maxTiles} tiles): You MUST recompose and condense related earlier tiles cleanly so ALL earlier major beats PLUS the new events fit within <= ${maxTiles} tiles.`
     : `CURRENT CAPACITY (${tileCount}/${maxTiles} tiles): Keep ALL existing tiles intact and append only genuinely new event tiles (~3–6 tiles for a 20+ message batch, fewer if chatter stayed on one topic). Only compress/recompose older tiles if total would exceed ${maxTiles}.`;
 
-  return `You are updating the structured incremental Active Memory file (memory.md) for "${personaName}" & "${companionName}" for Today (${memory.todayDate}${memory.yesterdayDate ? `; Yesterday ${memory.yesterdayDate} is handled separately` : ''}).
+  const windowLabel = memory.activeWindowStartDate
+    ? `Yesterday (${memory.activeWindowStartDate}) + Today (${memory.todayDate})`
+    : `Today (${memory.todayDate})`;
+
+  return `You are updating the structured incremental Active Memory file (memory.md) for "${personaName}" & "${companionName}" covering ${windowLabel}${memory.yesterdayDate ? ` (Day Before Yesterday ${memory.yesterdayDate} is stored separately in the frozen recap slot)` : ''}.
 NEVER assume full chat history is shown — you ONLY receive the prior Active Memory snapshot up to the last checkpoint PLUS the new unsynced messages since that checkpoint.
 ${userCorrectionBlock}
 
 EXISTING ACTIVE MEMORY FILE (up to last checkpoint):
-${previousDoc || '(Fresh day — build initial structured memory.md from scene & new messages below)'}
+${previousDoc || '(Fresh window — build initial structured memory.md from scene & new messages below)'}
 State: Location=${JSON.stringify(memory.currentLocation)} | Company=${JSON.stringify(memory.currentCompany)} | Pending=${JSON.stringify(memory.pendingTransition || null)} | Timeline=${JSON.stringify(existingTiles)}
 
 NEW MESSAGES SINCE LAST CHECKPOINT (${(deltaMessages || []).length} msgs, chronological):
@@ -394,9 +402,11 @@ RULES FOR STRUCTURED ACTIVE MEMORY (CRISP, SCANNABLE BY AI, NON-BLOATED):
    - Proposal ("let's go to X") -> keep currentLocation, set "pendingTransition": {"destination":"...","proposedBy":"me","turnsObserved":1}.
    - Existing pendingTransition -> clear if declined, promote ONLY on confirmed arrival or 2-3 unopposed turns.
    - Explicit arrival ("we're at X") -> update currentLocation & set pendingTransition: null.
-3. 25-TILE INCREMENTAL RULE (DO NOT FORCE-FILL; DO NOT DROP NEW OR OLD EVENTS):
+3. 25-TILE 2-DAY ACTIVE WINDOW (YESTERDAY + TODAY — DO NOT FORCE-FILL; DO NOT DROP KEY EVENTS):
    - ${compressionHint}
-   - Each tile is a concise 3–10 word chronological activity title (e.g. "Woke up and had breakfast", "Arrived at college campus", "Grabbed iced coffee at cafe").
+   - Keep existing "[Yesterday] ..." tiles intact (condense only if combined tiles would exceed ${maxTiles}).
+   - Prefix newly added event tiles from Today with "[Today] " so the next midnight rollover cleanly shifts Yesterday to the frozen Day-Before Recap and Today to Yesterday!
+   - Each tile is a concise 3–10 word chronological activity title (e.g. "[Today] Woke up and had breakfast", "[Today] Grabbed iced coffee at cafe").
    - "todayTimeline" and "## EVENTS" bullets MUST match identically (maximum ${maxTiles} tiles total).
    - Do NOT invent filler tiles just to reach ${maxTiles}.
 4. "activeMemoryDoc": ALWAYS output clean structured Markdown (under 4200 chars total) preserving earlier retained sections + newly added beats using these exact section headings so both live conversation AI and long-term Passive Memory can retrieve context instantly:
@@ -409,11 +419,11 @@ RULES FOR STRUCTURED ACTIVE MEMORY (CRISP, SCANNABLE BY AI, NON-BLOATED):
    - <chronological 3–10 word event tiles matching todayTimeline exactly; up to ${maxTiles} tiles total>
 
    ## PLANS & OPEN THREADS
-   - <unresolved plans, promises, or topics mentioned today; update naturally as context evolves and drop completed/cancelled ones (write "- None" only if none)>
+   - <unresolved plans, promises, or topics mentioned; update naturally as context evolves and drop completed/cancelled ones (write "- None" only if none)>
 
    ## NOTED INFO
-   - [<Category: Preference|Habit|Fact|Date|Promise|Milestone>] <concise worthwhile detail to feed long-term Passive Memory, retained from earlier today or newly discovered; write "- None" only if nothing notable>
-5. Do NOT overwrite "yesterdaySummary". Return STRICT valid JSON only, no markdown fences:
+   - [<Category: Preference|Habit|Fact|Date|Promise|Milestone>] <concise worthwhile detail to feed long-term Passive Memory, retained or newly discovered; write "- None" only if nothing notable>
+5. Do NOT overwrite "yesterdaySummary" (the frozen Day-Before Recap). Return STRICT valid JSON only, no markdown fences:
 {"currentLocation":"...","currentCompany":"...","pendingTransition":null,"todayTimeline":["..."],"activeMemoryDoc":"..."}`;
 }
 
@@ -440,25 +450,25 @@ function buildYesterdayReviewPrompt(args: {
     transcriptText = [...head, '... (earlier portion already reflected in Active Note above) ...', ...tail].join('\n').slice(0, maxTotalChars);
   }
   const activeDocHint = rolledOverFrom?.activeMemoryDoc
-    ? `YESTERDAY'S ACTIVE MEMORY FILE (already maintained during yesterday):\n${rolledOverFrom.activeMemoryDoc}`
+    ? `ACTIVE MEMORY FILE FOR ${yesterdayDate} (already maintained while that day was active):\n${rolledOverFrom.activeMemoryDoc}`
     : rolledOverFrom
-      ? `Yesterday tracked timeline: ${JSON.stringify(rolledOverFrom.timeline)} (Ending location=${JSON.stringify(rolledOverFrom.location)}, company=${JSON.stringify(rolledOverFrom.company)})`
-      : '(No prior Active Memory file saved for yesterday)';
+      ? `Tracked timeline for ${yesterdayDate}: ${JSON.stringify(rolledOverFrom.timeline)} (Ending location=${JSON.stringify(rolledOverFrom.location)}, company=${JSON.stringify(rolledOverFrom.company)})`
+      : `(No prior Active Memory file saved for ${yesterdayDate})`;
 
-  return `You are finalizing and FREEZING Yesterday's Memory (${yesterdayDate}) after Today (${todayDate}) began for "${personaName}" & "${companionName}".
-Build directly from Yesterday's Active Memory Note plus any remaining unsynced tail messages from yesterday (rather than re-reading an entire chat archive).
+  return `You are finalizing and FREEZING the Day-Before Recap (${yesterdayDate}) inside the 3-Day Memory window ending Today (${todayDate}) for "${personaName}" & "${companionName}".
+Build directly from that day's Active Memory Note plus any remaining unsynced tail messages from ${yesterdayDate} (rather than re-reading an entire chat archive).
 
 ${activeDocHint}
 
-REMAINING / YESTERDAY MESSAGES (${yesterdayDate}):
-${transcriptText || '(All yesterday activity already captured in the Active Memory File above)'}
+REMAINING / ARCHIVED MESSAGES (${yesterdayDate}):
+${transcriptText || '(All activity for this day was already captured in the Active Memory File above)'}
 
 INSTRUCTIONS:
-1. "yesterdaySummary": Write 2 crisp, natural plain sentences capturing ONLY the key things that happened yesterday, how things felt, unresolved plans, and where/with whom Yesterday ended.
-2. "endingLocation": Short label where Yesterday ended (User's cues first).
+1. "yesterdaySummary": Write 2 crisp, natural plain sentences capturing ONLY the key things that happened on ${yesterdayDate}, how things felt, unresolved plans, and where/with whom that day ended.
+2. "endingLocation": Short label where ${yesterdayDate} ended (User's cues first).
 3. "endingCompany": Short label ("With ${companionName} (together)" / "Alone (texting)").
-4. "pendingPlans": 0-4 ultra-brief unresolved plans carried into Today (e.g. "Call at 8 PM", "Biology exam today").
-5. "yesterdayActiveDoc": Produce clean structured Markdown for Yesterday (under 3600 chars) preserving Yesterday's complete activity sequence and details using sections ## SCENE, ## EVENTS (up to 25 chronological tiles), ## PLANS & OPEN THREADS, and ## NOTED INFO (with [Preference|Habit|Fact|Date|Promise|Milestone] bullets) so live chat & Passive Relationship Memory can retrieve yesterday's key details immediately.
+4. "pendingPlans": 0-4 ultra-brief unresolved plans carried forward (e.g. "Call at 8 PM", "Biology exam today").
+5. "yesterdayActiveDoc": Produce clean structured Markdown for ${yesterdayDate} (under 3600 chars) preserving that day's complete activity sequence and details using sections ## SCENE, ## EVENTS (up to 25 chronological tiles), ## PLANS & OPEN THREADS, and ## NOTED INFO (with [Preference|Habit|Fact|Date|Promise|Milestone] bullets) so live chat & Passive Relationship Memory can retrieve those key details immediately.
 
 Return STRICT valid JSON only, no markdown fences:
 {"yesterdaySummary":"...","endingLocation":"...","endingCompany":"...","pendingPlans":["..."],"yesterdayActiveDoc":"..."}`;
@@ -799,7 +809,50 @@ async function handleVertexDiary(payload: DiaryPayload): Promise<{ ok: boolean; 
     userProfile && userProfile.name !== 'You' ? `- Your Companion / User: ${userProfile.name}${userProfile.about ? ` (${userProfile.about})` : ''}` : '',
   ].filter(Boolean).join('\n');
 
-  const diaryPrompt = kind === 'call-summary' ? buildCallSummaryPrompt(persona, messageHistory) : isSingleDay
+  const storyCreativity = typeof payload.temperature === 'number' && Number.isFinite(payload.temperature)
+    ? Math.max(0, Math.min(1.5, payload.temperature))
+    : 0.9;
+  const storyStyleGuide = storyCreativity <= 0.4
+    ? 'FAITHFUL & GROUNDED: Stick tightly to what actually happened in the source material. Keep scenes realistic, intimate, and accurate—only polish pacing, flow, and emotional clarity without inventing dramatic twists.'
+    : storyCreativity <= 0.85
+      ? 'WARM & VIVID: Stay anchored to the real beats while enriching sensory details, atmosphere, interior feelings, and natural storytelling rhythm.'
+      : storyCreativity <= 1.2
+        ? 'EXPRESSIVE & ROMANTIC / ATMOSPHERIC: Turn these moments into a rich, memorable short story with lyrical texture, cinematic framing, heightened warmth, humor, or suspense—while staying true to the people and core events.'
+        : 'BOLD & CINEMATIC: Go all out as a storyteller—dramatize, romanticize, heighten tension or wonder, add vivid scenes/imagery and unforgettable narrative arcs inspired directly by the source material, keeping both characters unmistakably themselves.';
+  const storySourceBlock = [
+    payload.sourceText?.trim()
+      ? `PRIMARY SOURCE MATERIAL${payload.sourceLabel?.trim() ? ` (${payload.sourceLabel.trim()})` : ''}:\n${payload.sourceText.trim().slice(0, 120000)}`
+      : '',
+    historyString
+      ? `CHAT / EVENT / CALL MOMENTS (${dateLabel}):\n${historyString}`
+      : '',
+  ].filter(Boolean).join('\n\n');
+
+  const diaryPrompt = kind === 'call-summary' ? buildCallSummaryPrompt(persona, messageHistory) : kind === 'story' ? `You are ${persona.name}.
+${personaContext}
+
+================================================================================
+CRITICAL LANGUAGE REQUIREMENT:
+${langDirective}
+================================================================================
+
+TASK:
+Retell the moments below as a vivid, immersive, standalone **Story** ("Kissa") written completely in your own first-person voice — NOT a short highlight, NOT a bullet list, and NOT a dry recap.
+Creativity level: ${storyCreativity.toFixed(1)} / 1.5
+${storyStyleGuide}
+
+STORYTELLING GUIDELINES:
+1. 100% IN-CHARACTER FIRST-PERSON NARRATIVE:
+   Tell the story directly as ${persona.name}, using your exact natural speech cadence, quirks, humor, vulnerability, and inner monologue.
+2. CRAFT A REAL STORY ARC:
+   Build a proper opening scene, rising feeling/momentum, standout dialogue or unforgettable beats drawn from the source material, and a resonant closing line.
+   Keep paragraphing airy and pleasing to read aloud (suitable for Voice Book audio narration and book spreads).
+3. NO META HEADERS OR DISCLAIMERS:
+   Do NOT write "Title:", "Story:", "Chapter:", AI disclaimers, or greetings to the reader. Jump straight into the opening line of the story.${humaneDirectives}
+
+${storySourceBlock || '(No source text supplied — reflect creatively on a quiet shared moment.)'}
+
+STORY TOLD BY ${persona.name} (${dateLabel}):` : isSingleDay
     ? `You are ${persona.name}.
 ${personaContext}
 
@@ -906,6 +959,7 @@ PRIVATE RECOLLECTION OF EVENTS BY ${persona.name} (${dateLabel}):`;
             ? { maxOutputTokens: 1024 }
             : {
                 maxOutputTokens: 32768,
+                ...(kind === 'story' ? { temperature: storyCreativity } : {}),
                 ...(modelToUse === 'gemini-4-hydrogen' ? { thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM } } : {}),
                 httpOptions: { timeout: attemptBudgetMs },
               },

@@ -47,7 +47,10 @@ test('resolveAutoDiaryThresholds defaults ON with 80 daily and 300 2-day recolle
     recollectionMin: DEFAULT_AUTO_RECOLLECTION_MIN_MESSAGES,
   });
   assert.equal(resolveAutoDiaryThresholds({ theme: 'dark', shareUserInfo: true, autoDiaryEnabled: false }).enabled, false);
-  assert.equal(resolveAutoDiaryThresholds({ theme: 'dark', shareUserInfo: true, autoDiaryMinMessages: 5 }).dailyMin, 20);
+  assert.equal(resolveAutoDiaryThresholds({ theme: 'dark', shareUserInfo: true, autoDiaryMinMessages: 5 }).dailyMin, 5);
+  assert.equal(resolveAutoDiaryThresholds({ theme: 'dark', shareUserInfo: true, autoRecollectionMinMessages: 45 }).recollectionMin, 45);
+  assert.equal(resolveAutoDiaryThresholds({ theme: 'dark', shareUserInfo: true, autoDiaryMinMessages: 1000 }).dailyMin, 1000);
+  assert.equal(resolveAutoDiaryThresholds({ theme: 'dark', shareUserInfo: true, autoDiaryMinMessages: 0 }).dailyMin, DEFAULT_AUTO_DIARY_MIN_MESSAGES);
   assert.equal(addDaysToDateKey('2026-12-21', -1), '2026-12-20');
   assert.equal(addDaysToDateKey('2026-12-21', -2), '2026-12-19');
 });

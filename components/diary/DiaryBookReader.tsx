@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { Bookmark, BookOpen, ChevronLeft, ChevronRight, Download, Feather, Headphones, Highlighter, ImagePlus, List, Lock, MoreHorizontal, Palette, Pencil, Star, Trash2, Upload } from 'lucide-react';
+import { Bookmark, BookOpen, BookText, ChevronLeft, ChevronRight, Download, Feather, Headphones, Highlighter, ImagePlus, List, Lock, MoreHorizontal, Palette, Pencil, Star, Trash2, Upload } from 'lucide-react';
 import type { AppSettings, Chat, DiaryFontPreset, DiaryNotebookMeta, DiaryStationeryThemeId, MemoryBubble, UserProfile } from '../../types';
 import {
   formatDiaryEntryDate,
@@ -58,6 +58,7 @@ interface DiaryBookReaderProps {
   onPositionChange: (entryId: string, entryPageIndex: number) => void;
   onNewEntry: () => void;
   onEditEntry: (entryId: string) => void;
+  onMakeStory?: (entryId: string) => void;
   onExport: (entryId?: string) => void;
   onDeleteEntry: (entryId: string) => void;
   onEditCover: () => void;
@@ -831,6 +832,7 @@ export const DiaryBookReader: React.FC<DiaryBookReaderProps> = props => {
             <button type="button" role="menuitem" onClick={() => { closeMenu(); props.onImport(); }}><Upload size={18} aria-hidden="true" />Import</button>
             {inReader && activeEntry && !activeHidden && !isSpread && <button type="button" role="menuitem" onClick={() => { closeMenu(); props.onHighlight(activeEntry.id); }}><Highlighter size={18} aria-hidden="true" />+ Highlight</button>}
             {inReader && activeEntry && !activeHidden && !isSpread && narrowPhone && <button type="button" role="menuitem" onClick={() => { closeMenu(); props.onEditEntry(activeEntry.id); }}><Pencil size={18} aria-hidden="true" />Edit entry</button>}
+            {inReader && activeEntry && !activeHidden && props.onMakeStory && <button type="button" role="menuitem" onClick={() => { closeMenu(); props.onMakeStory?.(activeEntry.id); }}><BookText size={18} aria-hidden="true" />Make Story</button>}
             <button type="button" role="menuitem" onClick={() => { closeMenu(); props.onEditCover(); }}><Pencil size={18} aria-hidden="true" />Edit cover</button>
             <button type="button" role="menuitem" onClick={() => { closeMenu(); props.onLockNotebook(); }}><Lock size={18} aria-hidden="true" />Lock notebook</button>
             {inReader && activeEntry && <button type="button" role="menuitem" className="diary-menu-danger" onClick={() => { closeMenu(); props.onDeleteEntry(activeEntry.id); }}><Trash2 size={18} aria-hidden="true" />Delete entry</button>}

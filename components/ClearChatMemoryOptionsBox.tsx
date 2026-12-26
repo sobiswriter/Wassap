@@ -47,10 +47,10 @@ export const ClearChatMemoryOptionsBox: React.FC<ClearChatMemoryOptionsBoxProps>
           />
           <div className="min-w-0">
             <div className="text-[12px] font-medium text-primary">
-              Also delete Active 2-Day Memory {hasActiveMemory ? '(Active notes saved)' : '(Empty)'}
+              Also delete Active 3-Day Memory {hasActiveMemory ? '(Active notes saved)' : '(Empty)'}
             </div>
             <div className="text-[11px] text-secondary leading-tight">
-              Warning: Permanently wipes Today&apos;s scene, timeline notes &amp; Yesterday&apos;s frozen recap.
+              Warning: Permanently wipes Today + Yesterday&apos;s scene, timeline notes &amp; Day-Before frozen recap.
             </div>
           </div>
         </label>

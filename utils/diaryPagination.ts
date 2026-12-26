@@ -1,4 +1,4 @@
-import type { DiaryHighlight, MemoryBubble } from '../types';
+import type { DiaryEntryType, DiaryHighlight, MemoryBubble } from '../types';
 import { parseDiaryBlocks, type DiaryBlock, type DiaryBlockKind, type DiaryInline } from './diaryMarkdown';
 import {
   DIARY_ENTRY_TYPE_LABELS,
@@ -35,6 +35,7 @@ export interface DiaryPageLayout {
 
 export interface DiaryHeaderBlock {
   type: 'header';
+  entryType?: DiaryEntryType;
   lines: number;
   badge: string;
   title: string;
@@ -244,9 +245,11 @@ function buildHeader(entry: MemoryBubble, measure: DiaryTextMeasurer, options: D
   const titleLines = measure.countLines([{ kind: 'text', text: title }], 'title');
   const metaLines = metaLine ? measure.countLines([{ kind: 'text', text: metaLine }], 'meta') : 0;
   const writtenLaterInHeader = Boolean(options.writtenLaterInHeader && writtenLater);
+  const entryType = classifyDiaryEntry(entry);
   return {
     type: 'header',
-    badge: DIARY_ENTRY_TYPE_LABELS[classifyDiaryEntry(entry)],
+    entryType,
+    badge: DIARY_ENTRY_TYPE_LABELS[entryType],
     title,
     titleLines,
     metaLine,

@@ -2091,3 +2091,40 @@ span.diary-voice-play { cursor: default; opacity: 0.7; }
 /* ---------------------------------------------------------------- Paper sound switch (4D.5) */
 .diary-appearance .diary-switch { width: 100%; }
 .diary-switch-sub { display: block; font-weight: 500; font-size: 13px; line-height: 18px; color: var(--diary-muted); }
+
+/* ---------------------------------------------------------------- Stories accent & creativity slider */
+.diary-type-badge[data-entry-type="story"],
+.diary-toc-badge[data-entry-type="story"] {
+  background: color-mix(in srgb, var(--diary-accent-ink) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--diary-accent-ink) 42%, transparent);
+  color: var(--diary-accent-ink);
+  font-style: italic;
+  letter-spacing: 0.08em;
+}
+.diary-story-controls { display: flex; flex-direction: column; gap: 12px; margin-bottom: 12px; }
+.diary-creativity-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--diary-ink) 16%, transparent);
+  background: color-mix(in srgb, var(--diary-ink) 4%, transparent);
+}
+.diary-creativity-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.diary-creativity-head label { font-size: 13px; font-weight: 600; color: inherit; }
+.diary-creativity-badge {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--diary-accent-ink) 16%, transparent);
+  color: var(--diary-accent-ink);
+  white-space: nowrap;
+}
+.diary-creativity-slider {
+  width: 100%;
+  accent-color: var(--diary-accent-ink);
+  cursor: pointer;
+  min-height: 28px;
+}

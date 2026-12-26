@@ -173,7 +173,7 @@ export const DiaryEntryPage: React.FC<DiaryEntryPageProps> = ({ page, entry, sid
         return (
           <header key={`h${index}`} className="diary-entry-header">
             <div className="diary-entry-badges">
-              <span className="diary-type-badge">{block.badge}</span>
+              <span className="diary-type-badge" data-entry-type={block.entryType}>{block.badge}</span>
               {capsule?.isCapsule && capsule.open && <span className="diary-opened-note">Opened{capsule.sealed || capsule.daysLeft ? ' early' : ''}</span>}
               {mood && entry.mood && <DiaryWaxSeal className="diary-header-seal" color={mood.seal} glyph={entry.mood} size={24} label={`Mood: ${mood.label}`} />}
             </div>

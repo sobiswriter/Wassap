@@ -253,7 +253,7 @@ export const SessionMemoryEditor: React.FC<SessionMemoryEditorProps> = ({
     if (!derivedYesterdayDate && nextYesterday) {
       const d = new Date(`${todayDate}T00:00:00`);
       if (!Number.isNaN(d.getTime())) {
-        d.setDate(d.getDate() - 1);
+        d.setDate(d.getDate() - 2);
         derivedYesterdayDate = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
       }
     }
@@ -449,7 +449,7 @@ export const SessionMemoryEditor: React.FC<SessionMemoryEditorProps> = ({
     if (rolled.yesterdayDate) return rolled.yesterdayDate;
     const d = new Date(`${todayDate}T00:00:00`);
     if (Number.isNaN(d.getTime())) return undefined;
-    d.setDate(d.getDate() - 1);
+    d.setDate(d.getDate() - 2);
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
   })();
   const yesterdayReviewMessages = derivedYesterdayDate
@@ -512,7 +512,7 @@ export const SessionMemoryEditor: React.FC<SessionMemoryEditorProps> = ({
       }
       setYesterdayDigestStatus({
         ok: true,
-        text: `Froze Yesterday (${derivedYesterdayDate}) via gemini-4-hydrogen & synced Passive Memory.`,
+        text: `Froze Day-Before Recap (${derivedYesterdayDate}) via gemini-4-hydrogen & synced Passive Memory.`,
       });
     } catch (err: any) {
       setYesterdayDigestStatus({
@@ -570,7 +570,7 @@ export const SessionMemoryEditor: React.FC<SessionMemoryEditorProps> = ({
         <div className="flex items-center gap-2 min-w-0">
           <Brain size={16} className={globalEnabled ? 'text-[#00a884] shrink-0' : 'text-secondary shrink-0'} />
           <span className="font-semibold text-primary leading-snug break-words">
-            {chat.name}&apos;s Active Memory (2-Day)
+            {chat.name}&apos;s Active Memory (3-Day)
           </span>
         </div>
         <div className="flex flex-wrap items-center gap-1.5 shrink-0">
@@ -616,7 +616,7 @@ export const SessionMemoryEditor: React.FC<SessionMemoryEditorProps> = ({
 
       {!globalEnabled && (
         <p className="text-xs text-amber-600 dark:text-amber-400 bg-amber-500/10 border border-amber-500/30 rounded-lg px-2.5 py-1.5">
-          Active Memory (2-Day) is currently turned off in Global Settings. Turn it on in Settings to inject this context into replies.
+          Active Memory (3-Day) is currently turned off in Global Settings. Turn it on in Settings to inject this context into replies.
         </p>
       )}
 
@@ -709,7 +709,7 @@ export const SessionMemoryEditor: React.FC<SessionMemoryEditorProps> = ({
           <div className="flex items-center gap-1.5 min-w-0">
             <Calendar size={13} className="text-[#00a884] shrink-0" />
             <span className="text-[11px] font-semibold uppercase tracking-wider text-secondary truncate">
-              Today ({todayDate}) · Structured memory.md
+              {rolled.activeWindowStartDate ? `Yesterday + Today (${rolled.activeWindowStartDate} – ${todayDate})` : `Today + Yesterday (${todayDate})`} · memory.md
             </span>
           </div>
           <div className="inline-flex rounded-lg border app-border bg-[#f0f2f5] dark:bg-[#202c33] p-0.5 shrink-0">
@@ -745,7 +745,7 @@ export const SessionMemoryEditor: React.FC<SessionMemoryEditorProps> = ({
             <div className="space-y-1.5">
               <div className="flex flex-wrap items-center justify-between gap-1.5">
                 <div className="text-[10px] font-semibold uppercase tracking-wider text-secondary">
-                  ## Events Today
+                  ## Active Events (Today + Yesterday)
                 </div>
                 <span
                   data-testid="active-events-tile-count"
@@ -905,7 +905,7 @@ export const SessionMemoryEditor: React.FC<SessionMemoryEditorProps> = ({
           <div className="space-y-2.5">
             <div>
               <label className="text-[11px] font-semibold uppercase tracking-wider text-secondary block mb-1">
-                ## Events Today ({currentEventsList.length}/{ACTIVE_MAX_EVENT_TILES} tiles) — One step per line
+                ## Active Events — Today + Yesterday ({currentEventsList.length}/{ACTIVE_MAX_EVENT_TILES} tiles, one per line)
               </label>
               <textarea
                 value={timelineText}
@@ -956,12 +956,12 @@ export const SessionMemoryEditor: React.FC<SessionMemoryEditorProps> = ({
         )}
       </div>
 
-      {/* Yesterday Frozen Card */}
+      {/* Day-Before Frozen Recap Card (2 Days Ago in 3-Day Window) */}
       <div className="p-2.5 rounded-lg border app-border bg-white/60 dark:bg-[#111b21]/60 space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-1.5 min-w-0">
             <label className="text-[11px] font-semibold uppercase tracking-wider text-secondary">
-              Yesterday Recap{rolled.yesterdayDate ? ` (${rolled.yesterdayDate})` : ''}
+              Day-Before Recap (2 Days Ago){rolled.yesterdayDate ? ` (${rolled.yesterdayDate})` : ''}
             </label>
             {(rolled.yesterdayReviewSource === 'ai-helium' || rolled.yesterdayReviewSource === 'ai-hydrogen') && (
               <span className="px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-[#00a884]/15 text-[#00a884]">
@@ -982,7 +982,7 @@ export const SessionMemoryEditor: React.FC<SessionMemoryEditorProps> = ({
               className="inline-flex items-center gap-1 min-h-[34px] px-2.5 py-1 rounded-lg border app-border bg-white/80 dark:bg-[#111b21]/80 hover:border-[#00a884] text-[11px] font-semibold text-[#00a884] disabled:opacity-50 transition-colors"
             >
               {isRunningYesterdayDigest ? <Loader2 size={12} className="animate-spin" /> : <Sparkles size={12} />}
-              <span>{isRunningYesterdayDigest ? 'Reviewing...' : 'Run Yesterday Digest'}</span>
+              <span>{isRunningYesterdayDigest ? 'Reviewing...' : 'Run Day-Before Digest'}</span>
             </button>
           )}
         </div>
@@ -990,7 +990,7 @@ export const SessionMemoryEditor: React.FC<SessionMemoryEditorProps> = ({
           value={yesterdaySummary}
           onChange={(e) => { markDirty(); setYesterdaySummary(e.target.value); }}
           rows={3}
-          placeholder="Automatic end-of-day summary appears here after a day rolls over (or enter manually)."
+          placeholder="Automatic summary from 2 days ago appears here after rollover (Today + Yesterday stay in Active Events above)."
           className="w-full bg-white dark:bg-[#111b21] border app-border focus:border-[#00a884] rounded-lg p-2 text-[calc(var(--msg-font-size)-1.5px)] text-primary outline-none resize-none"
         />
         {yesterdayDigestStatus && (
@@ -1001,7 +1001,7 @@ export const SessionMemoryEditor: React.FC<SessionMemoryEditorProps> = ({
         {parsedYesterday.notedInfo.length > 0 && (
           <div className="p-2 rounded-lg bg-[#f0f2f5]/70 dark:bg-[#202c33]/70 border app-border space-y-1">
             <div className="text-[10px] font-semibold uppercase tracking-wider text-secondary">
-              Yesterday&apos;s Key Noted Info
+              Day-Before Key Noted Info
             </div>
             <ul className="text-[11px] text-primary space-y-0.5 list-disc list-inside">
               {parsedYesterday.notedInfo.slice(0, 4).map((note, idx) => (

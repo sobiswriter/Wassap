@@ -1,5 +1,5 @@
 import type { Chat, Message, PendingLocationTransition, PermaMemoryItem, SessionMemoryState } from '../types';
-import { getDaysBetween, getLocalDateKey, normalizeDateKey } from './dates';
+import { getDaysBetween, getLocalDateKey, normalizeDateKey, parseDateKey } from './dates';
 import {
   sanitizePermaCategory,
   sanitizePermaRecurrence,
@@ -95,10 +95,51 @@ export interface RolloverResult {
   };
 }
 
+const DAY_TAG_REGEX = /^\s*\[(Yesterday|Today|Day Before(?:\s+Yesterday)?)\]\s*/i;
+
+export function stripDayTag(tile: string): string {
+  return tile.replace(DAY_TAG_REGEX, '').trim();
+}
+
+export function tagTimelineTile(tile: string, tag: 'Yesterday' | 'Today'): string {
+  const clean = stripDayTag(tile);
+  if (!clean) return '';
+  return `[${tag}] ${clean}`;
+}
+
+export function splitTimelineByDayTag(timeline: string[]): {
+  yesterdayTiles: string[];
+  todayTiles: string[];
+  untaggedTiles: string[];
+} {
+  const yesterdayTiles: string[] = [];
+  const todayTiles: string[] = [];
+  const untaggedTiles: string[] = [];
+  for (const raw of timeline || []) {
+    if (typeof raw !== 'string') continue;
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    const match = trimmed.match(DAY_TAG_REGEX);
+    if (match && match[1].toLowerCase() === 'yesterday') yesterdayTiles.push(stripDayTag(trimmed));
+    else if (match && match[1].toLowerCase() === 'today') todayTiles.push(stripDayTag(trimmed));
+    else untaggedTiles.push(stripDayTag(trimmed));
+  }
+  return { yesterdayTiles, todayTiles, untaggedTiles };
+}
+
+function addDaysToKey(dateKey: string, deltaDays: number): string {
+  const parsed = parseDateKey(dateKey);
+  parsed.setDate(parsed.getDate() + deltaDays);
+  return getLocalDateKey(parsed);
+}
+
 /**
- * Enforces the strict 2-day rolling window (Today + Yesterday max).
- * When the calendar date advances by 1 day, Today's timeline rolls into Yesterday's compact summary.
- * When >1 day has elapsed, stale yesterday data older than 1 day is automatically pruned.
+ * Enforces the 3-day rolling window:
+ * - Active Memory (25-tile `todayTimeline` / `activeMemoryDoc`) preserves BOTH Today and Yesterday (`activeWindowStartDate`).
+ * - Frozen recap slot (`yesterday*` fields kept for backup compatibility) preserves Day Before Yesterday (Day N-2).
+ * - On diff === 1: existing `[Yesterday]` tiles (now N-2) roll out into Day-Before Recap; `[Today]`/untagged tiles stay in Active as `[Yesterday]`.
+ * - On diff === 2: previous day (now N-2) rolls directly into Day-Before Recap; older N-3 tiles archive to Passive backlog.
+ * - On diff >= 3: un-consolidated content archives to Passive backlog; Active & Day-Before Recap clear cleanly.
  */
 export function rolloverSessionMemory(
   existing: SessionMemoryState | undefined,
@@ -125,32 +166,157 @@ export function rolloverSessionMemory(
   }
 
   const diffDays = getDaysBetween(normalizedPrev, normalizedToday);
-  const prevTimeline = Array.isArray(existing.todayTimeline) ? existing.todayTimeline : [];
+  const prevTimeline = Array.isArray(existing.todayTimeline) && existing.todayTimeline.length > 0
+    ? existing.todayTimeline
+    : parseStructuredMemoryDoc(existing.activeMemoryDoc).events;
   const prevLocation = existing.currentLocation || '';
   const prevCompany = existing.currentCompany || '';
+  const parsedPrevDoc = parseStructuredMemoryDoc(existing.activeMemoryDoc);
+  const dayBeforeDateKey = addDaysToKey(normalizedToday, -2);
+  const { yesterdayTiles: prevYesterdayTiles, todayTiles: prevTodayTiles, untaggedTiles: prevUntaggedTiles } = splitTimelineByDayTag(prevTimeline);
 
   if (diffDays === 1) {
-    const localYesterday = buildLocalYesterdaySummary(prevTimeline, prevLocation, prevCompany);
-    const yesterdayDocToCarry = existing.activeMemoryDoc || existing.yesterdayActiveDoc;
-    const hasRolloverSubstance = Boolean(yesterdayDocToCarry?.trim() || localYesterday);
+    // Tiles from normalizedPrev (now Yesterday!) remain inside the 25-tile Active Memory list.
+    const carriedFromPrevDay = [...prevTodayTiles, ...prevUntaggedTiles]
+      .map(tile => tagTimelineTile(tile, 'Yesterday'))
+      .filter(Boolean)
+      .slice(-MAX_TIMELINE_STEPS);
+    const carriedActiveDoc = (carriedFromPrevDay.length > 0 || prevLocation || prevCompany || parsedPrevDoc.plans.length > 0 || parsedPrevDoc.notedInfo.length > 0)
+      ? formatStructuredMemoryDoc({
+          location: prevLocation,
+          company: prevCompany,
+          vibe: '',
+          events: carriedFromPrevDay,
+          plans: parsedPrevDoc.plans,
+          notedInfo: parsedPrevDoc.notedInfo,
+        })
+      : '';
+
+    // Tiles that were already `[Yesterday]` on normalizedPrev belong to Day Before Yesterday (N-2)!
+    const hasDayBeforeTiles = prevYesterdayTiles.length > 0;
+    const legacyDayBeforeMatches = existing.yesterdayDate && normalizeDateKey(existing.yesterdayDate, '') === dayBeforeDateKey;
+    const dayBeforeSummary = hasDayBeforeTiles
+      ? buildLocalYesterdaySummary(prevYesterdayTiles, prevLocation, prevCompany)
+      : legacyDayBeforeMatches
+        ? existing.yesterdaySummary
+        : undefined;
+    const dayBeforeDoc = hasDayBeforeTiles
+      ? formatStructuredMemoryDoc({
+          location: prevLocation,
+          company: prevCompany,
+          events: prevYesterdayTiles,
+          plans: parsedPrevDoc.plans,
+          notedInfo: parsedPrevDoc.notedInfo,
+        })
+      : legacyDayBeforeMatches
+        ? existing.yesterdayActiveDoc
+        : undefined;
+    const carryExistingDayBeforeMeta = !hasDayBeforeTiles && legacyDayBeforeMatches;
+    const hasRolloverSubstance = Boolean(dayBeforeDoc?.trim() || dayBeforeSummary?.trim());
+
+    // Preserve any un-consolidated older doc if we had an older legacy recap slot (`< dayBeforeDateKey`).
+    const legacyStale = existing.yesterdayDate && normalizeDateKey(existing.yesterdayDate, '') < dayBeforeDateKey
+      ? (existing.yesterdayActiveDoc?.trim() || existing.yesterdaySummary?.trim() || '')
+      : '';
+    const pendingPassiveActiveDoc = [existing.pendingPassiveActiveDoc?.trim(), legacyStale]
+      .filter(Boolean)
+      .join('\n\n')
+      .slice(0, MAX_ACTIVE_DOC_CHARS)
+      .trim() || undefined;
+
     return {
       memory: {
         todayDate: normalizedToday,
+        activeWindowStartDate: carriedFromPrevDay.length > 0 ? normalizedPrev : undefined,
+        currentLocation: prevLocation,
+        currentCompany: prevCompany,
+        todayTimeline: carriedFromPrevDay,
+        activeMemoryDoc: carriedActiveDoc,
+        pendingTransition: undefined,
+        yesterdayDate: (hasDayBeforeTiles || legacyDayBeforeMatches) ? dayBeforeDateKey : undefined,
+        yesterdaySummary: dayBeforeSummary,
+        yesterdayActiveDoc: dayBeforeDoc,
+        yesterdayReviewDate: carryExistingDayBeforeMeta ? existing.yesterdayReviewDate : undefined,
+        yesterdayReviewSource: carryExistingDayBeforeMeta ? existing.yesterdayReviewSource : undefined,
+        yesterdayPendingPlans: carryExistingDayBeforeMeta ? existing.yesterdayPendingPlans : undefined,
+        pendingPassiveActiveDoc,
+        pendingPassiveSourceDate: hasRolloverSubstance
+          ? dayBeforeDateKey
+          : (legacyStale ? existing.yesterdayDate : existing.pendingPassiveSourceDate),
+        lastProcessedMessageId: existing.lastProcessedMessageId,
+        lastAiSyncedMessageId: existing.lastAiSyncedMessageId,
+        messagesSinceAiSync: 0,
+        lastSyncedAt: existing.lastSyncedAt,
+        lastSyncSource: existing.lastSyncSource,
+        userEditedAt: existing.userEditedAt,
+        userEditedAfterMessageId: existing.userEditedAfterMessageId,
+        userCorrectionNote: existing.userCorrectionNote,
+        updatedAt: new Date().toISOString(),
+      },
+      rolledOver: true,
+      rolledOverFrom: hasDayBeforeTiles
+        ? {
+            date: dayBeforeDateKey,
+            timeline: prevYesterdayTiles,
+            location: prevLocation,
+            company: prevCompany,
+            activeMemoryDoc: dayBeforeDoc,
+          }
+        : (legacyDayBeforeMatches && existing.yesterdayActiveDoc
+            ? {
+                date: dayBeforeDateKey,
+                timeline: parseStructuredMemoryDoc(existing.yesterdayActiveDoc).events,
+                location: prevLocation,
+                company: prevCompany,
+                activeMemoryDoc: existing.yesterdayActiveDoc,
+              }
+            : undefined),
+    };
+  }
+
+  if (diffDays === 2) {
+    // normalizedPrev IS Day Before Yesterday (N-2)! Roll it straight into the frozen recap slot.
+    const prevOwnTiles = [...prevTodayTiles, ...prevUntaggedTiles];
+    const dayBeforeSummary = buildLocalYesterdaySummary(prevOwnTiles, prevLocation, prevCompany);
+    const dayBeforeDoc = existing.activeMemoryDoc?.trim() || (
+      prevOwnTiles.length > 0
+        ? formatStructuredMemoryDoc({
+            location: prevLocation,
+            company: prevCompany,
+            events: prevOwnTiles,
+            plans: parsedPrevDoc.plans,
+            notedInfo: parsedPrevDoc.notedInfo,
+          })
+        : undefined
+    );
+    const olderMissed: string[] = [];
+    if (existing.pendingPassiveActiveDoc?.trim()) olderMissed.push(existing.pendingPassiveActiveDoc.trim());
+    if (existing.yesterdayActiveDoc?.trim() && existing.yesterdayReviewDate !== existing.yesterdayDate) {
+      olderMissed.push(existing.yesterdayActiveDoc.trim());
+    }
+    if (prevYesterdayTiles.length > 0) {
+      olderMissed.push(`Earlier events: ${prevYesterdayTiles.join(' -> ')}`);
+    }
+    const combinedPendingArchive = olderMissed.join('\n\n').slice(0, MAX_ACTIVE_DOC_CHARS).trim();
+    const hasSubstance = Boolean(dayBeforeDoc?.trim() || dayBeforeSummary);
+
+    return {
+      memory: {
+        todayDate: normalizedToday,
+        activeWindowStartDate: undefined,
         currentLocation: prevLocation,
         currentCompany: prevCompany,
         todayTimeline: [],
         activeMemoryDoc: '',
         pendingTransition: undefined,
         yesterdayDate: normalizedPrev,
-        yesterdaySummary: localYesterday || existing.yesterdaySummary,
-        yesterdayActiveDoc: yesterdayDocToCarry,
+        yesterdaySummary: dayBeforeSummary || existing.yesterdaySummary,
+        yesterdayActiveDoc: dayBeforeDoc,
         yesterdayReviewDate: undefined,
         yesterdayReviewSource: undefined,
         yesterdayPendingPlans: undefined,
-        pendingPassiveActiveDoc: existing.pendingPassiveActiveDoc,
-        pendingPassiveSourceDate: hasRolloverSubstance
-          ? normalizedPrev
-          : existing.pendingPassiveSourceDate,
+        pendingPassiveActiveDoc: combinedPendingArchive || undefined,
+        pendingPassiveSourceDate: hasSubstance ? normalizedPrev : (combinedPendingArchive ? existing.yesterdayDate : existing.pendingPassiveSourceDate),
         lastProcessedMessageId: existing.lastProcessedMessageId,
         lastAiSyncedMessageId: existing.lastAiSyncedMessageId,
         messagesSinceAiSync: 0,
@@ -164,18 +330,17 @@ export function rolloverSessionMemory(
       rolledOver: true,
       rolledOverFrom: {
         date: normalizedPrev,
-        timeline: prevTimeline,
+        timeline: prevOwnTiles,
         location: prevLocation,
         company: prevCompany,
-        activeMemoryDoc: yesterdayDocToCarry,
+        activeMemoryDoc: dayBeforeDoc,
       },
     };
   }
 
-  // Skipped 2+ days (diffDays > 1): keep the live 2-day roleplay scene clean,
-  // but stash any un-consolidated Active Memory so Passive Memory never skips a day.
+  // Skipped 3+ days (diffDays > 2): archive any un-consolidated Active/Day-Before Memory so Passive Memory never skips a day.
   const missedParts: string[] = [];
-  if (diffDays > 1) {
+  if (diffDays > 2) {
     if (existing.pendingPassiveActiveDoc?.trim()) {
       missedParts.push(existing.pendingPassiveActiveDoc.trim());
     }
@@ -194,17 +359,18 @@ export function rolloverSessionMemory(
   return {
     memory: {
       todayDate: normalizedToday,
+      activeWindowStartDate: diffDays < 0 ? existing.activeWindowStartDate : undefined,
       currentLocation: diffDays < 0 ? prevLocation : '',
       currentCompany: diffDays < 0 ? prevCompany : '',
-      todayTimeline: [],
+      todayTimeline: diffDays < 0 ? prevTimeline : [],
       activeMemoryDoc: diffDays < 0 ? existing.activeMemoryDoc : '',
       pendingTransition: undefined,
-      yesterdayDate: undefined,
-      yesterdaySummary: undefined,
-      yesterdayActiveDoc: undefined,
-      yesterdayReviewDate: undefined,
-      yesterdayReviewSource: undefined,
-      yesterdayPendingPlans: undefined,
+      yesterdayDate: diffDays < 0 ? existing.yesterdayDate : undefined,
+      yesterdaySummary: diffDays < 0 ? existing.yesterdaySummary : undefined,
+      yesterdayActiveDoc: diffDays < 0 ? existing.yesterdayActiveDoc : undefined,
+      yesterdayReviewDate: diffDays < 0 ? existing.yesterdayReviewDate : undefined,
+      yesterdayReviewSource: diffDays < 0 ? existing.yesterdayReviewSource : undefined,
+      yesterdayPendingPlans: diffDays < 0 ? existing.yesterdayPendingPlans : undefined,
       pendingPassiveActiveDoc: diffDays < 0 ? existing.pendingPassiveActiveDoc : (combinedPendingArchive || undefined),
       pendingPassiveSourceDate: diffDays < 0 ? existing.pendingPassiveSourceDate : (combinedPendingArchive ? normalizedPrev : undefined),
       lastProcessedMessageId: existing.lastProcessedMessageId,
@@ -824,12 +990,16 @@ CRITICAL GUARDRAIL: Accept the user's edited state as ground truth. Only incorpo
     ? `CAPACITY FULL (${tileCount}/${ACTIVE_MAX_EVENT_TILES} tiles): You MUST recompose and condense related earlier tiles cleanly so ALL earlier major beats PLUS the new events fit within <= ${ACTIVE_MAX_EVENT_TILES} tiles.`
     : `CURRENT CAPACITY (${tileCount}/${ACTIVE_MAX_EVENT_TILES} tiles): Keep ALL existing tiles intact and append only genuinely new event tiles (~3–6 tiles for a 20+ message batch, fewer if chatter stayed on one topic). Only compress/recompose older tiles if total would exceed ${ACTIVE_MAX_EVENT_TILES}.`;
 
-  return `You are updating the structured incremental Active Memory file (memory.md) for "${personaName}" & "${companionName}" for Today (${memory.todayDate}${memory.yesterdayDate ? `; Yesterday ${memory.yesterdayDate} is handled separately` : ''}).
+  const windowLabel = memory.activeWindowStartDate
+    ? `Yesterday (${memory.activeWindowStartDate}) + Today (${memory.todayDate})`
+    : `Today (${memory.todayDate})`;
+
+  return `You are updating the structured incremental Active Memory file (memory.md) for "${personaName}" & "${companionName}" covering ${windowLabel}${memory.yesterdayDate ? ` (Day Before Yesterday ${memory.yesterdayDate} is stored separately in the frozen recap slot)` : ''}.
 NEVER assume full chat history is shown — you ONLY receive the prior Active Memory snapshot up to the last checkpoint PLUS the new unsynced messages since that checkpoint.
 ${userCorrectionBlock}
 
 EXISTING ACTIVE MEMORY FILE (up to last checkpoint):
-${previousDoc || '(Fresh day — build initial structured memory.md from scene & new messages below)'}
+${previousDoc || '(Fresh window — build initial structured memory.md from scene & new messages below)'}
 State: Location=${JSON.stringify(memory.currentLocation)} | Company=${JSON.stringify(memory.currentCompany)} | Pending=${JSON.stringify(memory.pendingTransition || null)} | Timeline=${JSON.stringify(existingTiles)}
 
 NEW MESSAGES SINCE LAST CHECKPOINT (${deltaMessages.length} msgs, chronological):
@@ -841,9 +1011,11 @@ RULES FOR STRUCTURED ACTIVE MEMORY (CRISP, SCANNABLE BY AI, NON-BLOATED):
    - Proposal ("let's go to X") -> keep currentLocation, set "pendingTransition": {"destination":"...","proposedBy":"me","turnsObserved":1}.
    - Existing pendingTransition -> clear if declined, promote ONLY on confirmed arrival or 2-3 unopposed turns.
    - Explicit arrival ("we're at X") -> update currentLocation & set pendingTransition: null.
-3. 25-TILE INCREMENTAL RULE (DO NOT FORCE-FILL; DO NOT DROP NEW OR OLD EVENTS):
+3. 25-TILE 2-DAY ACTIVE WINDOW (YESTERDAY + TODAY — DO NOT FORCE-FILL; DO NOT DROP KEY EVENTS):
    - ${compressionHint}
-   - Each tile is a concise 3–10 word chronological activity title (e.g. "Woke up and had breakfast", "Arrived at college campus", "Grabbed iced coffee at cafe").
+   - Keep existing "[Yesterday] ..." tiles intact (condense only if combined tiles would exceed ${ACTIVE_MAX_EVENT_TILES}).
+   - Prefix newly added event tiles from Today with "[Today] " so the next midnight rollover cleanly shifts Yesterday to the frozen Day-Before Recap and Today to Yesterday!
+   - Each tile is a concise 3–10 word chronological activity title (e.g. "[Today] Woke up and had breakfast", "[Today] Grabbed iced coffee at cafe").
    - "todayTimeline" and "## EVENTS" bullets MUST match identically (maximum ${ACTIVE_MAX_EVENT_TILES} tiles total).
    - Do NOT invent filler tiles just to reach ${ACTIVE_MAX_EVENT_TILES}.
 4. "activeMemoryDoc": ALWAYS output clean structured Markdown (under 4200 chars total) preserving earlier retained sections + newly added beats using these exact section headings so both live conversation AI and long-term Passive Memory can retrieve context instantly:
@@ -856,11 +1028,11 @@ RULES FOR STRUCTURED ACTIVE MEMORY (CRISP, SCANNABLE BY AI, NON-BLOATED):
    - <chronological 3–10 word event tiles matching todayTimeline exactly; up to ${ACTIVE_MAX_EVENT_TILES} tiles total>
 
    ## PLANS & OPEN THREADS
-   - <unresolved plans, promises, or topics mentioned today; update naturally as context evolves and drop completed/cancelled ones (write "- None" only if none)>
+   - <unresolved plans, promises, or topics mentioned; update naturally as context evolves and drop completed/cancelled ones (write "- None" only if none)>
 
    ## NOTED INFO
-   - [<Category: Preference|Habit|Fact|Date|Promise|Milestone>] <concise worthwhile detail to feed long-term Passive Memory, retained from earlier today or newly discovered; write "- None" only if nothing notable>
-5. Do NOT overwrite "yesterdaySummary". Return STRICT valid JSON only, no markdown fences:
+   - [<Category: Preference|Habit|Fact|Date|Promise|Milestone>] <concise worthwhile detail to feed long-term Passive Memory, retained or newly discovered; write "- None" only if nothing notable>
+5. Do NOT overwrite "yesterdaySummary" (the frozen Day-Before Recap). Return STRICT valid JSON only, no markdown fences:
 {"currentLocation":"...","currentCompany":"...","pendingTransition":null,"todayTimeline":["..."],"activeMemoryDoc":"..."}`;
 }
 
@@ -889,25 +1061,25 @@ export function buildYesterdayReviewPrompt(args: {
   }
 
   const activeDocHint = rolledOverFrom?.activeMemoryDoc
-    ? `YESTERDAY'S ACTIVE MEMORY FILE (already maintained during yesterday):\n${rolledOverFrom.activeMemoryDoc}`
+    ? `ACTIVE MEMORY FILE FOR ${yesterdayDate} (already maintained while that day was active):\n${rolledOverFrom.activeMemoryDoc}`
     : rolledOverFrom
-      ? `Yesterday tracked timeline: ${JSON.stringify(rolledOverFrom.timeline)} (Ending location=${JSON.stringify(rolledOverFrom.location)}, company=${JSON.stringify(rolledOverFrom.company)})`
-      : '(No prior Active Memory file saved for yesterday)';
+      ? `Tracked timeline for ${yesterdayDate}: ${JSON.stringify(rolledOverFrom.timeline)} (Ending location=${JSON.stringify(rolledOverFrom.location)}, company=${JSON.stringify(rolledOverFrom.company)})`
+      : `(No prior Active Memory file saved for ${yesterdayDate})`;
 
-  return `You are finalizing and FREEZING Yesterday's Memory (${yesterdayDate}) after Today (${todayDate}) began for "${personaName}" & "${companionName}".
-Build directly from Yesterday's Active Memory Note plus any remaining unsynced tail messages from yesterday (rather than re-reading an entire chat archive).
+  return `You are finalizing and FREEZING the Day-Before Recap (${yesterdayDate}) inside the 3-Day Memory window ending Today (${todayDate}) for "${personaName}" & "${companionName}".
+Build directly from that day's Active Memory Note plus any remaining unsynced tail messages from ${yesterdayDate} (rather than re-reading an entire chat archive).
 
 ${activeDocHint}
 
-REMAINING / YESTERDAY MESSAGES (${yesterdayDate}):
-${transcriptText || '(All yesterday activity already captured in the Active Memory File above)'}
+REMAINING / ARCHIVED MESSAGES (${yesterdayDate}):
+${transcriptText || '(All activity for this day was already captured in the Active Memory File above)'}
 
 INSTRUCTIONS:
-1. "yesterdaySummary": Write 2 crisp, natural plain sentences capturing ONLY the key things that happened yesterday, how things felt, unresolved plans, and where/with whom Yesterday ended.
-2. "endingLocation": Short label where Yesterday ended (User's cues first).
+1. "yesterdaySummary": Write 2 crisp, natural plain sentences capturing ONLY the key things that happened on ${yesterdayDate}, how things felt, unresolved plans, and where/with whom that day ended.
+2. "endingLocation": Short label where ${yesterdayDate} ended (User's cues first).
 3. "endingCompany": Short label ("With ${companionName} (together)" / "Alone (texting)").
-4. "pendingPlans": 0-4 ultra-brief unresolved plans carried into Today (e.g. "Call at 8 PM", "Biology exam today").
-5. "yesterdayActiveDoc": Produce clean structured Markdown for Yesterday (under 3600 chars) preserving Yesterday's complete activity sequence and details using sections ## SCENE, ## EVENTS (up to ${ACTIVE_MAX_EVENT_TILES} chronological tiles), ## PLANS & OPEN THREADS, and ## NOTED INFO (with [Preference|Habit|Fact|Date|Promise|Milestone] bullets) so live chat & Passive Relationship Memory can retrieve yesterday's key details immediately.
+4. "pendingPlans": 0-4 ultra-brief unresolved plans carried forward (e.g. "Call at 8 PM", "Biology exam today").
+5. "yesterdayActiveDoc": Produce clean structured Markdown for ${yesterdayDate} (under 3600 chars) preserving that day's complete activity sequence and details using sections ## SCENE, ## EVENTS (up to ${ACTIVE_MAX_EVENT_TILES} chronological tiles), ## PLANS & OPEN THREADS, and ## NOTED INFO (with [Preference|Habit|Fact|Date|Promise|Milestone] bullets) so live chat & Passive Relationship Memory can retrieve those key details immediately.
 
 Return STRICT valid JSON only, no markdown fences:
 {"yesterdaySummary":"...","endingLocation":"...","endingCompany":"...","pendingPlans":["..."],"yesterdayActiveDoc":"..."}`;
@@ -1358,7 +1530,7 @@ export function buildSessionMemoryContextBlock(
     return undefined;
   }
 
-  const lines: string[] = [`[SESSION WORKING MEMORY — LAST 2 DAYS]`];
+  const lines: string[] = [`[SESSION WORKING MEMORY — LAST 3 DAYS]`];
   if (hasLocation || hasCompany || hasPending || hasVibe) {
     const sceneBits: string[] = [];
     if (hasLocation || hasPending) {
@@ -1376,10 +1548,13 @@ export function buildSessionMemoryContextBlock(
     lines.push(`Current Scene: ${sceneBits.join(' | ')}`);
   }
   if (hasToday) {
-    lines.push(`Today (${rolled.todayDate}): ${timelineEvents.join(' -> ')}`);
+    const activeHeading = rolled.activeWindowStartDate
+      ? `Active Events (${rolled.activeWindowStartDate} -> ${rolled.todayDate})`
+      : `Today (${rolled.todayDate})`;
+    lines.push(`${activeHeading}: ${timelineEvents.join(' -> ')}`);
   }
   if (parsedToday.notedInfo.length > 0) {
-    lines.push(`Today's Noted Details:\n${parsedToday.notedInfo.slice(0, 6).map((item) => `- ${compactTimelineText(item, 140)}`).join('\n')}`);
+    lines.push(`Active Noted Details:\n${parsedToday.notedInfo.slice(0, 6).map((item) => `- ${compactTimelineText(item, 140)}`).join('\n')}`);
   }
   const combinedPlans = Array.from(
     new Set([
@@ -1391,15 +1566,16 @@ export function buildSessionMemoryContextBlock(
     lines.push(`Open Plans & Carried-Over Threads:\n${combinedPlans.map((plan) => `- ${compactTimelineText(plan, 120)}`).join('\n')}`);
   }
   if (hasYesterday) {
-    lines.push(`Yesterday (${rolled.yesterdayDate}): ${rolled.yesterdaySummary}`);
+    const isDayBefore = getDaysBetween(rolled.yesterdayDate!, rolled.todayDate) >= 2;
+    lines.push(`${isDayBefore ? 'Day Before Yesterday' : 'Earlier Day'} (${rolled.yesterdayDate}): ${rolled.yesterdaySummary}`);
   }
   if (parsedYesterday.notedInfo.length > 0) {
-    lines.push(`Yesterday's Noted Details:\n${parsedYesterday.notedInfo.slice(0, 4).map((item) => `- ${compactTimelineText(item, 140)}`).join('\n')}`);
+    lines.push(`Earlier Recap Noted Details:\n${parsedYesterday.notedInfo.slice(0, 4).map((item) => `- ${compactTimelineText(item, 140)}`).join('\n')}`);
   }
   if (rolled.userEditedAt) {
     lines.push(`(User verified/edited scene state at ${rolled.userEditedAt} — treat these facts as authoritative.)`);
   }
-  lines.push(`RULE: Stay strictly consistent with your current location, pending move state, company, open plans, and recent events above so you never forget where you are or what happened today/yesterday. Let it ground your replies naturally without mechanically reciting it.`);
+  lines.push(`RULE: Stay strictly consistent with your current location, pending move state, company, open plans, and recent 3-day events above so you never forget where you are or what happened over the last 3 days. Let it ground your replies naturally without mechanically reciting it.`);
   return lines.join('\n');
 }
 

@@ -262,7 +262,7 @@ test('applyLocalSessionUpdate enforces >= 20 unsynced delta gate, memory.md prom
   });
   assert.equal(beforeTurnToday.needsYesterdayFreeze, false);
 
-  // After first chat turn today completes -> Yesterday Freeze becomes eligible AND Active queue holds all 25 unsynced msgs
+  // Under 3-Day Active Memory, rolling 2026-12-03 -> 2026-12-04 keeps 2026-12-03 INSIDE Active tagged [Yesterday] (no Day-Before N-2 yet).
   const res = applyLocalSessionUpdate(prevMemory, msgs, '2026-12-04', {
     mode: 'auto',
     companionName: 'Alex',
@@ -273,9 +273,22 @@ test('applyLocalSessionUpdate enforces >= 20 unsynced delta gate, memory.md prom
   assert.equal(ACTIVE_SYNC_MIN_MESSAGES, 20);
   assert.equal(res.pendingActiveDelta.length, 25);
   assert.equal(res.pendingActiveDelta[0].id, 't1');
-  assert.equal(res.yesterdayMessages.length, 2);
-  assert.equal(res.needsYesterdayFreeze, true);
+  assert.equal(res.memory.activeWindowStartDate, '2026-12-03');
+  assert.deepEqual(res.memory.todayTimeline, ['[Yesterday] Studied together']);
+  assert.equal(res.needsYesterdayFreeze, false);
   assert.equal(res.shouldArmCooldown, true);
+
+  // Rolling one more day (2026-12-04 -> 2026-12-05) promotes 2026-12-03 into the frozen Day-Before Recap slot!
+  const day3 = applyLocalSessionUpdate(
+    { ...res.memory, todayTimeline: ['[Yesterday] Studied together', '[Today] Grabbed coffee'] },
+    [...msgs, makeMsg('d3-1', 'me', 'Morning!', { date: '2026-12-05' })],
+    '2026-12-05',
+    { mode: 'auto', companionName: 'Alex', personaName: 'Maya', completedTurnToday: true }
+  );
+  assert.equal(day3.memory.yesterdayDate, '2026-12-03');
+  assert.equal(day3.needsYesterdayFreeze, true);
+  assert.deepEqual(day3.memory.todayTimeline, ['[Yesterday] Grabbed coffee']);
+  assert.equal(day3.yesterdayMessages.length, 2);
 
   const acutePrompt = buildSessionMemoryExtractorPrompt({
     personaName: 'Maya',
@@ -301,7 +314,7 @@ test('applyLocalSessionUpdate enforces >= 20 unsynced delta gate, memory.md prom
   );
   assert.match(mergedActive.activeMemoryDoc || '', /Noted Clues: Prefers black coffee/);
   const block = buildSessionMemoryContextBlock(mergedActive, '2026-12-04', true);
-  assert.match(block || '', /Today's Noted Details:\s*\n-\s*Prefers black coffee/);
+  assert.match(block || '', /Active Noted Details:\s*\n-\s*Prefers black coffee/);
 });
 
 test('Passive Relationship Memory curates strictly from Active Memory, enforces 18h cadence & 28-fact cap, and preserves pinned/user entries', async (t) => {
@@ -505,7 +518,7 @@ test('buildYesterdayReviewPrompt, extractPermaCandidatesFromAiJson, and mergeYes
       makeMsg('y2', 'other', 'Never forgetting that, see you at the cafe tomorrow!', { date: '2026-12-03' }),
     ],
   });
-  assert.match(prompt, /REMAINING \/ YESTERDAY MESSAGES \(2026-12-03\)/);
+  assert.match(prompt, /REMAINING \/ ARCHIVED MESSAGES \(2026-12-03\)/);
   assert.match(prompt, /yesterdayActiveDoc/);
 
   const rawAi = `\`\`\`json
@@ -713,7 +726,7 @@ test('structured memory.md parser and serializer support Markdown sections, lega
   assert.match(block || '', /Vibe="Focused afternoon coffee session"/);
   assert.match(block || '', /Open Plans & Carried-Over Threads:/);
   assert.match(block || '', /Call tonight at 9 PM/);
-  assert.match(block || '', /Yesterday's Noted Details:/);
+  assert.match(block || '', /Earlier Recap Noted Details:/);
   assert.match(block || '', /Studies best with lofi music/);
 });
 
@@ -995,7 +1008,7 @@ test('multi-batch 20-message cycles retain >12 morning-to-night events and prese
   assert.equal(day1Batch3.todayTimeline[15], 'Got back to apartment at midnight');
   assert.equal(parseStructuredMemoryDoc(day1Batch3.activeMemoryDoc).events.length, 16);
 
-  // Simulate midnight rollover triggered on chat-open BEFORE Day 2 turn 1 completes
+  // Simulate midnight rollover from Day 1 (2026-12-03) -> Day 2 (2026-12-04): all 16 Day 1 tiles stay in Active tagged [Yesterday]!
   const day1Msgs: Message[] = [
     makeMsg('d1-60', 'me', 'Got home safe!', { date: '2026-12-03', timestamp: '23:50' }),
     makeMsg('d1-61', 'other', 'Glad you reached home safe, also forgot to tell you my cat is named Milo!', {
@@ -1011,15 +1024,27 @@ test('multi-batch 20-message cycles retain >12 morning-to-night events and prese
   });
   assert.equal(onOpenDay2.needsYesterdayFreeze, false);
   assert.equal(onOpenDay2.memory.todayDate, '2026-12-04');
-  assert.equal(onOpenDay2.memory.activeMemoryDoc, '');
-  assert.match(onOpenDay2.memory.yesterdayActiveDoc || '', /Woke up and had toast/);
-  assert.match(onOpenDay2.memory.yesterdayActiveDoc || '', /Got back to apartment at midnight/);
+  assert.equal(onOpenDay2.memory.activeWindowStartDate, '2026-12-03');
+  assert.match(onOpenDay2.memory.activeMemoryDoc || '', /\[Yesterday\] Woke up and had toast/);
+  assert.match(onOpenDay2.memory.activeMemoryDoc || '', /\[Yesterday\] Got back to apartment at midnight/);
 
-  // Now Day 2 turn 1 completes -> rollover already saved earlier, so rolledOverFrom fallback from yesterdayActiveDoc must feed Yesterday Review + unsynced tail d1-61!
-  const afterDay2Turn1 = applyLocalSessionUpdate(
-    onOpenDay2.memory,
-    [...day1Msgs, makeMsg('d2-1', 'me', 'Good morning!', { date: '2026-12-04', timestamp: '08:00' })],
-    '2026-12-04',
+  // Now simulate rolling one more day to Day 3 (2026-12-05) -> Day 1 becomes Day Before Yesterday (N-2) & moves into frozen recap slot!
+  const onOpenDay3 = applyLocalSessionUpdate(onOpenDay2.memory, [...day1Msgs, makeMsg('d2-1', 'me', 'Good morning!', { date: '2026-12-04', timestamp: '08:00' })], '2026-12-05', {
+    mode: 'auto',
+    companionName: 'Alex',
+    personaName: 'Maya',
+    completedTurnToday: false,
+  });
+  assert.equal(onOpenDay3.needsYesterdayFreeze, false);
+  assert.equal(onOpenDay3.memory.yesterdayDate, '2026-12-03');
+  assert.match(onOpenDay3.memory.yesterdayActiveDoc || '', /Woke up and had toast/);
+  assert.match(onOpenDay3.memory.yesterdayActiveDoc || '', /Got back to apartment at midnight/);
+
+  // Day 3 turn 1 completes -> Day-Before Review uses yesterdayActiveDoc + unsynced tail d1-61!
+  const afterDay3Turn1 = applyLocalSessionUpdate(
+    onOpenDay3.memory,
+    [...day1Msgs, makeMsg('d3-1', 'me', 'Hey!', { date: '2026-12-05', timestamp: '08:00' })],
+    '2026-12-05',
     {
       mode: 'auto',
       companionName: 'Alex',
@@ -1027,21 +1052,21 @@ test('multi-batch 20-message cycles retain >12 morning-to-night events and prese
       completedTurnToday: true,
     }
   );
-  assert.equal(afterDay2Turn1.needsYesterdayFreeze, true);
-  assert.deepEqual(afterDay2Turn1.unsyncedYesterdayMessages.map((m) => m.id), ['d1-61']);
+  assert.equal(afterDay3Turn1.needsYesterdayFreeze, true);
+  assert.deepEqual(afterDay3Turn1.unsyncedYesterdayMessages.map((m) => m.id), ['d1-61']);
 
   const yesterdayPrompt = buildYesterdayReviewPrompt({
     personaName: 'Maya',
     companionName: 'Alex',
     yesterdayDate: '2026-12-03',
-    todayDate: '2026-12-04',
-    yesterdayMessages: afterDay2Turn1.unsyncedYesterdayMessages,
-    rolledOverFrom: afterDay2Turn1.rolledOverFrom || {
+    todayDate: '2026-12-05',
+    yesterdayMessages: afterDay3Turn1.unsyncedYesterdayMessages,
+    rolledOverFrom: afterDay3Turn1.rolledOverFrom || {
       date: '2026-12-03',
       timeline: [],
-      location: afterDay2Turn1.memory.currentLocation,
-      company: afterDay2Turn1.memory.currentCompany,
-      activeMemoryDoc: afterDay2Turn1.memory.yesterdayActiveDoc,
+      location: afterDay3Turn1.memory.currentLocation,
+      company: afterDay3Turn1.memory.currentCompany,
+      activeMemoryDoc: afterDay3Turn1.memory.yesterdayActiveDoc,
     },
   });
   assert.match(yesterdayPrompt, /Woke up and had toast/);

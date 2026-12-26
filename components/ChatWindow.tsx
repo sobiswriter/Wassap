@@ -379,6 +379,31 @@ const BubbleTail: React.FC<{ isMe: boolean }> = ({ isMe }) => (
   </svg>
 );
 
+const formatMessageForCopy = (message: Message, chatName?: string): string => {
+  if (message.call) {
+    const started = message.call.startedAt || message.timestampEpoch;
+    const when = started ? new Date(started).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '';
+    const detail = message.call.outcome === 'failed'
+      ? message.call.failureReason || 'Could not connect'
+      : message.call.outcome === 'cancelled'
+        ? 'Cancelled'
+        : formatCallDuration(message.call.duration);
+    const header = `[Voice call${when ? ` · ${when}` : ''} · ${detail}]`;
+    const body = message.call.summary
+      ? message.call.summary
+      : message.call.transcript?.length
+        ? callTranscript(message.call.transcript, chatName || 'Persona')
+        : '';
+    return body ? `${header}\n${body}` : header;
+  }
+  if (message.isEvent) {
+    const trimmedText = (message.text || '').trim();
+    const title = message.eventTitle?.trim() || (trimmedText ? trimmedText.split(/\s+/).slice(0, 5).join(' ') : 'Event');
+    return trimmedText && trimmedText !== title ? `[Event: ${title}] ${trimmedText}` : `[Event: ${title}]`;
+  }
+  return message.text || '';
+};
+
 const MessageBubble = React.memo<{ 
   message: Message; 
   highlight?: boolean; 
@@ -389,13 +414,14 @@ const MessageBubble = React.memo<{
   onRetry?: (messageId: string) => void;
   retryDisabled?: boolean;
   selected?: boolean;
+  showReactionTray?: boolean;
   onToggleSelect?: (message: Message) => void;
   onToggleReaction?: (messageId: string, emoji: string) => void;
   selectionMode?: boolean;
   isConsecutive?: boolean;
   isRecent?: boolean;
   onOpenImage?: (src: string, caption?: string, senderName?: string, timestamp?: string, isVideo?: boolean) => void;
-}>(({ message, highlight, isGroup, chatName, chatAvatar, onReply, onRetry, retryDisabled, selected, onToggleSelect, onToggleReaction, selectionMode, isConsecutive, isRecent, onOpenImage }) => {
+}>(({ message, highlight, isGroup, chatName, chatAvatar, onReply, onRetry, retryDisabled, selected, showReactionTray, onToggleSelect, onToggleReaction, selectionMode, isConsecutive, isRecent, onOpenImage }) => {
   const isMe = message.sender === 'me';
   const nameColor = isGroup && !isMe ? MEMBER_COLORS[Math.abs(message.senderName?.length || 0) % MEMBER_COLORS.length] : '';
   const hasAttachment = !!message.attachment || !!message.image || !!message.mediaId || !!message.voiceAttachment || !!message.voiceMediaId;
@@ -677,13 +703,71 @@ const MessageBubble = React.memo<{
   const isMediaMessage = hasImage || isRealVideoMessage;
 
   if (message.call) {
-    return <div className={`flex ${message.sender === 'me' ? 'justify-end' : 'justify-start'} my-2 px-3`}>
-      <div className="call-history-card"><span className="call-history-icon"><Phone size={22} /></span><div className="call-history-body"><strong>Voice call</strong><p>{message.call.outcome === 'failed' ? message.call.failureReason || 'Could not connect' : message.call.outcome === 'cancelled' ? 'Cancelled' : formatCallDuration(message.call.duration)}{message.call.diary === 'pending' ? ' · Diary pending' : message.call.diary === 'saved' ? ' · Saved to diary' : ''}</p>
-        {(message.call.startedAt || message.timestampEpoch) && <div className="call-history-date">{new Date(message.call.startedAt || message.timestampEpoch!).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}</div>}
-        {message.call.transcript?.length ? <details className="call-history-details"><summary>View transcript</summary><div>{callTranscript(message.call.transcript, chatName || 'Persona')}</div></details> : null}
-        {message.call.summary && <details className="call-history-details"><summary>View summary</summary><div>{message.call.summary}</div></details>}
-      </div><time>{message.timestamp}</time></div>
-    </div>;
+    return (
+      <div
+        className={`flex ${message.sender === 'me' ? 'justify-end' : 'justify-start'} my-2 px-3 py-0.5 select-none transition-colors duration-150 ${selected ? 'bg-[#21c063]/20 dark:bg-white/10 selection-highlight' : ''} ${selectionMode && !selected ? 'opacity-85' : 'opacity-100'}`}
+        onClick={() => {
+          if (selectionMode && onToggleSelect) onToggleSelect(message);
+        }}
+      >
+        <div
+          {...gestureProps}
+          onClick={(e) => {
+            if (isHoldTriggered.current) {
+              isHoldTriggered.current = false;
+              e.stopPropagation();
+              return;
+            }
+            if (selectionMode && onToggleSelect) {
+              e.preventDefault();
+              e.stopPropagation();
+              onToggleSelect(message);
+            }
+          }}
+          className={`call-history-card cursor-pointer transition-all duration-150 ${selected ? 'ring-2 ring-[#21c063] scale-[1.01] shadow-md' : ''}`}
+          style={{ touchAction: 'pan-y' }}
+          data-call-card="true"
+        >
+          <span className="call-history-icon"><Phone size={22} /></span>
+          <div className="call-history-body">
+            <strong>Voice call</strong>
+            <p>{message.call.outcome === 'failed' ? message.call.failureReason || 'Could not connect' : message.call.outcome === 'cancelled' ? 'Cancelled' : formatCallDuration(message.call.duration)}{message.call.diary === 'pending' ? ' · Diary pending' : message.call.diary === 'saved' ? ' · Saved to diary' : ''}</p>
+            {(message.call.startedAt || message.timestampEpoch) && <div className="call-history-date">{new Date(message.call.startedAt || message.timestampEpoch!).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}</div>}
+            {message.call.transcript?.length ? (
+              <details
+                className="call-history-details"
+                onClick={(e) => {
+                  if (selectionMode) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    onToggleSelect?.(message);
+                  }
+                }}
+              >
+                <summary>View transcript</summary>
+                <div>{callTranscript(message.call.transcript, chatName || 'Persona')}</div>
+              </details>
+            ) : null}
+            {message.call.summary && (
+              <details
+                className="call-history-details"
+                onClick={(e) => {
+                  if (selectionMode) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    onToggleSelect?.(message);
+                  }
+                }}
+              >
+                <summary>View summary</summary>
+                <div>{message.call.summary}</div>
+              </details>
+            )}
+          </div>
+          <time>{message.timestamp}</time>
+        </div>
+      </div>
+    );
   }
   if (message.isEvent) {
     const trimmedText = message.text ? message.text.trim() : '';
@@ -697,13 +781,31 @@ const MessageBubble = React.memo<{
     const isLongDescription = Boolean(trimmedText && trimmedText.length > 75);
 
     return (
-      <div className="flex justify-center w-full my-2.5 px-3 select-none">
+      <div
+        className={`flex justify-center w-full my-2.5 px-3 py-0.5 select-none transition-colors duration-150 ${selected ? 'bg-[#21c063]/20 dark:bg-white/10 selection-highlight' : ''} ${selectionMode && !selected ? 'opacity-85' : 'opacity-100'}`}
+        onClick={() => {
+          if (selectionMode && onToggleSelect) onToggleSelect(message);
+        }}
+      >
         <div 
-          onClick={() => {
+          {...gestureProps}
+          onClick={(e) => {
+            if (isHoldTriggered.current) {
+              isHoldTriggered.current = false;
+              e.stopPropagation();
+              return;
+            }
+            if (selectionMode && onToggleSelect) {
+              e.stopPropagation();
+              onToggleSelect(message);
+              return;
+            }
             if (isLongDescription) setIsEventExpanded(prev => !prev);
           }}
-          className={`relative overflow-hidden transition-all duration-150 ${
-            isLongDescription ? 'cursor-pointer' : ''
+          style={{ touchAction: 'pan-y' }}
+          data-event-card="true"
+          className={`relative overflow-hidden transition-all duration-150 cursor-pointer ${
+            selected ? 'ring-2 ring-[#21c063] scale-[1.01] shadow-md' : ''
           } bg-[#ffffff] dark:bg-[#1f2c34] border border-black/10 dark:border-white/10 rounded-xl p-3.5 shadow-sm w-full max-w-[340px] sm:max-w-[380px] text-left`}
         >
           {/* Header Tag */}
@@ -725,7 +827,11 @@ const MessageBubble = React.memo<{
                 alt="Event" 
                 onClick={(e) => {
                   e.stopPropagation();
-                  if (onOpenImage) onOpenImage(mediaSrc, trimmedText, displayTitle, message.timestamp);
+                  if (selectionMode && onToggleSelect) {
+                    onToggleSelect(message);
+                  } else if (onOpenImage) {
+                    onOpenImage(mediaSrc, trimmedText, displayTitle, message.timestamp);
+                  }
                 }}
                 className="w-full max-h-[200px] object-cover cursor-pointer hover:opacity-95 transition-opacity" 
               />
@@ -749,7 +855,11 @@ const MessageBubble = React.memo<{
                   type="button"
                   onClick={(e) => {
                     e.stopPropagation();
-                    setIsEventExpanded(prev => !prev);
+                    if (selectionMode && onToggleSelect) {
+                      onToggleSelect(message);
+                    } else {
+                      setIsEventExpanded(prev => !prev);
+                    }
                   }}
                   className="text-[12px] text-[#00a884] dark:text-[#25d366] hover:underline font-medium mt-1 inline-block"
                 >
@@ -827,7 +937,7 @@ const MessageBubble = React.memo<{
             }
           }}
         >
-          {selected && onToggleReaction && (
+          {showReactionTray && onToggleReaction && (
             <ReactionTray
               onSelectReaction={(emoji) => {
                 onToggleReaction(message.id, emoji);
@@ -905,7 +1015,7 @@ const MessageBubble = React.memo<{
             ...(isMediaMessage ? { width: 'fit-content' } : {})
           }}
         >
-          {selected && onToggleReaction && (
+          {showReactionTray && onToggleReaction && (
             <ReactionTray
               onSelectReaction={(emoji) => {
                 onToggleReaction(message.id, emoji);
@@ -2027,7 +2137,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
              <button 
                onClick={() => {
                   triggerHaptic('tap');
-                  const texts = chat.messages.filter(m => selectedMessageIds.includes(m.id)).map(m => m.text).join('\n\n');
+                  const texts = chat.messages.filter(m => selectedMessageIds.includes(m.id)).map(m => formatMessageForCopy(m, chat.name)).filter(Boolean).join('\n\n');
                   if (texts) {
                       navigator.clipboard.writeText(texts).then(() => setSelectedMessageIds([]));
                   }
@@ -2040,7 +2150,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
              <button
                onClick={() => {
                  triggerHaptic('tap');
-                 const texts = chat.messages.filter(m => selectedMessageIds.includes(m.id)).map(m => m.text).join('\n\n');
+                 const texts = chat.messages.filter(m => selectedMessageIds.includes(m.id)).map(m => formatMessageForCopy(m, chat.name)).filter(Boolean).join('\n\n');
                  if (texts && typeof navigator !== 'undefined' && navigator.share) {
                    navigator.share({ text: texts }).catch(() => {});
                  } else if (texts) {
@@ -2238,6 +2348,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
                 onRetry={messageId => onRetryMessage?.(chat.id, messageId)}
                 retryDisabled={retryDisabled || selectedMessageIds.length > 0}
                 selected={selectedMessageIds.includes(msg.id)}
+                showReactionTray={selectedMessageIds.length === 1 && selectedMessageIds[0] === msg.id}
                 onToggleSelect={(m) => {
                    setSelectedMessageIds(prev => prev.includes(m.id) ? prev.filter(id => id !== m.id) : [...prev, m.id]);
                 }}

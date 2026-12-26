@@ -9,6 +9,7 @@ import { Models } from '@google/genai';
 import type { Chat, MemoryBubble, Message } from '../types';
 import { parsePersonaBackup } from '../utils/personaBackup';
 import {
+  DIARY_ENTRY_FILTERS,
   DIARY_ENTRY_TYPE_LABELS,
   DIARY_LOCK_PBKDF2_ITERATIONS,
   applyDiaryImport,
@@ -30,6 +31,7 @@ import {
   isNotebookLocked,
   isValidDiaryPin,
   lockNotebookSession,
+  matchesDiaryFilter,
   planDiaryImport,
   searchDiaryEntries,
   sortDiaryEntries,
@@ -289,7 +291,23 @@ test('classifies all 22 legacy-shaped entries without errors', () => {
   }
   assert.deepEqual(counts, { chronicle: 8, diary: 9, recollection: 2, call: 1, capsule: 1, custom: 1 });
   assert.equal(DIARY_ENTRY_TYPE_LABELS.call, 'Call Summary');
+  assert.equal(DIARY_ENTRY_TYPE_LABELS.story, 'Story');
   assert.equal(classifyDiaryEntry({ ...buildFixture()[0], entryType: 'capsule' }), 'capsule');
+  assert.equal(classifyDiaryEntry({ ...buildFixture()[0], entryType: 'story' }), 'story');
+  assert.ok(DIARY_ENTRY_FILTERS.some(f => f.id === 'stories' && f.label === 'Stories'));
+  const storyEntry = { ...buildFixture()[0], id: 'story-1', entryType: 'story' as const };
+  assert.equal(matchesDiaryFilter(storyEntry, 'stories'), true);
+  assert.equal(matchesDiaryFilter(buildFixture()[0], 'stories'), false);
+  const callHistory = toDiaryGenerationHistory([{
+    id: 'call-msg',
+    sender: 'other',
+    senderName: 'Maya',
+    text: '',
+    timestamp: '21:10',
+    date: '2026-12-20',
+    call: { id: 'c1', duration: 95, outcome: 'ended', diary: 'none', summary: 'Talked about weekend coffee.' },
+  }]);
+  assert.match(callHistory[0].text, /VOICE CALL RECORD.*95s.*weekend coffee/i);
 });
 
 test('sorts by startDate, then endDate, then createdAt (never createdAt alone)', () => {

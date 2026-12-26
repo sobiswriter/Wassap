@@ -322,7 +322,7 @@ const EntryRow: React.FC<{ entry: MemoryBubble; page?: number; todayKey: string;
       <span>
         <span className="diary-toc-title"><DiaryText text={entry.title || 'Untitled page'} /></span>
         <span className="diary-toc-sub">
-          <span className="diary-toc-badge">{DIARY_ENTRY_TYPE_LABELS[type]}</span>
+          <span className="diary-toc-badge" data-entry-type={type}>{DIARY_ENTRY_TYPE_LABELS[type]}</span>
           <span>{formatDiaryEntryDate(entry, 'row')}</span>
           {mood && <span className="diary-mood-dot" style={{ background: mood.seal }} title={mood.label} aria-label={`Mood: ${mood.label}`} />}
           {photos > 0 && <span className="diary-toc-icon"><Camera size={13} aria-hidden="true" />{photos}<span className="diary-sr-only"> photos</span></span>}

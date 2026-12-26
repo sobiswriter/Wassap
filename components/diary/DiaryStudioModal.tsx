@@ -616,6 +616,25 @@ export const DiaryStudioModal: React.FC<DiaryStudioModalProps> = ({ request, cha
             onPositionChange={handlePositionChange}
             onNewEntry={() => setSheet({ type: 'compose', chatId: routeChat.id })}
             onEditEntry={entryId => setSheet({ type: 'compose', chatId: routeChat.id, entryId })}
+            onMakeStory={entryId => {
+              const sourceEntry = routeChat.memoryBubbles?.find(bubble => bubble.id === entryId);
+              if (!sourceEntry) return;
+              setSheet({
+                type: 'compose',
+                chatId: routeChat.id,
+                ai: true,
+                prefill: {
+                  entryType: 'story',
+                  storyMode: true,
+                  title: `${sourceEntry.title} — Story`,
+                  startDate: sourceEntry.startDate,
+                  endDate: sourceEntry.endDate,
+                  storySourceText: sourceEntry.summary,
+                  storySourceLabel: `From entry: ${sourceEntry.title}`,
+                  creativity: 0.9,
+                },
+              });
+            }}
             onExport={entryId => setSheet({ type: 'export', chatId: routeChat.id, entryId })}
             onDeleteEntry={entryId => setSheet({ type: 'delete', chatId: routeChat.id, entryId })}
             onEditCover={() => setSheet({ type: 'cover', chatId: routeChat.id })}

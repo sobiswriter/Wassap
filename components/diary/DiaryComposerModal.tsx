@@ -123,6 +123,18 @@ export const DiaryComposerModal: React.FC<DiaryComposerModalProps> = ({ chat, en
   const [font, setFont] = useState<FontChoice>(initial.font);
   const [pane, setPane] = useState<'write' | 'preview'>('write');
   const [aiWritten, setAiWritten] = useState(false);
+  const [isStoryMode, setIsStoryMode] = useState(Boolean(prefill?.storyMode || prefill?.entryType === 'story' || (entry && classifyDiaryEntry(entry) === 'story')));
+  const [storySourceKind, setStorySourceKind] = useState<'custom' | 'entry' | 'chat'>(
+    prefill?.storySourceText ? 'custom' : 'chat',
+  );
+  const [storySourceEntryId, setStorySourceEntryId] = useState('');
+  const [storySourceText, setStorySourceText] = useState(prefill?.storySourceText || '');
+  const [storySourceLabel, setStorySourceLabel] = useState(prefill?.storySourceLabel || '');
+  const [creativity, setCreativity] = useState(
+    typeof prefill?.creativity === 'number' && Number.isFinite(prefill.creativity)
+      ? Math.max(0, Math.min(1.5, prefill.creativity))
+      : 0.9,
+  );
   const [generating, setGenerating] = useState(false);
   const [progress, setProgress] = useState('');
   const [aiError, setAiError] = useState('');
@@ -224,17 +236,48 @@ export const DiaryComposerModal: React.FC<DiaryComposerModalProps> = ({ chat, en
   const previewFont = font === 'default' ? notebookFont : font;
   const chapters = useMemo(() => Array.from(new Set((chat.memoryBubbles || []).map(bubble => bubble.chapter?.trim()).filter((value): value is string => Boolean(value)))).sort(), [chat.memoryBubbles]);
 
+  const describeCreativity = (val: number) => (val <= 0.4 ? 'Faithful' : val <= 0.85 ? 'Warm' : val <= 1.2 ? 'Expressive' : 'Cinematic');
+  const selectableSourceEntries = useMemo(
+    () => (chat.memoryBubbles || []).filter(item => item.id !== entry?.id && (!item.unlockAt || item.unlockAt <= todayKey)),
+    [chat.memoryBubbles, entry?.id, todayKey],
+  );
+  const pickedStoryEntry = selectableSourceEntries.find(item => item.id === storySourceEntryId);
+  const effectiveStoryText = storySourceKind === 'entry'
+    ? (pickedStoryEntry?.summary || '')
+    : storySourceKind === 'custom'
+      ? storySourceText
+      : '';
+  const effectiveStoryLabel = storySourceKind === 'entry'
+    ? (pickedStoryEntry ? `From entry: ${pickedStoryEntry.title}` : '')
+    : storySourceKind === 'custom'
+      ? (storySourceLabel || 'From selected source material')
+      : '';
+
   // ---- AI writing --------------------------------------------------------
   const messagesInRange = useMemo(() => (isDiaryDateKey(start) && isDiaryDateKey(end) ? getMessagesInDiaryRange(chat, start, end) : []), [chat, start, end]);
-  const aiBlockedReason = !isDiaryDateKey(start) || !isDiaryDateKey(end)
-    ? 'Choose the dates first.'
-    : end < start
-      ? 'The end date is before the start date.'
-      : getDaysBetween(start, end) > 31
-        ? 'AI diaries can cover up to 31 days at a time.'
-        : !messagesInRange.length
-          ? `No messages with ${chat.name} on these dates yet.`
-          : '';
+  const aiBlockedReason = isStoryMode
+    ? (
+        !isDiaryDateKey(start) || !isDiaryDateKey(end)
+          ? 'Choose the dates first.'
+          : end < start
+            ? 'The end date is before the start date.'
+            : storySourceKind === 'chat' && !messagesInRange.length
+              ? `No messages with ${chat.name} on these dates yet.`
+              : storySourceKind === 'entry' && !pickedStoryEntry
+                ? 'Choose an existing diary entry as source material.'
+                : storySourceKind === 'custom' && !storySourceText.trim()
+                  ? 'Add or paste source notes for this story first.'
+                  : ''
+      )
+    : !isDiaryDateKey(start) || !isDiaryDateKey(end)
+      ? 'Choose the dates first.'
+      : end < start
+        ? 'The end date is before the start date.'
+        : getDaysBetween(start, end) > 31
+          ? 'AI diaries can cover up to 31 days at a time.'
+          : !messagesInRange.length
+            ? `No messages with ${chat.name} on these dates yet.`
+            : '';
 
   const writeWithAi = async () => {
     if (aiBlockedReason || generating) return;
@@ -242,7 +285,7 @@ export const DiaryComposerModal: React.FC<DiaryComposerModalProps> = ({ chat, en
     setGenerating(true);
     setAiError('');
     setFormError('');
-    setProgress(`${chat.name} is remembering these days…`);
+    setProgress(isStoryMode ? `${chat.name} is weaving this story (creativity ${creativity.toFixed(1)})…` : `${chat.name} is remembering these days…`);
     try {
       const text = await getGeminiDiaryEntry(
         {
@@ -254,12 +297,13 @@ export const DiaryComposerModal: React.FC<DiaryComposerModalProps> = ({ chat, en
           systemInstruction: chat.systemInstruction,
           humaneSettings: chat.humaneSettings,
         },
-        toDiaryGenerationHistory(messagesInRange),
+        isStoryMode && storySourceKind !== 'chat' ? [] : toDiaryGenerationHistory(messagesInRange),
         start,
         end,
         settings,
         user,
         status => { if (token === requestToken.current && mounted.current) setProgress(status); },
+        isStoryMode ? { kind: 'story', temperature: creativity, sourceText: effectiveStoryText, sourceLabel: effectiveStoryLabel } : undefined,
       );
       if (token !== requestToken.current || !mounted.current) return;
       if (isDiaryGenerationFailure(text)) { setAiError(describeFailure(text)); return; }
@@ -364,6 +408,7 @@ export const DiaryComposerModal: React.FC<DiaryComposerModalProps> = ({ chat, en
       if (next.entryType === 'capsule') delete next.entryType;
     }
     if (entry) next.updatedAt = now;
+    else if (isStoryMode && !capsuleOn) next.entryType = 'story';
     else if (!aiWritten && !capsuleOn) next.entryType = 'custom';
     if (!onSave(next, !entry)) {
       for (const mediaId of pendingIds) void deleteMedia(mediaId).catch(() => {});
@@ -382,7 +427,7 @@ export const DiaryComposerModal: React.FC<DiaryComposerModalProps> = ({ chat, en
   };
 
   // ---- Preview -------------------------------------------------------------
-  const draftType = capsuleOn ? 'capsule' : classifyDiaryEntry({
+  const draftType = capsuleOn ? 'capsule' : isStoryMode ? 'story' : classifyDiaryEntry({
     id: 'draft', chatId: chat.id, title, startDate: start, endDate: end, summary: body, createdAt: '',
     ...(entry ? { entryType: entry.entryType === 'capsule' ? undefined : entry.entryType, callId: entry.callId } : aiWritten ? {} : { entryType: 'custom' as const }),
   });
@@ -411,8 +456,8 @@ export const DiaryComposerModal: React.FC<DiaryComposerModalProps> = ({ chat, en
   return (
     <>
     <DiarySheet
-      label={entry ? 'Edit diary entry' : 'New diary entry'}
-      heading={entry ? 'Edit diary entry' : aiMode ? 'New diary entry · AI' : 'New diary entry'}
+      label={entry ? (isStoryMode ? 'Edit story' : 'Edit diary entry') : (isStoryMode ? 'New Story' : 'New diary entry')}
+      heading={entry ? (isStoryMode ? 'Edit story' : 'Edit diary entry') : isStoryMode ? 'New Story · AI' : aiMode ? 'New diary entry · AI' : 'New diary entry'}
       closeLabel="Close composer"
       onClose={requestClose}
       animated
@@ -443,14 +488,91 @@ export const DiaryComposerModal: React.FC<DiaryComposerModalProps> = ({ chat, en
             </div>
           </div>
 
-          <div className={`diary-ai-panel${aiMode ? ' diary-ai-panel-lead' : ''}`}>
+          {!entry && (
+            <div className="diary-field">
+              <span className="diary-field-label">Entry type</span>
+              <div className="diary-segmented" role="group" aria-label="Entry type">
+                <button type="button" className="diary-chip" aria-pressed={!isStoryMode} onClick={() => setIsStoryMode(false)}>Diary</button>
+                <button type="button" className="diary-chip" aria-pressed={isStoryMode} onClick={() => setIsStoryMode(true)}>Story</button>
+              </div>
+            </div>
+          )}
+
+          <div className={`diary-ai-panel${aiMode || isStoryMode ? ' diary-ai-panel-lead' : ''}`}>
+            {isStoryMode && (
+              <div className="diary-story-controls">
+                <div className="diary-field">
+                  <span className="diary-field-label">Story source</span>
+                  <div className="diary-segmented" role="group" aria-label="Story source">
+                    <button type="button" className="diary-chip" aria-pressed={storySourceKind === 'chat'} onClick={() => setStorySourceKind('chat')}>Chat range</button>
+                    <button type="button" className="diary-chip" aria-pressed={storySourceKind === 'entry'} onClick={() => {
+                      setStorySourceKind('entry');
+                      if (!storySourceEntryId && selectableSourceEntries[0]) setStorySourceEntryId(selectableSourceEntries[0].id);
+                    }}>Existing entry</button>
+                    <button type="button" className="diary-chip" aria-pressed={storySourceKind === 'custom'} onClick={() => setStorySourceKind('custom')}>Selected / notes</button>
+                  </div>
+                </div>
+                {storySourceKind === 'entry' && (
+                  <div className="diary-field">
+                    <label htmlFor="diary-story-source-entry">Choose source entry</label>
+                    <select
+                      id="diary-story-source-entry"
+                      className="diary-select"
+                      value={storySourceEntryId}
+                      onChange={event => {
+                        const id = event.target.value;
+                        setStorySourceEntryId(id);
+                        const chosen = selectableSourceEntries.find(item => item.id === id);
+                        if (chosen && (!title || title.endsWith(' - Story'))) setTitle(`${chosen.title} — Story`);
+                      }}
+                    >
+                      {selectableSourceEntries.length === 0
+                        ? <option value="">No unsealed entries yet</option>
+                        : selectableSourceEntries.map(item => <option key={item.id} value={item.id}>{`${item.title} · ${formatDiaryEntryDate(item, 'row')}`}</option>)}
+                    </select>
+                  </div>
+                )}
+                {storySourceKind === 'custom' && (
+                  <div className="diary-field">
+                    <label htmlFor="diary-story-source-text">Source notes, messages, or excerpts</label>
+                    <textarea
+                      id="diary-story-source-text"
+                      className="diary-textarea"
+                      rows={4}
+                      value={storySourceText}
+                      placeholder="Paste chat highlights, events, call notes, or any scene you want turned into a full story…"
+                      onChange={event => setStorySourceText(event.target.value)}
+                    />
+                  </div>
+                )}
+                <div className="diary-creativity-panel">
+                  <div className="diary-creativity-head">
+                    <label htmlFor="diary-story-creativity">Creativity (temperature)</label>
+                    <span className="diary-creativity-badge">{`${creativity.toFixed(1)} · ${describeCreativity(creativity)}`}</span>
+                  </div>
+                  <input
+                    id="diary-story-creativity"
+                    type="range"
+                    min={0}
+                    max={1.5}
+                    step={0.1}
+                    value={creativity}
+                    onChange={event => setCreativity(Number(event.target.value))}
+                    className="diary-creativity-slider"
+                  />
+                  <p className="diary-hint">0.0–0.4 stays faithful · 0.5–0.8 warm &amp; vivid · 0.9–1.2 expressive &amp; romantic · 1.3–1.5 bold &amp; cinematic.</p>
+                </div>
+              </div>
+            )}
             <div className="diary-ai-row">
-              <button type="button" className={`diary-btn${aiMode ? ' diary-btn-primary' : ''}`} onClick={() => void writeWithAi()} disabled={Boolean(aiBlockedReason) || generating}>
+              <button type="button" className={`diary-btn${aiMode || isStoryMode ? ' diary-btn-primary' : ''}`} onClick={() => void writeWithAi()} disabled={Boolean(aiBlockedReason) || generating}>
                 {generating ? <Loader2 size={17} className="diary-spin" aria-hidden="true" /> : <Sparkles size={17} aria-hidden="true" />}
-                Write with AI
+                {isStoryMode ? 'Generate Story with AI' : 'Write with AI'}
               </button>
               <p className="diary-hint">
-                {aiBlockedReason || `${chat.name} writes this page from ${messagesInRange.length} message${messagesInRange.length === 1 ? '' : 's'} on these dates, in their own voice.`}
+                {aiBlockedReason || (isStoryMode
+                  ? `${chat.name} crafts a rich narrative Story in their voice (saved separately, Voice Book ready).`
+                  : `${chat.name} writes this page from ${messagesInRange.length} message${messagesInRange.length === 1 ? '' : 's'} on these dates, in their own voice.`)}
               </p>
             </div>
             {generating && progress && <p className="diary-loading-line" role="status"><Loader2 size={14} className="diary-spin" aria-hidden="true" />{progress}</p>}
@@ -636,7 +758,7 @@ export const DiaryComposerModal: React.FC<DiaryComposerModalProps> = ({ chat, en
           <p className="diary-field-label">Live preview</p>
           <div className={`diary-preview-paper diary-paper diary-theme-${previewTheme} diary-font-${previewFont} diary-size-m`}>
             <div className="diary-entry-badges">
-              <span className="diary-type-badge">{DIARY_ENTRY_TYPE_LABELS[draftType]}</span>
+              <span className="diary-type-badge" data-entry-type={draftType}>{DIARY_ENTRY_TYPE_LABELS[draftType]}</span>
               {moodSeal && mood !== 'none' && <DiaryWaxSeal className="diary-header-seal" color={moodSeal.seal} glyph={mood} size={24} label={`Mood: ${moodSeal.label}`} />}
             </div>
             <h3 className="diary-entry-title"><DiaryText text={title.trim() || 'Untitled page'} /></h3>

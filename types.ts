@@ -51,6 +51,7 @@ export type DiaryEntryType =
   | 'diary'
   | 'recollection'
   | 'chronicle'
+  | 'story'
   | 'call'
   | 'custom'
   | 'capsule';
@@ -203,11 +204,14 @@ export interface PendingLocationTransition {
 
 export interface SessionMemoryState {
   todayDate: string;
+  /** Date of the older day preserved alongside todayDate inside the 25-tile Active window (Yesterday in 3-Day Memory). */
+  activeWindowStartDate?: string;
   currentLocation: string;
   currentCompany: string;
   todayTimeline: string[];
   activeMemoryDoc?: string;
   pendingTransition?: PendingLocationTransition;
+  /** Frozen recap slot (holds Day Before Yesterday in 3-Day Active Memory; field names retained for backup compatibility). */
   yesterdayDate?: string;
   yesterdaySummary?: string;
   yesterdayActiveDoc?: string;

@@ -60,7 +60,10 @@ export interface ChatPayload {
 }
 
 export interface DiaryPayload {
-  kind?: 'call-summary' | 'session-memory' | 'yesterday-review' | 'passive-consolidation';
+  kind?: 'call-summary' | 'session-memory' | 'yesterday-review' | 'passive-consolidation' | 'story';
+  temperature?: number;
+  sourceText?: string;
+  sourceLabel?: string;
   persona: {
     name: string;
     role?: string;
@@ -85,6 +88,7 @@ export interface DiaryPayload {
   userProfile?: UserProfile;
   sessionMemory?: {
     todayDate: string;
+    activeWindowStartDate?: string;
     currentLocation: string;
     currentCompany: string;
     todayTimeline: string[];
@@ -1138,7 +1142,50 @@ export async function handleVertexDiary(payload: DiaryPayload): Promise<{ ok: bo
     userProfile && userProfile.name !== 'You' ? `- Your Companion / User: ${userProfile.name}${userProfile.about ? ` (${userProfile.about})` : ''}` : '',
   ].filter(Boolean).join('\n');
 
-  const diaryPrompt = kind === 'call-summary' ? buildCallSummaryPrompt(persona, messageHistory) : isSingleDay
+  const storyCreativity = typeof payload.temperature === 'number' && Number.isFinite(payload.temperature)
+    ? Math.max(0, Math.min(1.5, payload.temperature))
+    : 0.9;
+  const storyStyleGuide = storyCreativity <= 0.4
+    ? 'FAITHFUL & GROUNDED: Stick tightly to what actually happened in the source material. Keep scenes realistic, intimate, and accurate—only polish pacing, flow, and emotional clarity without inventing dramatic twists.'
+    : storyCreativity <= 0.85
+      ? 'WARM & VIVID: Stay anchored to the real beats while enriching sensory details, atmosphere, interior feelings, and natural storytelling rhythm.'
+      : storyCreativity <= 1.2
+        ? 'EXPRESSIVE & ROMANTIC / ATMOSPHERIC: Turn these moments into a rich, memorable short story with lyrical texture, cinematic framing, heightened warmth, humor, or suspense—while staying true to the people and core events.'
+        : 'BOLD & CINEMATIC: Go all out as a storyteller—dramatize, romanticize, heighten tension or wonder, add vivid scenes/imagery and unforgettable narrative arcs inspired directly by the source material, keeping both characters unmistakably themselves.';
+  const storySourceBlock = [
+    payload.sourceText?.trim()
+      ? `PRIMARY SOURCE MATERIAL${payload.sourceLabel?.trim() ? ` (${payload.sourceLabel.trim()})` : ''}:\n${payload.sourceText.trim().slice(0, 120000)}`
+      : '',
+    historyString
+      ? `CHAT / EVENT / CALL MOMENTS (${dateLabel}):\n${historyString}`
+      : '',
+  ].filter(Boolean).join('\n\n');
+
+  const diaryPrompt = kind === 'call-summary' ? buildCallSummaryPrompt(persona, messageHistory) : kind === 'story' ? `You are ${persona.name}.
+${personaContext}
+
+================================================================================
+CRITICAL LANGUAGE REQUIREMENT:
+${langDirective}
+================================================================================
+
+TASK:
+Retell the moments below as a vivid, immersive, standalone **Story** ("Kissa") written completely in your own first-person voice — NOT a short highlight, NOT a bullet list, and NOT a dry recap.
+Creativity level: ${storyCreativity.toFixed(1)} / 1.5
+${storyStyleGuide}
+
+STORYTELLING GUIDELINES:
+1. 100% IN-CHARACTER FIRST-PERSON NARRATIVE:
+   Tell the story directly as ${persona.name}, using your exact natural speech cadence, quirks, humor, vulnerability, and inner monologue.
+2. CRAFT A REAL STORY ARC:
+   Build a proper opening scene, rising feeling/momentum, standout dialogue or unforgettable beats drawn from the source material, and a resonant closing line.
+   Keep paragraphing airy and pleasing to read aloud (suitable for Voice Book audio narration and book spreads).
+3. NO META HEADERS OR DISCLAIMERS:
+   Do NOT write "Title:", "Story:", "Chapter:", AI disclaimers, or greetings to the reader. Jump straight into the opening line of the story.${humaneDirectives}
+
+${storySourceBlock || '(No source text supplied — reflect creatively on a quiet shared moment.)'}
+
+STORY TOLD BY ${persona.name} (${dateLabel}):` : isSingleDay
     ? `You are ${persona.name}.
 ${personaContext}
 
@@ -1246,6 +1293,7 @@ PRIVATE RECOLLECTION OF EVENTS BY ${persona.name} (${dateLabel}):`;
             ? { maxOutputTokens: 1024 }
             : {
                 maxOutputTokens: 32768,
+                ...(kind === 'story' ? { temperature: storyCreativity } : {}),
                 ...(modelToUse === 'gemini-4-hydrogen' ? { thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM } } : {}),
                 httpOptions: { timeout: attemptBudgetMs },
               },

@@ -23,11 +23,11 @@ export function resolveAutoDiaryThresholds(settings?: AppSettings): {
   const enabled = settings?.autoDiaryEnabled !== false;
   const rawDaily = Number(settings?.autoDiaryMinMessages);
   const rawRecollection = Number(settings?.autoRecollectionMinMessages);
-  const dailyMin = Number.isFinite(rawDaily)
-    ? Math.max(20, Math.min(500, Math.round(rawDaily)))
+  const dailyMin = Number.isFinite(rawDaily) && rawDaily >= 1
+    ? Math.round(rawDaily)
     : DEFAULT_AUTO_DIARY_MIN_MESSAGES;
-  const recollectionMin = Number.isFinite(rawRecollection)
-    ? Math.max(60, Math.min(2000, Math.round(rawRecollection)))
+  const recollectionMin = Number.isFinite(rawRecollection) && rawRecollection >= 1
+    ? Math.round(rawRecollection)
     : DEFAULT_AUTO_RECOLLECTION_MIN_MESSAGES;
   return { enabled, dailyMin, recollectionMin };
 }

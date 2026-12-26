@@ -1329,6 +1329,68 @@ PRIVATE RECOLLECTION OF EVENTS BY ${persona.name} (${dateLabel}):`;
   return { prompt, isMultiDay: true, dateLabel, recollectionTitle };
 }
 
+export interface DiaryGenerationOptions {
+  kind?: 'story';
+  temperature?: number;
+  sourceText?: string;
+  sourceLabel?: string;
+}
+
+function buildStoryGenerationPrompt(
+  persona: Parameters<typeof buildDiaryHistoryAndPrompt>[0],
+  historyPromptText: string,
+  startDate: string,
+  endDate: string,
+  options: DiaryGenerationOptions,
+  userProfile?: UserProfile,
+): { prompt: string; temperature: number } {
+  const temperature = typeof options.temperature === 'number' && Number.isFinite(options.temperature)
+    ? Math.max(0, Math.min(1.5, options.temperature))
+    : 0.9;
+  const styleGuide = temperature <= 0.4
+    ? 'FAITHFUL & GROUNDED: Stick tightly to what actually happened in the source material. Keep scenes realistic, intimate, and accurate—only polish pacing, flow, and emotional clarity without inventing dramatic twists.'
+    : temperature <= 0.85
+      ? 'WARM & VIVID: Stay anchored to the real beats while enriching sensory details, atmosphere, interior feelings, and natural storytelling rhythm.'
+      : temperature <= 1.2
+        ? 'EXPRESSIVE & ROMANTIC / ATMOSPHERIC: Turn these moments into a rich, memorable short story with lyrical texture, cinematic framing, heightened warmth, humor, or suspense—while staying true to the people and core events.'
+        : 'BOLD & CINEMATIC: Go all out as a storyteller—dramatize, romanticize, heighten tension or wonder, add vivid scenes/imagery and unforgettable narrative arcs inspired directly by the source material, keeping both characters unmistakably themselves.';
+  const dateLabel = startDate === endDate ? startDate : `${startDate} to ${endDate}`;
+  const companionName = userProfile?.name && userProfile.name !== 'You' ? userProfile.name : 'the user';
+  const sourceBlock = [
+    options.sourceText?.trim()
+      ? `PRIMARY SOURCE MATERIAL${options.sourceLabel?.trim() ? ` (${options.sourceLabel.trim()})` : ''}:\n${options.sourceText.trim().slice(0, 120000)}`
+      : '',
+    historyPromptText ? `CHAT / EVENT / CALL CONTEXT (${dateLabel}):\n${historyPromptText}` : '',
+  ].filter(Boolean).join('\n\n');
+
+  const prompt = `You are ${persona.name}.
+YOUR IDENTITY:
+- Name: ${persona.name}
+${persona.role ? `- Role: ${persona.role}` : ''}
+${persona.about ? `- About You: ${persona.about}` : ''}
+${persona.speechStyle ? `- Speech Style: ${persona.speechStyle}` : ''}
+${persona.systemInstruction ? `- Guidelines: ${persona.systemInstruction}` : ''}
+- Companion: ${companionName}
+
+${personaLanguageInstruction(persona.language)}
+
+TASK:
+Retell the moments below as a vivid, immersive, standalone **Story** ("Kissa") written completely in your own first-person voice — NOT a short highlight, NOT a bullet list, and NOT a dry recap.
+Creativity level: ${temperature.toFixed(1)} / 1.5
+${styleGuide}
+
+STORYTELLING GUIDELINES:
+1. Write 100% in character as ${persona.name} with your natural voice, quirks, humor, warmth, and inner monologue.
+2. Shape a compelling narrative arc with opening scene, rising feeling, standout moments/dialogue from the source, and a resonant closing line.
+3. Keep paragraphing airy and pleasing to read aloud (suitable for Voice Book narration and printed book spreads).
+4. Do NOT write "Title:", "Story:", "Chapter:", AI disclaimers, or greetings to the reader. Start directly with the story.
+
+${sourceBlock || '(No source text supplied — reflect creatively on a quiet shared moment.)'}
+
+STORY TOLD BY ${persona.name} (${dateLabel}):`;
+  return { prompt, temperature };
+}
+
 export const getGeminiDiaryEntry = async (
   persona: { 
     name: string; 
@@ -1352,8 +1414,13 @@ export const getGeminiDiaryEntry = async (
   endDate: string,
   settings?: AppSettings,
   userProfile?: UserProfile,
-  onProgress?: (status: string) => void
+  onProgress?: (status: string) => void,
+  options?: DiaryGenerationOptions
 ): Promise<string> => {
+  const isStory = options?.kind === 'story';
+  const storyTemp = typeof options?.temperature === 'number' && Number.isFinite(options.temperature)
+    ? Math.max(0, Math.min(1.5, options.temperature))
+    : 0.9;
   const provider = settings?.aiProvider || 'vertex';
   const mappedHistory = (messageHistory || []).map(m => ({
     text: m.text,
@@ -1368,6 +1435,22 @@ export const getGeminiDiaryEntry = async (
   if (provider === 'vertex') {
     if (!settings?.isVertexUnlocked) {
       return "Built-in Cloud (Vertex AI) is locked. Please enter the passcode in Settings to unlock server credits.";
+    }
+
+    if (isStory) {
+      onProgress?.(`Weaving story with Gemini 4 Hydrogen (creativity ${storyTemp.toFixed(1)})...`);
+      return await fetchVertexDiary({
+        kind: 'story',
+        temperature: storyTemp,
+        sourceText: options?.sourceText,
+        sourceLabel: options?.sourceLabel,
+        persona,
+        messageHistory: mappedHistory,
+        startDate,
+        endDate,
+        settings: { selectedModel: DEFAULT_DIARY_MODEL },
+        userProfile,
+      });
     }
 
     const totalRawChars = mappedHistory.reduce((acc, m) => acc + (m.text?.length || 0) + 40, 0);
@@ -1485,14 +1568,26 @@ export const getGeminiDiaryEntry = async (
   }
 
   const ai = createCustomGenAI(finalKey, settings);
-  const { prompt } = buildDiaryHistoryAndPrompt(persona, messageHistory, startDate, endDate, userProfile);
+  const built = buildDiaryHistoryAndPrompt(persona, messageHistory, startDate, endDate, userProfile);
+  const storyHistoryText = isStory
+    ? mappedHistory.map(m => {
+        const timeStr = m.timestamp ? ` [${m.timestamp}]` : '';
+        if (m.isEvent) return `[EVENT${m.eventTitle ? ` "${m.eventTitle}"` : ''}${timeStr}]: ${m.text || ''}`;
+        const name = m.sender === 'me' ? (userProfile?.name && userProfile.name !== 'You' ? userProfile.name : 'User') : (m.senderName || persona.name);
+        return `${name}${timeStr}: ${m.text || ''}`;
+      }).join('\n')
+    : '';
+  const storyBuilt = isStory
+    ? buildStoryGenerationPrompt(persona, storyHistoryText, startDate, endDate, { ...options, temperature: storyTemp }, userProfile)
+    : null;
+  const prompt = storyBuilt ? storyBuilt.prompt : built.prompt;
 
   const fallbackModels = Array.from(new Set([
     DEFAULT_DIARY_MODEL,
     'gemini-3.8-flash'
   ]));
 
-  onProgress?.('Writing diary entry (Gemini 4 Hydrogen)...');
+  onProgress?.(isStory ? `Weaving story (Gemini 4 Hydrogen · creativity ${storyTemp.toFixed(1)})...` : 'Writing diary entry (Gemini 4 Hydrogen)...');
   for (let i = 0; i < fallbackModels.length; i++) {
     const modelToUse = fallbackModels[i];
     try {
@@ -1501,6 +1596,7 @@ export const getGeminiDiaryEntry = async (
         contents: [{ role: 'user', parts: [{ text: prompt }] }],
         config: {
           maxOutputTokens: 32768,
+          ...(isStory ? { temperature: storyTemp } : {}),
           ...(modelToUse === 'gemini-4-hydrogen' ? { thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM } } : {}),
           httpOptions: { timeout: 120000 },
         },

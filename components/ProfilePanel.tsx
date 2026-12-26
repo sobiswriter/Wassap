@@ -1309,7 +1309,7 @@ export const ProfilePanel: React.FC<ProfilePanelProps> = ({
           </div>
         )}
 
-        {/* Dedicated Persona Active Memory (2-Day Working Scene & Active Notes — separate from Memory Bubbles) */}
+        {/* Dedicated Persona Active Memory (3-Day Working Scene & Active Notes — separate from Memory Bubbles) */}
         <div className="mt-2 app-panel shadow-sm border-b app-border">
           <div
             className="px-6 py-4 flex items-center justify-between cursor-pointer hover:bg-black/5 transition-colors"
@@ -1317,7 +1317,7 @@ export const ProfilePanel: React.FC<ProfilePanelProps> = ({
           >
             <div className="flex items-center gap-3">
               <Clock size={20} className="text-secondary" />
-              <h4 className="text-[calc(var(--msg-font-size)+0.5px)] text-primary font-medium">Sentience: Active Memory (2-Day)</h4>
+              <h4 className="text-[calc(var(--msg-font-size)+0.5px)] text-primary font-medium">Sentience: Active Memory (3-Day)</h4>
             </div>
             {showSessionMemory ? <ChevronDown size={20} className="text-secondary" /> : <ChevronRight size={20} className="text-secondary" />}
           </div>

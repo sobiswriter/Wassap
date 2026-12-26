@@ -25,6 +25,7 @@ export const DIARY_ENTRY_TYPE_LABELS: Record<DiaryEntryType, string> = {
   diary: 'Diary',
   recollection: 'Recollection',
   chronicle: 'Chronicle',
+  story: 'Story',
   call: 'Call Summary',
   custom: 'Custom',
   capsule: 'Time Capsule',
@@ -351,11 +352,12 @@ export function groupDiaryEntries(entries: MemoryBubble[], mode: 'month' | 'chap
   return loose ? [...list, loose] : list;
 }
 
-export type DiaryEntryFilter = 'all' | 'diaries' | 'recollections' | 'chronicles' | 'calls' | 'capsules' | 'narrated' | 'favorites' | 'bookmarked';
+export type DiaryEntryFilter = 'all' | 'diaries' | 'stories' | 'recollections' | 'chronicles' | 'calls' | 'capsules' | 'narrated' | 'favorites' | 'bookmarked';
 
 export const DIARY_ENTRY_FILTERS: Array<{ id: DiaryEntryFilter; label: string }> = [
   { id: 'all', label: 'All' },
   { id: 'diaries', label: 'Diaries' },
+  { id: 'stories', label: 'Stories' },
   { id: 'recollections', label: 'Recollections' },
   { id: 'chronicles', label: 'Chronicles' },
   { id: 'calls', label: 'Calls' },
@@ -369,6 +371,7 @@ export function matchesDiaryFilter(entry: MemoryBubble, filter: DiaryEntryFilter
   const type = classifyDiaryEntry(entry);
   switch (filter) {
     case 'diaries': return type === 'diary' || type === 'custom';
+    case 'stories': return type === 'story';
     case 'recollections': return type === 'recollection';
     case 'chronicles': return type === 'chronicle';
     case 'calls': return type === 'call';
@@ -838,7 +841,19 @@ export function toDiaryGenerationHistory(messages: Message[]) {
     const isSticker = Boolean(m.isSticker);
     const isGif = Boolean(m.isGif || m.attachment?.isGif);
 
-    if (hasVoice) {
+    if (m.call) {
+      const outcomeLabel = m.call.outcome === 'failed'
+        ? `failed${m.call.failureReason ? `: ${m.call.failureReason}` : ''}`
+        : m.call.outcome === 'cancelled'
+          ? 'cancelled'
+          : `${Math.round(m.call.duration || 0)}s`;
+      const callBody = m.call.summary
+        ? m.call.summary
+        : m.call.transcript?.length
+          ? m.call.transcript.slice(0, 40).map(t => `${t.speaker === 'me' ? 'User' : (m.senderName || 'Persona')}: ${t.text}`).join(' / ')
+          : '';
+      text = `[VOICE CALL RECORD (${outcomeLabel})]: ${callBody || '(no transcript saved)'}`;
+    } else if (hasVoice) {
       const durationStr = m.voiceDuration ? `${Math.floor(m.voiceDuration / 60)}:${String(Math.floor(m.voiceDuration % 60)).padStart(2, '0')}` : '';
       text = `[Voice Note${durationStr ? ` (${durationStr})` : ''}]: "${text || '(spoken audio message)'}"`;
     } else if (hasVideo) {
