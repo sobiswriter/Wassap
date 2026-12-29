@@ -13,6 +13,15 @@ import {
   buildFallbackMovieBeatSheet,
   parseMovieBeatSheetJson,
 } from '../utils/movieWatch';
+import {
+  TRIP_WRAPUP_MAX_PHOTOS_PER_CALL,
+  TRIP_WRAPUP_THUMB_MAX_DIM,
+  TRIP_WRAPUP_THUMB_QUALITY,
+  buildTripDiaryPrompt,
+  chunkTripPhotos,
+  type TripPhotoInput,
+} from '../utils/tripWrapUp';
+import type { TripRecord } from '../types';
 import { buildStoryOptionsPromptBlock, sanitizeStoryOptions } from '../utils/storyOptions';
 import {
   downscaleReferenceImageDataUrl,
@@ -3458,5 +3467,122 @@ export async function generateMovieBeatSheet(params: {
   } catch (err: any) {
     return { beatSheet: fallback, usedFallback: true, error: describeCustomKeyError(err, isVertexPlatformApiKey(finalKey)) };
   }
+}
+
+export async function generateTripDiaryEntry(params: {
+  persona: {
+    name: string;
+    role?: string;
+    language?: string;
+    speechStyle?: string;
+    about?: string;
+    systemInstruction?: string;
+    humaneSettings?: HumaneSettings;
+  };
+  companionName?: string;
+  trip: Pick<TripRecord, 'title' | 'location' | 'startDate' | 'endDate' | 'notes'>;
+  userNotes?: string;
+  photos: TripPhotoInput[];
+  temperature?: number;
+  settings?: AppSettings;
+}): Promise<{ ok: boolean; text?: string; chunksProcessed: number; error?: string }> {
+  const settings = params.settings;
+  const provider = settings?.aiProvider || 'vertex';
+  // On Vercel Hobby, downscale thumbnails to 640px JPEG q=0.72 and cap at 10 photos/request
+  const chunkSize = provider === 'vertex' ? TRIP_WRAPUP_MAX_PHOTOS_PER_CALL : 16;
+  const batches = params.photos.length > 0 ? chunkTripPhotos(params.photos, chunkSize) : [[]];
+  const segments: string[] = [];
+  let rollingSummary = '';
+
+  const compressForRequest = async (photo: TripPhotoInput) => {
+    const scaled =
+      provider === 'vertex'
+        ? await downscaleReferenceImageDataUrl(photo.dataUrl, TRIP_WRAPUP_THUMB_MAX_DIM, TRIP_WRAPUP_THUMB_QUALITY)
+        : await downscaleReferenceImageDataUrl(photo.dataUrl, 960, 0.8);
+    const m = scaled.match(/^data:(image\/[^;]+);base64,(.+)$/is);
+    if (!m) return null;
+    return { mimeType: m[1], base64: m[2], caption: photo.caption };
+  };
+
+  for (let i = 0; i < batches.length; i++) {
+    const batch = batches[i];
+    const packedPhotos = (await Promise.all(batch.map(compressForRequest))).filter(
+      (x): x is { mimeType: string; base64: string; caption: string | undefined } => Boolean(x)
+    );
+    const prompt = buildTripDiaryPrompt({
+      personaName: params.persona.name,
+      companionName: params.companionName,
+      trip: params.trip,
+      userNotes: params.userNotes,
+      photoCaptions: packedPhotos.map((p) => p.caption),
+      segmentIndex: i,
+      totalSegments: batches.length,
+      priorSummary: rollingSummary || undefined,
+    });
+
+    if (provider === 'vertex') {
+      if (!settings?.isVertexUnlocked) {
+        return { ok: false, chunksProcessed: i, error: 'Unlock Built-in Cloud or add an API key in Settings.' };
+      }
+      try {
+        const res = await fetchWithTimeout('/api/gemini/diary', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            kind: 'trip',
+            tripPrompt: prompt,
+            tripPhotos: packedPhotos,
+            temperature: params.temperature,
+            persona: params.persona,
+            messageHistory: [],
+            startDate: params.trip.startDate,
+            endDate: params.trip.endDate,
+          }),
+          timeoutMs: 56000,
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data?.text) {
+          return { ok: false, chunksProcessed: i, error: data?.error || 'Could not generate trip diary.' };
+        }
+        segments.push(String(data.text).trim());
+        rollingSummary = String(data.text).trim().slice(0, 900);
+      } catch (err: any) {
+        return { ok: false, chunksProcessed: i, error: err?.message || 'Trip diary request failed.' };
+      }
+    } else {
+      const finalKey = settings?.apiKey?.trim() || (import.meta as any).env?.VITE_GEMINI_API_KEY;
+      if (!finalKey) {
+        return { ok: false, chunksProcessed: i, error: 'Missing API key in Settings.' };
+      }
+      try {
+        const ai = createCustomGenAI(finalKey, settings);
+        const parts: any[] = packedPhotos.map((p) => ({
+          inlineData: { mimeType: p.mimeType, data: p.base64 },
+        }));
+        parts.push({ text: prompt });
+        const response = await ai.models.generateContent({
+          model: 'gemini-4-hydrogen',
+          contents: [{ role: 'user', parts }],
+          config: {
+            systemInstruction: `${personaLanguageInstruction(params.persona.language)}\nWrite an authentic, deeply personal first-person Trip Diary entry.`,
+            maxOutputTokens: 16384,
+            ...(typeof params.temperature === 'number' ? { temperature: Math.max(0, Math.min(1.5, params.temperature)) } : {}),
+          },
+        });
+        const text = response?.text?.trim();
+        if (!text) return { ok: false, chunksProcessed: i, error: 'Empty response from model.' };
+        segments.push(text);
+        rollingSummary = text.slice(0, 900);
+      } catch (err: any) {
+        return { ok: false, chunksProcessed: i, error: describeCustomKeyError(err, isVertexPlatformApiKey(finalKey)) };
+      }
+    }
+  }
+
+  return {
+    ok: true,
+    text: segments.join('\n\n'),
+    chunksProcessed: batches.length,
+  };
 }
 

@@ -26,6 +26,7 @@ export const DIARY_ENTRY_TYPE_LABELS: Record<DiaryEntryType, string> = {
   recollection: 'Recollection',
   chronicle: 'Chronicle',
   story: 'Story',
+  trip: 'Trip',
   call: 'Call Summary',
   custom: 'Custom',
   capsule: 'Time Capsule',
@@ -352,12 +353,13 @@ export function groupDiaryEntries(entries: MemoryBubble[], mode: 'month' | 'chap
   return loose ? [...list, loose] : list;
 }
 
-export type DiaryEntryFilter = 'all' | 'diaries' | 'stories' | 'recollections' | 'chronicles' | 'calls' | 'capsules' | 'narrated' | 'favorites' | 'bookmarked';
+export type DiaryEntryFilter = 'all' | 'diaries' | 'stories' | 'trips' | 'recollections' | 'chronicles' | 'calls' | 'capsules' | 'narrated' | 'favorites' | 'bookmarked';
 
 export const DIARY_ENTRY_FILTERS: Array<{ id: DiaryEntryFilter; label: string }> = [
   { id: 'all', label: 'All' },
   { id: 'diaries', label: 'Diaries' },
   { id: 'stories', label: 'Stories' },
+  { id: 'trips', label: 'Trips' },
   { id: 'recollections', label: 'Recollections' },
   { id: 'chronicles', label: 'Chronicles' },
   { id: 'calls', label: 'Calls' },
@@ -372,6 +374,7 @@ export function matchesDiaryFilter(entry: MemoryBubble, filter: DiaryEntryFilter
   switch (filter) {
     case 'diaries': return type === 'diary' || type === 'custom';
     case 'stories': return type === 'story';
+    case 'trips': return type === 'trip';
     case 'recollections': return type === 'recollection';
     case 'chronicles': return type === 'chronicle';
     case 'calls': return type === 'call';

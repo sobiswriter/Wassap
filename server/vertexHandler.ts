@@ -61,7 +61,9 @@ export interface ChatPayload {
 }
 
 export interface DiaryPayload {
-  kind?: 'call-summary' | 'session-memory' | 'yesterday-review' | 'passive-consolidation' | 'story';
+  kind?: 'call-summary' | 'session-memory' | 'yesterday-review' | 'passive-consolidation' | 'story' | 'trip';
+  tripPrompt?: string;
+  tripPhotos?: Array<{ base64: string; mimeType?: string; caption?: string }>;
   temperature?: number;
   sourceText?: string;
   sourceLabel?: string;
@@ -1075,6 +1077,50 @@ export async function handleVertexDiary(payload: DiaryPayload): Promise<{ ok: bo
   const { persona, messageHistory, startDate, endDate, settings, userProfile, kind, sessionMemory, rolledOverFrom, existingPermaMemories, activeDigest, dismissedPermaKeys } = payload;
   const ai = getVertexClient();
   const companionName = userProfile?.name && userProfile.name !== 'You' ? userProfile.name : 'the user';
+
+  if (kind === 'trip' && payload.tripPrompt) {
+    const parts: any[] = [];
+    for (const ph of (payload.tripPhotos || []).slice(0, 12)) {
+      const cleaned = String(ph?.base64 || '').replace(/^data:[^;]+;base64,/i, '').trim();
+      if (cleaned) {
+        parts.push({ inlineData: { mimeType: ph?.mimeType || 'image/jpeg', data: cleaned } });
+      }
+    }
+    parts.push({ text: String(payload.tripPrompt).slice(0, 12000) });
+    const langInstruction = personaLanguageInstruction(payload.storyOptions?.language || persona.language);
+    const models = ['gemini-4-hydrogen', 'gemini-3.8-flash'];
+    let lastError: any = null;
+    for (let i = 0; i < models.length; i++) {
+      const modelToUse = models[i];
+      const budgetMs = i === 0 ? 38000 : 14000;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const timeoutPromise = new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error(`Trip diary (${modelToUse}) timed out`)), budgetMs);
+        });
+        const response = await Promise.race([
+          ai.models.generateContent({
+            model: modelToUse,
+            contents: [{ role: 'user', parts }],
+            config: {
+              systemInstruction: `${langInstruction}\nWrite an authentic, deeply personal first-person Trip Diary entry.`,
+              maxOutputTokens: 16384,
+              ...(typeof payload.temperature === 'number' ? { temperature: Math.max(0, Math.min(1.5, payload.temperature)) } : {}),
+            },
+          }),
+          timeoutPromise,
+        ]);
+        const text = response?.text?.trim();
+        if (text) return { ok: true, text };
+      } catch (err: any) {
+        lastError = err;
+        console.warn(`[Vertex Trip Diary] ${modelToUse} failed:`, err?.message || err);
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    }
+    return { ok: false, error: lastError?.message || 'Could not write trip diary.' };
+  }
 
   if (kind === 'session-memory' && sessionMemory) {
     const prompt = buildSessionMemoryExtractorPrompt({

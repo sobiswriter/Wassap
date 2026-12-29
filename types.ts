@@ -52,6 +52,7 @@ export type DiaryEntryType =
   | 'recollection'
   | 'chronicle'
   | 'story'
+  | 'trip'
   | 'call'
   | 'custom'
   | 'capsule';

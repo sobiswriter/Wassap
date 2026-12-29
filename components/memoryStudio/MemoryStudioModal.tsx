@@ -1,14 +1,17 @@
 import React, { useState } from 'react';
 import { X, Sparkles, Image as ImageIcon, Compass, Sliders } from 'lucide-react';
-import type { Chat, StudioMoment, TripRecord } from '../../types';
+import type { AppSettings, Chat, MemoryBubble, StudioMoment, TripRecord, UserProfile } from '../../types';
 import { MomentsTab, type UnifiedMomentItem } from './MomentsTab';
 import { TripsTab } from './TripsTab';
 import { PhotoEditorCanvas } from './PhotoEditorCanvas';
+import { TripWrapUpModal } from './TripWrapUpModal';
 
 export type MemoryStudioTab = 'moments' | 'trips' | 'editor';
 
 interface MemoryStudioModalProps {
   chats: Chat[];
+  user: UserProfile;
+  settings: AppSettings;
   studioMoments: StudioMoment[];
   trips: TripRecord[];
   dismissedTripKeys: string[];
@@ -28,10 +31,14 @@ interface MemoryStudioModalProps {
   onDeleteTrip: (tripId: string) => void;
   onDismissDetectedTrip: (sourceKey: string) => void;
   onAddRawFiles: (files: FileList) => Promise<void>;
+  onSaveTripDiary: (chatId: string, entry: MemoryBubble, trip: TripRecord) => void;
+  onOpenDiaryEntry: (chatId: string, entryId: string) => void;
 }
 
 export const MemoryStudioModal: React.FC<MemoryStudioModalProps> = ({
   chats,
+  user,
+  settings,
   studioMoments,
   trips,
   dismissedTripKeys,
@@ -51,8 +58,11 @@ export const MemoryStudioModal: React.FC<MemoryStudioModalProps> = ({
   onDeleteTrip,
   onDismissDetectedTrip,
   onAddRawFiles,
+  onSaveTripDiary,
+  onOpenDiaryEntry,
 }) => {
   const [tab, setTab] = useState<MemoryStudioTab>(initialTab);
+  const [wrapUpTrip, setWrapUpTrip] = useState<TripRecord | null>(null);
   const [editorUrl, setEditorUrl] = useState<string | undefined>(initialEditorUrl);
   const [editorLabel, setEditorLabel] = useState<string>(initialEditorLabel || '');
   const [editorCaption, setEditorCaption] = useState<string>(initialEditorCaption || '');
@@ -174,6 +184,7 @@ export const MemoryStudioModal: React.FC<MemoryStudioModalProps> = ({
                 location: trip.location,
               })
             }
+            onWrapUpTrip={(trip) => setWrapUpTrip(trip)}
           />
         )}
 
@@ -217,6 +228,22 @@ export const MemoryStudioModal: React.FC<MemoryStudioModalProps> = ({
           />
         )}
       </div>
+
+      {wrapUpTrip && (
+        <TripWrapUpModal
+          trip={wrapUpTrip}
+          chats={chats}
+          user={user}
+          settings={settings}
+          studioMoments={studioMoments}
+          onClose={() => setWrapUpTrip(null)}
+          onSaveTripDiary={onSaveTripDiary}
+          onOpenDiaryEntry={(chatId, entryId) => {
+            setWrapUpTrip(null);
+            onOpenDiaryEntry(chatId, entryId);
+          }}
+        />
+      )}
     </div>
   );
 };

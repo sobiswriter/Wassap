@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { MapPin, Calendar, Plus, Trash2, Sparkles, Check, X, Compass } from 'lucide-react';
+import { MapPin, Calendar, Plus, Trash2, Sparkles, Check, X, Compass, BookOpen } from 'lucide-react';
 import type { Chat, StudioMoment, TripRecord } from '../../types';
 import { discoverTripsFromAppData } from '../../utils/tripDiscovery';
 
@@ -12,6 +12,7 @@ interface TripsTabProps {
   onDeleteTrip: (tripId: string) => void;
   onDismissDetected: (sourceKey: string) => void;
   onOpenCuratorForTrip: (trip: TripRecord) => void;
+  onWrapUpTrip?: (trip: TripRecord) => void;
 }
 
 export const TripsTab: React.FC<TripsTabProps> = ({
@@ -23,6 +24,7 @@ export const TripsTab: React.FC<TripsTabProps> = ({
   onDeleteTrip,
   onDismissDetected,
   onOpenCuratorForTrip,
+  onWrapUpTrip,
 }) => {
   const [creating, setCreating] = useState(false);
   const [title, setTitle] = useState('');
@@ -160,7 +162,7 @@ export const TripsTab: React.FC<TripsTabProps> = ({
                   </button>
                 </div>
                 {trip.notes && <p className="text-[12px] text-secondary line-clamp-2">{trip.notes}</p>}
-                <div className="flex items-center gap-2 pt-0.5">
+                <div className="flex flex-wrap items-center gap-2 pt-0.5">
                   <button
                     type="button"
                     onClick={() => onOpenCuratorForTrip(trip)}
@@ -168,6 +170,15 @@ export const TripsTab: React.FC<TripsTabProps> = ({
                   >
                     <Sparkles size={12} /> Curate photos
                   </button>
+                  {onWrapUpTrip && (
+                    <button
+                      type="button"
+                      onClick={() => onWrapUpTrip(trip)}
+                      className="px-3 py-1.5 rounded-xl border app-border text-primary text-[11px] font-semibold flex items-center gap-1 cursor-pointer hover:bg-black/5 dark:hover:bg-white/5"
+                    >
+                      <BookOpen size={12} /> Wrap Up Diary
+                    </button>
+                  )}
                   <span className="text-[10px] text-secondary ml-auto">
                     {trip.source === 'planned' ? 'With Me' : trip.source === 'detected' ? 'From chat' : 'Manual'}
                   </span>

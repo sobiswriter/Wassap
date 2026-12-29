@@ -2101,6 +2101,13 @@ span.diary-voice-play { cursor: default; opacity: 0.7; }
   font-style: italic;
   letter-spacing: 0.08em;
 }
+.diary-type-badge[data-entry-type="trip"],
+.diary-toc-badge[data-entry-type="trip"] {
+  background: color-mix(in srgb, #00a884 15%, transparent);
+  border: 1px solid color-mix(in srgb, #00a884 48%, transparent);
+  color: var(--diary-accent-ink);
+  letter-spacing: 0.09em;
+}
 .diary-story-controls { display: flex; flex-direction: column; gap: 12px; margin-bottom: 12px; }
 .diary-creativity-panel {
   display: flex;

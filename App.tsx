@@ -45,6 +45,7 @@ import {
   formatWatchTimestamp,
   getWatchElapsedSec,
 } from './utils/movieWatch';
+import { buildTripSavedMemoryTile } from './utils/tripWrapUp';
 import {
   buildActivityContextPrompt,
   buildActivityEndMemoryTile,
@@ -5846,6 +5847,8 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
           {memoryStudioState && (
             <MemoryStudioModal
               chats={chats}
+              user={user}
+              settings={settings}
               studioMoments={studioMoments}
               trips={trips}
               dismissedTripKeys={dismissedTripKeys}
@@ -5871,6 +5874,30 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
               onDeleteTrip={handleDeleteTrip}
               onDismissDetectedTrip={handleDismissDetectedTrip}
               onAddRawFiles={handleAddRawStudioFiles}
+              onSaveTripDiary={(chatId, entry, trip) => {
+                const todayKey = getAppDateKey(settingsRef.current);
+                const tile = buildTripSavedMemoryTile(trip, entry.photoMoments?.length || 0);
+                commitChatUpdate(prev => prev.map(c => {
+                  if (c.id !== chatId) return c;
+                  const existingBubbles = Array.isArray(c.memoryBubbles) ? c.memoryBubbles : [];
+                  const existingSm = c.sessionMemory || { todayDate: todayKey, currentLocation: '', currentCompany: '', todayTimeline: [] };
+                  const baseTimeline = Array.isArray(existingSm.todayTimeline) ? existingSm.todayTimeline : [];
+                  return {
+                    ...c,
+                    memoryBubbles: [entry, ...existingBubbles],
+                    sessionMemory: {
+                      ...existingSm,
+                      todayDate: existingSm.todayDate || todayKey,
+                      todayTimeline: [...baseTimeline, tile].slice(-25),
+                      updatedAt: new Date().toISOString(),
+                    },
+                  };
+                }));
+              }}
+              onOpenDiaryEntry={(chatId, entryId) => {
+                setMemoryStudioState(null);
+                setDiaryStudio({ origin: 'profile', chatId, intent: { type: 'read', bubbleId: entryId } });
+              }}
             />
           )}
           {curatorRequest && (() => {
