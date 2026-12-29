@@ -5,6 +5,9 @@ import type { IncomingMessage, ServerResponse } from 'http';
 import { 
   handleVertexChat, 
   handleVertexAudioTranscribe,
+  handleVertexActivityBlueprint,
+  handleVertexCuratorSuggest,
+  handleVertexMovieBeatSheet,
   handleVertexDiary, 
   handleVertexTTS, 
   handleVertexImageSynthesis, 
@@ -87,6 +90,36 @@ export async function handleGeminiApiMiddleware(
         const result = await handleVertexAudioTranscribe(payload);
         if (result.ok) {
           sendJson(res, 200, { ok: true, transcript: result.transcript, model: result.model });
+        } else {
+          sendJson(res, 500, { ok: false, error: result.error });
+        }
+        return;
+      }
+
+      if (payload?.action === 'activity-blueprint') {
+        const result = await handleVertexActivityBlueprint(payload);
+        if (result.ok) {
+          sendJson(res, 200, { ok: true, rawText: result.rawText, grounded: result.grounded, model: result.model });
+        } else {
+          sendJson(res, 500, { ok: false, error: result.error });
+        }
+        return;
+      }
+
+      if (payload?.action === 'curator-suggest') {
+        const result = await handleVertexCuratorSuggest(payload);
+        if (result.ok) {
+          sendJson(res, 200, { ok: true, rawText: result.rawText, model: result.model });
+        } else {
+          sendJson(res, 500, { ok: false, error: result.error });
+        }
+        return;
+      }
+
+      if (payload?.action === 'movie-beatsheet') {
+        const result = await handleVertexMovieBeatSheet(payload);
+        if (result.ok) {
+          sendJson(res, 200, { ok: true, rawText: result.rawText, grounded: result.grounded, model: result.model });
         } else {
           sendJson(res, 500, { ok: false, error: result.error });
         }

@@ -1,6 +1,6 @@
 
 import React, { useState, useRef, useEffect } from 'react';
-import { Search, Plus, MoreVertical, Users, UserPlus, Camera, ScanLine, MessageSquarePlus, X, SendHorizontal, ExternalLink, QrCode, Settings, Mic, User, CalendarDays, Archive, ArchiveRestore, ArrowLeft, Pin, PinOff, Check } from 'lucide-react';
+import { Search, Plus, MoreVertical, Users, UserPlus, Camera, ScanLine, MessageSquarePlus, X, SendHorizontal, ExternalLink, QrCode, Settings, Mic, User, CalendarDays, Archive, ArchiveRestore, ArrowLeft, Pin, PinOff, Check, Images } from 'lucide-react';
 import { Chat, FilterType } from '../types';
 import { compressImage } from '../utils/imageCompressor';
 import { triggerHaptic } from '../utils/haptics';
@@ -17,6 +17,7 @@ interface ChatListProps {
   onOpenSettings?: () => void;
   onProfileClick?: () => void;
   onCalendarClick?: () => void;
+  onMemoryStudioClick?: () => void;
   onSendPhotoToChat?: (chatId: string, fileData: string, caption?: string) => void;
   onMetaAIClick?: () => void;
   isMobile?: boolean;
@@ -106,6 +107,7 @@ export const ChatList: React.FC<ChatListProps> = ({
   onOpenSettings,
   onProfileClick,
   onCalendarClick,
+  onMemoryStudioClick,
   onSendPhotoToChat,
   onMetaAIClick, 
   isMobile,
@@ -287,6 +289,7 @@ export const ChatList: React.FC<ChatListProps> = ({
                  </button>
                  {onProfileClick && <button onClick={() => { onProfileClick(); setShowMobileMenu(false); }} className="w-full text-left px-4 py-3 text-sm text-primary flex items-center gap-3 hover:bg-black/5 dark:hover:bg-white/5"><User size={18} className="text-secondary" />Your profile</button>}
                  {onCalendarClick && <button onClick={() => { onCalendarClick(); setShowMobileMenu(false); }} className="w-full text-left px-4 py-3 text-sm text-primary flex items-center gap-3 hover:bg-black/5 dark:hover:bg-white/5"><CalendarDays size={18} className="text-secondary" />Calendar notes</button>}
+                 {onMemoryStudioClick && <button onClick={() => { onMemoryStudioClick(); setShowMobileMenu(false); }} className="w-full text-left px-4 py-3 text-sm text-primary flex items-center gap-3 hover:bg-black/5 dark:hover:bg-white/5"><Images size={18} className="text-[#21c063]" />Memory Studio</button>}
                  {onOpenSettings && (
                    <button
                      onClick={() => { onOpenSettings(); setShowMobileMenu(false); }}
@@ -324,6 +327,14 @@ export const ChatList: React.FC<ChatListProps> = ({
                 >
                   <Users size={18} className="text-secondary" /> New Group
                 </button>
+                {onMemoryStudioClick && (
+                  <button
+                    onClick={() => { onMemoryStudioClick(); setShowMenu(false); }}
+                    className="w-full text-left px-4 py-3 text-[length:var(--msg-font-size)] text-primary hover:bg-black/5 flex items-center gap-3 transition-colors"
+                  >
+                    <Images size={18} className="text-[#21c063]" /> Memory Studio
+                  </button>
+                )}
               </div>
             )}
           </div>

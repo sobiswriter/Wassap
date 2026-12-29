@@ -1,6 +1,6 @@
 
 import React, { useState, useRef, useEffect } from 'react';
-import { Smile, SendHorizontal, Image as ImageIcon, FileText, X, Paperclip, Camera, MapPin, User, Headphones, BarChart, Calendar, Sparkles, Mic, Square, Sticker, Trash2, Check, Volume2 } from 'lucide-react';
+import { Smile, SendHorizontal, Image as ImageIcon, FileText, X, Paperclip, Camera, MapPin, Compass, Headphones, Gamepad2, Calendar, Sparkles, Mic, Square, Sticker, Trash2, Check, Volume2, Wand2 } from 'lucide-react';
 import { FileAttachment, Message, AppSettings, PendingAtcReference } from '../types';
 import { getMedia } from '../utils/storage';
 import { compressImage } from '../utils/imageCompressor';
@@ -31,6 +31,11 @@ interface MessageInputProps {
   pendingAtcReference?: PendingAtcReference;
   onClearPendingAtc?: () => void;
   onUserTypingActivity?: (chatId: string) => void;
+  onOpenWithMe?: () => void;
+  onOpenGames?: () => void;
+  onOpenCurator?: () => void;
+  hasActiveActivity?: boolean;
+  hasActiveGame?: boolean;
 }
 
 export interface MediaPreviewState {
@@ -51,7 +56,7 @@ const WhatsAppMicIcon = ({ size = 20, className = '' }) => (
   </svg>
 );
 
-export const MessageInput: React.FC<MessageInputProps> = ({ onSendMessage, activeChatId, chatName, replyingTo, onCancelReply, settings, onUpdateSettings, onOpenSettings, pendingAtcReference, onClearPendingAtc, onUserTypingActivity }) => {
+export const MessageInput: React.FC<MessageInputProps> = ({ onSendMessage, activeChatId, chatName, replyingTo, onCancelReply, settings, onUpdateSettings, onOpenSettings, pendingAtcReference, onClearPendingAtc, onUserTypingActivity, onOpenWithMe, onOpenGames, onOpenCurator, hasActiveActivity, hasActiveGame }) => {
   const [text, setText] = useState('');
   const [pendingAtcThumb, setPendingAtcThumb] = useState('');
   const [showEmojiPicker, setShowEmojiPicker] = useState(false);
@@ -1504,15 +1509,19 @@ export const MessageInput: React.FC<MessageInputProps> = ({ onSendMessage, activ
                 <span className="text-[12px] font-normal text-primary text-center">Location</span>
               </button>
 
-              {/* Contact */}
-              <button type="button" className="flex flex-col items-center gap-1.5 cursor-pointer group rounded-xl py-1 touch-card" onClick={() => {
-                setShowAttachmentMenu(false);
-                onSendMessage('👤 Shared Contact Card');
-              }}>
-                <div className="attachment-icon flex items-center justify-center">
-                  <User size={26} strokeWidth={2} />
+              {/* With Me (replaces static Contact text stub) */}
+              <button
+                type="button"
+                className="flex flex-col items-center gap-1.5 cursor-pointer group rounded-xl py-1 touch-card"
+                onClick={() => {
+                  setShowAttachmentMenu(false);
+                  onOpenWithMe?.();
+                }}
+              >
+                <div className={`attachment-icon flex items-center justify-center ${hasActiveActivity ? 'ring-2 ring-[#21c063] text-[#21c063]' : ''}`}>
+                  <Compass size={26} strokeWidth={2} />
                 </div>
-                <span className="text-[12px] font-normal text-primary text-center">Contact text</span>
+                <span className="text-[12px] font-normal text-primary text-center">With Me</span>
               </button>
 
               {/* Document */}
@@ -1531,16 +1540,19 @@ export const MessageInput: React.FC<MessageInputProps> = ({ onSendMessage, activ
                 <span className="text-[12px] font-normal text-primary text-center">Audio</span>
               </button>
 
-              {/* Poll */}
-              <button type="button" className="flex flex-col items-center gap-1.5 cursor-pointer group rounded-xl py-1 touch-card" onClick={() => {
-                setShowAttachmentMenu(false);
-                setText('📊 Poll: ');
-                inputRef.current?.focus();
-              }}>
-                <div className="attachment-icon flex items-center justify-center">
-                  <BarChart size={26} strokeWidth={2.4} />
+              {/* Games (replaces static Poll text stub) */}
+              <button
+                type="button"
+                className="flex flex-col items-center gap-1.5 cursor-pointer group rounded-xl py-1 touch-card"
+                onClick={() => {
+                  setShowAttachmentMenu(false);
+                  onOpenGames?.();
+                }}
+              >
+                <div className={`attachment-icon flex items-center justify-center ${hasActiveGame ? 'ring-2 ring-[#21c063] text-[#21c063]' : ''}`}>
+                  <Gamepad2 size={26} strokeWidth={2} />
                 </div>
-                <span className="text-[12px] font-normal text-primary text-center">Poll text</span>
+                <span className="text-[12px] font-normal text-primary text-center">Games</span>
               </button>
 
               {/* Event */}
@@ -1570,6 +1582,23 @@ export const MessageInput: React.FC<MessageInputProps> = ({ onSendMessage, activ
                 </div>
                 <span className="text-[12px] font-normal text-primary text-center">AI Images</span>
               </button>
+
+              {/* Photo Curator (fills 12th slot for clean 4x3 mobile grid!) */}
+              {onOpenCurator && (
+                <button
+                  type="button"
+                  className="flex flex-col items-center gap-1.5 cursor-pointer group rounded-xl py-1 touch-card"
+                  onClick={() => {
+                    setShowAttachmentMenu(false);
+                    onOpenCurator();
+                  }}
+                >
+                  <div className="attachment-icon flex items-center justify-center">
+                    <Wand2 size={26} strokeWidth={2} />
+                  </div>
+                  <span className="text-[12px] font-normal text-primary text-center">Curator</span>
+                </button>
+              )}
 
               {/* System Audio for Voice Notes */}
               {onUpdateSettings && (

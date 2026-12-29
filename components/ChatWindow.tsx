@@ -1,6 +1,7 @@
 import React, { useRef, useEffect, useState, useMemo } from 'react';
-import { Search, MoreVertical, CheckCheck, Check, Clock, CircleAlert, Upload, Lock, X, Trash2, Info, Eraser, FileText, UserPlus, File, Download, ArrowLeft, User, CornerDownLeft, Copy, Save, Camera, Mic, ChevronDown, ChevronUp, Calendar, Star, Share2, Phone, Archive, ArchiveRestore, Maximize2, RotateCcw, BookmarkPlus, NotebookPen } from 'lucide-react';
-import { Chat, ClearChatMemoryOptions, MemoryBubble, Message, AppSettings, UserProfile, PermaMemoryCategory, PermaMemoryItem, PermaMemoryRecurrence } from '../types';
+import { Search, MoreVertical, CheckCheck, Check, Clock, CircleAlert, Upload, Lock, X, Trash2, Info, Eraser, FileText, UserPlus, File, Download, ArrowLeft, User, CornerDownLeft, Copy, Save, Camera, Mic, ChevronDown, ChevronUp, Calendar, Star, Share2, Phone, Archive, ArchiveRestore, Maximize2, RotateCcw, BookmarkPlus, NotebookPen, Compass, Gamepad2, Wand2, Film } from 'lucide-react';
+import { Chat, ClearChatMemoryOptions, MemoryBubble, Message, AppSettings, UserProfile, PermaMemoryCategory, PermaMemoryItem, PermaMemoryRecurrence, ActiveActivitySession, ActiveGameState, ActiveWatchSession } from '../types';
+import { ActiveSessionStrip } from './ActiveSessionStrip';
 import { ConfirmationModal } from './ConfirmationModal';
 import { ClearChatMemoryOptionsBox } from './ClearChatMemoryOptionsBox';
 import { formatChatDividerLabel, formatDateRangeLabel, getDaysBetween, getMessageDateKey, getMessageTimestampEpoch, isDateInRange, normalizeDateKey, resolveChatMessagesDates, getAppDateKey } from '../utils/dates';
@@ -46,6 +47,17 @@ interface ChatWindowProps {
   settings?: AppSettings;
   userProfile?: UserProfile;
   isMemorySyncing?: boolean;
+  onOpenWithMe?: () => void;
+  onOpenGames?: () => void;
+  onOpenCurator?: () => void;
+  onOpenWatch?: () => void;
+  onOpenTheater?: () => void;
+  onUpdateActivity?: (chatId: string, session: ActiveActivitySession) => void;
+  onEndActivity?: (chatId: string, session: ActiveActivitySession) => void;
+  onUpdateGame?: (chatId: string, game: ActiveGameState) => void;
+  onEndGame?: (chatId: string, game: ActiveGameState) => void;
+  onUpdateWatch?: (chatId: string, watch: ActiveWatchSession) => void;
+  onEndWatch?: (chatId: string, watch: ActiveWatchSession) => void;
 }
 
 const MEMBER_COLORS = ['#35a62e', '#e542a3', '#9141ac', '#dfa633', '#1d88e5'];
@@ -1360,6 +1372,17 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
   settings,
   userProfile,
   isMemorySyncing = false,
+  onOpenWithMe,
+  onOpenGames,
+  onOpenCurator,
+  onOpenWatch,
+  onOpenTheater,
+  onUpdateActivity,
+  onEndActivity,
+  onUpdateGame,
+  onEndGame,
+  onUpdateWatch,
+  onEndWatch,
 }) => {
   const scrollRef = useRef<HTMLDivElement>(null);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
@@ -2250,6 +2273,60 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
                   >
                     <Search size={18} className="text-secondary" /> Search messages
                   </button>
+                  {(onOpenWithMe || onOpenGames) && (
+                    <>
+                      <div className="h-[1px] app-border bg-border mx-2 my-1 opacity-50" />
+                      {onOpenWithMe && (
+                        <button
+                          type="button"
+                          onClick={() => { onOpenWithMe(); setShowMenu(false); }}
+                          className="w-full text-left px-4 py-3 text-[calc(var(--msg-font-size))] text-primary hover:bg-black/5 flex items-center justify-between gap-2 transition-colors"
+                        >
+                          <span className="flex items-center gap-3">
+                            <Compass size={18} className={chat.activeActivitySession ? 'text-[#21c063]' : 'text-secondary'} />
+                            With Me mode
+                          </span>
+                          {chat.activeActivitySession && <span className="w-2 h-2 rounded-full bg-[#21c063] shrink-0" />}
+                        </button>
+                      )}
+                      {onOpenGames && (
+                        <button
+                          type="button"
+                          onClick={() => { onOpenGames(); setShowMenu(false); }}
+                          className="w-full text-left px-4 py-3 text-[calc(var(--msg-font-size))] text-primary hover:bg-black/5 flex items-center justify-between gap-2 transition-colors"
+                        >
+                          <span className="flex items-center gap-3">
+                            <Gamepad2 size={18} className={chat.activeGameState ? 'text-[#21c063]' : 'text-secondary'} />
+                            Games
+                          </span>
+                          {chat.activeGameState && <span className="w-2 h-2 rounded-full bg-[#21c063] shrink-0" />}
+                        </button>
+                      )}
+                      {onOpenWatch && (
+                        <button
+                          type="button"
+                          onClick={() => { onOpenWatch(); setShowMenu(false); }}
+                          className="w-full text-left px-4 py-3 text-[calc(var(--msg-font-size))] text-primary hover:bg-black/5 flex items-center justify-between gap-2 transition-colors"
+                        >
+                          <span className="flex items-center gap-3">
+                            <Film size={18} className={chat.activeWatchSession ? 'text-purple-400' : 'text-secondary'} />
+                            Movie Watch
+                          </span>
+                          {chat.activeWatchSession && <span className="w-2 h-2 rounded-full bg-purple-400 shrink-0" />}
+                        </button>
+                      )}
+                      {onOpenCurator && (
+                        <button
+                          type="button"
+                          onClick={() => { onOpenCurator(); setShowMenu(false); }}
+                          className="w-full text-left px-4 py-3 text-[calc(var(--msg-font-size))] text-primary hover:bg-black/5 flex items-center gap-3 transition-colors"
+                        >
+                          <Wand2 size={18} className="text-secondary" />
+                          Photo Curator
+                        </button>
+                      )}
+                    </>
+                  )}
                   <div className="h-[1px] app-border bg-border mx-2 my-1 opacity-50" />
                   <button
                     onClick={() => { setShowClearModal(true); setShowMenu(false); }}
@@ -2296,6 +2373,25 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
             onClick={() => { setShowSearch(false); setSearchTerm(''); }}
           />
         </div>
+      )}
+
+      {(chat.activeActivitySession || chat.activeGameState || chat.activeWatchSession) && onUpdateActivity && onEndActivity && onUpdateGame && onEndGame && onOpenWithMe && onOpenGames && (
+        <ActiveSessionStrip
+          activity={chat.activeActivitySession}
+          game={chat.activeGameState}
+          watch={chat.activeWatchSession}
+          onUpdateActivity={(next) => onUpdateActivity(chat.id, next)}
+          onEndActivity={(session) => onEndActivity(chat.id, session)}
+          onOpenActivitySetup={onOpenWithMe}
+          onUpdateGame={(next) => onUpdateGame(chat.id, next)}
+          onEndGame={(game) => onEndGame(chat.id, game)}
+          onOpenGamesPicker={onOpenGames}
+          onOpenCurator={onOpenCurator}
+          onUpdateWatch={onUpdateWatch ? (next) => onUpdateWatch(chat.id, next) : undefined}
+          onEndWatch={onEndWatch ? (session) => onEndWatch(chat.id, session) : undefined}
+          onOpenWatchSetup={onOpenWatch}
+          onOpenTheater={onOpenTheater}
+        />
       )}
 
       <div 

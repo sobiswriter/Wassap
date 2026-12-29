@@ -164,5 +164,88 @@ export function parsePersonaBackup(raw: unknown): PersonaBackupData['persona'] {
     if (!object(atc) || typeof atc.createdAt !== 'string') return fail();
     fields(atc, ['mediaId', 'url', 'mimeType', 'caption', 'messageId'], 'string');
   }
+  if (data.activeActivitySession !== undefined) {
+    const act = data.activeActivitySession;
+    if (
+      !object(act) ||
+      typeof act.id !== 'string' ||
+      typeof act.presetId !== 'string' ||
+      !['cafe', 'walk', 'errands', 'trek', 'trip', 'home', 'study', 'custom'].includes(act.presetId) ||
+      typeof act.title !== 'string' ||
+      typeof act.vibe !== 'string' ||
+      !['chill', 'playful', 'curious', 'cozy', 'hype'].includes(act.vibe) ||
+      typeof act.startedAt !== 'string' ||
+      typeof act.stageIndex !== 'number' ||
+      !Number.isFinite(act.stageIndex) ||
+      !Array.isArray(act.stages) ||
+      act.stages.some((s: unknown) => typeof s !== 'string') ||
+      !Array.isArray(act.checklist) ||
+      typeof act.spatialSummary !== 'string' ||
+      !Array.isArray(act.localFlavor) ||
+      act.localFlavor.some((s: unknown) => typeof s !== 'string') ||
+      typeof act.updatedAt !== 'string'
+    ) {
+      return fail();
+    }
+    fields(act, ['location', 'notes'], 'string');
+    fields(act, ['grounded'], 'boolean');
+    if (act.coordinates !== undefined) {
+      if (!object(act.coordinates) || !Number.isFinite(act.coordinates.lat) || !Number.isFinite(act.coordinates.lng)) return fail();
+    }
+    for (const item of act.checklist) {
+      if (!object(item) || typeof item.id !== 'string' || typeof item.text !== 'string' || typeof item.done !== 'boolean') return fail();
+    }
+  }
+  if (data.activeGameState !== undefined) {
+    const game = data.activeGameState;
+    if (
+      !object(game) ||
+      typeof game.id !== 'string' ||
+      typeof game.gameType !== 'string' ||
+      !['20-questions', 'truth-or-dare', 'trivia', 'story-builder', 'word-chain'].includes(game.gameType) ||
+      typeof game.round !== 'number' ||
+      !Number.isFinite(game.round) ||
+      typeof game.startedAt !== 'string' ||
+      typeof game.updatedAt !== 'string'
+    ) {
+      return fail();
+    }
+    fields(game, ['topic'], 'string');
+    if (game.starterRole !== undefined && !['persona', 'user'].includes(game.starterRole)) return fail();
+  }
+  if (data.activeWatchSession !== undefined) {
+    const ws = data.activeWatchSession;
+    if (
+      !object(ws) ||
+      typeof ws.id !== 'string' ||
+      typeof ws.title !== 'string' ||
+      typeof ws.startedAt !== 'string' ||
+      !Number.isFinite(ws.baseElapsedSec) ||
+      typeof ws.running !== 'boolean' ||
+      !Number.isFinite(ws.runtimeSec) ||
+      !['manual', 'quiet', 'normal', 'chatty'].includes(ws.pacing) ||
+      typeof ws.whisperMode !== 'boolean' ||
+      !Array.isArray(ws.beats) ||
+      typeof ws.updatedAt !== 'string'
+    ) {
+      return fail();
+    }
+    fields(ws, ['episode', 'lastMood'], 'string');
+    fields(ws, ['grounded'], 'boolean');
+    for (const b of ws.beats) {
+      if (!object(b) || typeof b.id !== 'string' || !Number.isFinite(b.atSec) || typeof b.label !== 'string' || typeof b.spoilerSafeCue !== 'string') {
+        return fail();
+      }
+    }
+  }
+  if (data.wardrobePresets !== undefined) {
+    if (!Array.isArray(data.wardrobePresets)) return fail();
+    for (const preset of data.wardrobePresets) {
+      if (!object(preset) || typeof preset.id !== 'string' || typeof preset.name !== 'string' || typeof preset.createdAt !== 'string') {
+        return fail();
+      }
+      fields(preset, ['description', 'refMediaId', 'refUrl', 'updatedAt'], 'string');
+    }
+  }
   return data as PersonaBackupData['persona'];
 }

@@ -1,0 +1,228 @@
+import type { CuratorSuggestion } from '../types';
+
+export const CURATOR_MAX_REFS = 4;
+
+export type CuratorRefRole = 'scene' | 'persona' | 'chain' | 'outfit' | 'extra';
+
+export interface CuratorRefSlot {
+  role: CuratorRefRole;
+  dataUrl: string;
+  label?: string;
+}
+
+/**
+ * Strictly assemble up to 4 reference images with the real user photo anchored at [Image 1].
+ * - If includePersona is false, returns only [scene] (persona is never added unless opted in).
+ * - From Shot #2 onward, chainPreviousImage is prioritized beside the persona avatar lock so
+ *   face, hair, outfit, and vibe stay consistent across consecutive shots in a batch.
+ */
+export function buildCuratorReferenceStack(input: {
+  sceneImage: string;
+  personaAvatar?: string;
+  chainPreviousImage?: string;
+  outfitImage?: string;
+  extraImage?: string;
+  includePersona: boolean;
+  chainEnabled?: boolean;
+}): CuratorRefSlot[] {
+  const slots: CuratorRefSlot[] = [];
+  if (input.sceneImage?.trim()) {
+    slots.push({ role: 'scene', dataUrl: input.sceneImage.trim(), label: 'Real user photo anchor' });
+  }
+  if (!input.includePersona) {
+    return slots.slice(0, CURATOR_MAX_REFS);
+  }
+  if (input.personaAvatar?.trim()) {
+    slots.push({ role: 'persona', dataUrl: input.personaAvatar.trim(), label: 'Persona identity lock' });
+  }
+  if (input.chainEnabled !== false && input.chainPreviousImage?.trim()) {
+    slots.push({
+      role: 'chain',
+      dataUrl: input.chainPreviousImage.trim(),
+      label: 'Previous curated shot continuity',
+    });
+  }
+  if (input.outfitImage?.trim() && slots.length < CURATOR_MAX_REFS) {
+    slots.push({
+      role: 'outfit',
+      dataUrl: input.outfitImage.trim(),
+      label: 'Outfit reference',
+    });
+  }
+  if (input.extraImage?.trim() && slots.length < CURATOR_MAX_REFS) {
+    slots.push({
+      role: 'extra',
+      dataUrl: input.extraImage.trim(),
+      label: 'Extra context reference',
+    });
+  }
+  return slots.slice(0, CURATOR_MAX_REFS);
+}
+
+/**
+ * Build a crisp Nano Banana 3 compositing prompt anchored to [Image 1] real smartphone photo.
+ */
+export function buildCuratorPrompt(input: {
+  personaName: string;
+  slots: CuratorRefSlot[];
+  userInFrame: boolean;
+  placementText?: string;
+  outfitText?: string;
+  lightingMood?: string;
+  caption?: string;
+  location?: string;
+}): string {
+  const name = input.personaName?.trim() || 'the persona';
+  const sceneIdx = input.slots.findIndex((s) => s.role === 'scene') + 1;
+  const personaIdx = input.slots.findIndex((s) => s.role === 'persona') + 1;
+  const chainIdx = input.slots.findIndex((s) => s.role === 'chain') + 1;
+  const outfitIdx = input.slots.findIndex((s) => s.role === 'outfit') + 1;
+  const extraIdx = input.slots.findIndex((s) => s.role === 'extra') + 1;
+
+  const lines: string[] = [
+    `Edit and composite [Image ${sceneIdx || 1}] into one natural, unedited candid smartphone photograph.`,
+    `REAL-PHOTO ANCHOR [Image ${sceneIdx || 1}]: Keep the exact real location, perspective, lens distortion, camera grain, ambient color temperature, background objects, and shadows from [Image ${sceneIdx || 1}] intact. Do NOT repaint it into polished stock photography or studio lighting.`,
+  ];
+
+  if (input.userInFrame) {
+    lines.push(
+      `USER ALREADY IN FRAME (CRITICAL): Preserve the existing person(s) already visible in [Image ${sceneIdx || 1}] completely unchanged — exact same face, expression, skin tone, hair, pose, clothing, and position. Do NOT replace, morph, beautify, or duplicate them. Naturally place ${name} beside or slightly behind them sharing the exact same lighting, shadow falloff, and camera depth of field.`
+    );
+  } else {
+    lines.push(
+      `SUBJECT INTEGRATION: Place ${name} naturally into the real scene from [Image ${sceneIdx || 1}] with believable scale, grounded contact shadows on floor/surfaces, matching rim light, and candid relaxed posture — like a real friend took the photo on a phone.`
+    );
+  }
+
+  if (personaIdx > 0) {
+    lines.push(
+      `IDENTITY LOCK [Image ${personaIdx}]: ${name}'s face, facial proportions, eyes, eyebrows, smile, skin tone, and hair identity MUST strictly match [Image ${personaIdx}].`
+    );
+  }
+
+  if (chainIdx > 0) {
+    const outfitClause = outfitIdx > 0
+      ? `however prioritize the outfit/garments shown in [Image ${outfitIdx}] if different.`
+      : `keep the EXACT same outfit, hairstyle, jewelry, bag, and consistent appearance as [Image ${chainIdx}] so consecutive trip photos belong to the same outing — capture a fresh natural pose/angle matching [Image ${sceneIdx || 1}] rather than copy-pasting [Image ${chainIdx}]'s pose.`;
+    lines.push(
+      `CONTINUITY LOCK [Image ${chainIdx}]: This is a consecutive shot from the same outing; ${outfitClause}`
+    );
+  }
+
+  if (outfitIdx > 0) {
+    lines.push(
+      `OUTFIT REFERENCE [Image ${outfitIdx}]: Dress ${name} in the exact clothing/styling shown in [Image ${outfitIdx}] (adapted naturally to pose, creases, and lighting in [Image ${sceneIdx || 1}]).`
+    );
+  } else if (input.outfitText?.trim()) {
+    lines.push(`OUTFIT: Dress ${name} in ${input.outfitText.trim()}.`);
+  }
+
+  if (extraIdx > 0) {
+    lines.push(
+      `EXTRA CONTEXT [Image ${extraIdx}]: Incorporate the visual detail, prop, or vibe from [Image ${extraIdx}] organically where appropriate.`
+    );
+  }
+
+  if (input.placementText?.trim()) {
+    lines.push(`PLACEMENT & POSE: ${input.placementText.trim()}.`);
+  }
+  if (input.lightingMood?.trim()) {
+    lines.push(`LIGHTING & COLOR MATCH: ${input.lightingMood.trim()}.`);
+  }
+  if (input.location?.trim()) {
+    lines.push(`LOCATION CONTEXT: ${input.location.trim()}.`);
+  }
+  if (input.caption?.trim()) {
+    lines.push(`MOMENT VIBE: ${input.caption.trim()}.`);
+  }
+
+  lines.push(
+    `AMATEUR PHONE REALISM: Keep realistic unretouched skin pores, stray hairs, natural fabric wrinkles, mild lens grain, and subtle uneven natural light. Avoid glossy AI smoothing, plastic skin, excessive bokeh, or floating/cutout edges.`
+  );
+
+  return lines.join('\n');
+}
+
+export function buildFallbackCuratorSuggestion(
+  personaName: string,
+  userInFrameGuess = false,
+  location?: string
+): CuratorSuggestion {
+  const place = location?.trim() || 'this spot';
+  return {
+    personAlreadyInFrame: userInFrameGuess,
+    lightingMood: 'Natural ambient light matching the scene',
+    cameraAngle: 'Handheld eye-level phone framing',
+    suggestedPlacement: userInFrameGuess
+      ? 'Standing right beside you with a relaxed candid smile'
+      : 'Framed naturally slightly off-center, looking toward the camera',
+    suggestedOutfit: 'Effortless casual outfit matching the weather and vibe',
+    suggestedCaption: location?.trim() ? `Saved moment from ${location.trim()}` : 'One to keep',
+    personaNote: userInFrameGuess
+      ? `Ooh keep that exact framing — put me right next to you smiling like we totally nailed the shot at ${place}.`
+      : `That spot looks so good! Drop me right into ${place} in something comfy and candid.`,
+    mood: 'warm',
+  };
+}
+
+export function parseCuratorSuggestionJson(
+  rawText: string,
+  fallback: CuratorSuggestion
+): CuratorSuggestion {
+  const text = String(rawText || '').trim();
+  if (!text) return fallback;
+  const fenced = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const candidate = fenced ? fenced[1].trim() : text;
+  const first = candidate.indexOf('{');
+  const last = candidate.lastIndexOf('}');
+  if (first === -1 || last <= first) return fallback;
+  const clean = (v: unknown, max: number, fb: string) => {
+    const s = String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
+    return s || fb;
+  };
+  try {
+    const parsed = JSON.parse(candidate.slice(first, last + 1));
+    if (!parsed || typeof parsed !== 'object') return fallback;
+    return {
+      personAlreadyInFrame:
+        typeof (parsed as any).personAlreadyInFrame === 'boolean'
+          ? (parsed as any).personAlreadyInFrame
+          : fallback.personAlreadyInFrame,
+      lightingMood: clean((parsed as any).lightingMood, 140, fallback.lightingMood),
+      cameraAngle: clean((parsed as any).cameraAngle, 120, fallback.cameraAngle),
+      suggestedPlacement: clean((parsed as any).suggestedPlacement, 200, fallback.suggestedPlacement),
+      suggestedOutfit: clean((parsed as any).suggestedOutfit, 180, fallback.suggestedOutfit),
+      suggestedCaption: clean((parsed as any).suggestedCaption, 140, fallback.suggestedCaption),
+      personaNote: clean((parsed as any).personaNote, 260, fallback.personaNote),
+      mood: clean((parsed as any).mood, 30, fallback.mood),
+    };
+  } catch {
+    return fallback;
+  }
+}
+
+export function buildCuratorPrePassPrompt(input: {
+  personaName: string;
+  personaRole?: string;
+  speechStyle?: string;
+  location?: string;
+  previousOutfit?: string;
+}): string {
+  return [
+    `Inspect the uploaded photo and help plan a realistic, tasteful memory photo curation for ${input.personaName}${input.personaRole ? ` (${input.personaRole})` : ''}.`,
+    input.speechStyle ? `Persona voice style for "personaNote": ${input.speechStyle}` : '',
+    input.location ? `Location hint: ${input.location}` : '',
+    input.previousOutfit ? `Outfit from previous shot in this trip (keep consistent if same outing!): ${input.previousOutfit}` : '',
+    `Analyze carefully:`,
+    `1. Is a real human person already prominently visible in the photo (selfie/portrait)? Set personAlreadyInFrame true if so, false if empty scenery/place/food/room.`,
+    `2. Describe actual lighting mood and camera angle briefly so a compositing model matches them.`,
+    `3. Suggest a natural placement & pose for ${input.personaName} (beside/slightly behind if personAlreadyInFrame is true).`,
+    `4. Suggest a realistic outfit fitting the setting/weather (or matching previousOutfit if provided).`,
+    `5. Suggest a short natural caption.`,
+    `6. Write "personaNote" in FIRST PERSON as ${input.personaName} reacting warmly and telling the user how she'd pose/dress/fit into this shot (1-2 casual sentences, zero AI talk).`,
+    `Return ONLY strict JSON (no markdown fences):`,
+    `{"personAlreadyInFrame":false,"lightingMood":"...","cameraAngle":"...","suggestedPlacement":"...","suggestedOutfit":"...","suggestedCaption":"...","personaNote":"...","mood":"warm"}`,
+  ]
+    .filter(Boolean)
+    .join('\n');
+}

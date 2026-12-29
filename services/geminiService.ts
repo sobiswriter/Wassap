@@ -1,7 +1,18 @@
 import { personaLanguageInstruction } from '../utils/personaLanguage';
 import { ThinkingLevel } from "@google/genai";
 import { createCustomGenAI, describeCustomKeyError, isVertexPlatformApiKey, normalizeVertexCustomLocation, sanitizeVertexProjectId } from '../utils/customGeminiClient';
-import { UserProfile, AppSettings, HumaneSettings, MemoryBubble, PersonaVoiceSettings, SessionMemoryState, LastGeneratedImageContext, PermaMemoryItem, StoryGenerationOptions } from "../types";
+import { UserProfile, AppSettings, HumaneSettings, MemoryBubble, PersonaVoiceSettings, SessionMemoryState, LastGeneratedImageContext, PermaMemoryItem, StoryGenerationOptions, ActivityPresetId, ActivitySpatialBlueprint, ActivityVibeId, CuratorSuggestion } from "../types";
+import { buildFallbackActivityBlueprint, parseActivityBlueprintJson } from '../utils/activityMode';
+import {
+  buildCuratorPrePassPrompt,
+  buildFallbackCuratorSuggestion,
+  parseCuratorSuggestionJson,
+  type CuratorRefSlot,
+} from '../utils/photoCurator';
+import {
+  buildFallbackMovieBeatSheet,
+  parseMovieBeatSheetJson,
+} from '../utils/movieWatch';
 import { buildStoryOptionsPromptBlock, sanitizeStoryOptions } from '../utils/storyOptions';
 import {
   downscaleReferenceImageDataUrl,
@@ -898,8 +909,18 @@ export const getGeminiResponse = async (
       if (durable) throw new Error('CLOUD_LOCKED');
       return "Built-in Cloud (Vertex AI) is locked. Please enter the passcode in Settings to unlock server credits, or switch to Custom API Key.";
     }
+    const sanitizedResponder = {
+      name: responder.name,
+      role: responder.role,
+      language: responder.language,
+      speechStyle: responder.speechStyle,
+      about: responder.about,
+      systemInstruction: responder.systemInstruction,
+      timeAwarenessEnabled: responder.timeAwarenessEnabled,
+      humaneSettings: responder.humaneSettings,
+    };
     return await fetchVertexChat({
-      responder,
+      responder: sanitizedResponder,
       messageHistory: sanitizeHistoryForVertex(messageHistory),
       userProfile,
       groupContext,
@@ -3064,5 +3085,378 @@ You are ${persona.name}. The user asked you to send a photo ('${userPrompt}'), b
     "Ugh, low battery warning just closed my camera app haha, one sec!"
   ];
   return excuses[Math.floor(Math.random() * excuses.length)];
+}
+
+export async function generateActivityBlueprint(params: {
+  presetId: ActivityPresetId;
+  title?: string;
+  location?: string;
+  coordinates?: { lat: number; lng: number };
+  vibe?: ActivityVibeId;
+  notes?: string;
+  personaName?: string;
+  personaRole?: string;
+  language?: string;
+  useSearchGrounding?: boolean;
+  settings?: AppSettings;
+}): Promise<{ blueprint: ActivitySpatialBlueprint; usedFallback: boolean; error?: string }> {
+  const fallback = buildFallbackActivityBlueprint(params.presetId, params.location, params.title);
+  const settings = params.settings;
+  const provider = settings?.aiProvider || 'vertex';
+  const wantGrounding = Boolean(params.useSearchGrounding && (params.location?.trim() || params.coordinates));
+
+  if (provider === 'vertex') {
+    if (!settings?.isVertexUnlocked) {
+      return { blueprint: fallback, usedFallback: true };
+    }
+    try {
+      const res = await fetchWithTimeout(
+        '/api/gemini/generate',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'activity-blueprint',
+            presetId: params.presetId,
+            title: params.title,
+            location: params.location,
+            coordinates: params.coordinates,
+            vibe: params.vibe,
+            notes: params.notes,
+            personaName: params.personaName,
+            personaRole: params.personaRole,
+            language: params.language,
+            forceSearchGrounding: wantGrounding,
+          }),
+          timeoutMs: 24000,
+        }
+      );
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data?.rawText) {
+        const parsed = parseActivityBlueprintJson(
+          String(data.rawText),
+          fallback,
+          data.grounded ? 'ai-grounded' : 'ai',
+          Boolean(data.grounded)
+        );
+        return { blueprint: parsed, usedFallback: parsed === fallback };
+      }
+      return { blueprint: fallback, usedFallback: true, error: data?.error };
+    } catch (err: any) {
+      return { blueprint: fallback, usedFallback: true, error: err?.message };
+    }
+  }
+
+  const finalKey = settings?.apiKey?.trim() || (import.meta as any).env?.VITE_GEMINI_API_KEY;
+  if (!finalKey) {
+    return { blueprint: fallback, usedFallback: true };
+  }
+  try {
+    const ai = createCustomGenAI(finalKey, settings);
+    const coordsText = params.coordinates
+      ? `${params.coordinates.lat.toFixed(3)}, ${params.coordinates.lng.toFixed(3)}`
+      : '';
+    const prompt = [
+      `Create a compact, practical spatial blueprint for a shared "With Me" outing/activity between the user and ${params.personaName || 'their companion'}${params.personaRole ? ` (${params.personaRole})` : ''}.`,
+      `Activity: ${params.title || params.presetId}`,
+      params.location?.trim() ? `Location: ${params.location.trim()}` : 'Location: unspecified',
+      coordsText ? `Approx coordinates: ${coordsText}` : '',
+      `Vibe: ${params.vibe || 'chill'}`,
+      params.notes?.trim() ? `Extra note: ${params.notes.trim()}` : '',
+      wantGrounding ? 'Use Google Search to ground real local vibe, landmarks, food specialties, or atmosphere cues.' : '',
+      `Return ONLY strict JSON (no markdown fences): {"settingSummary":"1-2 sentences","localFlavor":["3-5 concise cues"],"stages":["4-5 short stages"],"checklist":["4-5 concise spots/items"]}`,
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    const attempts = wantGrounding ? [true, false] : [false];
+    for (const grounded of attempts) {
+      try {
+        const config: any = {
+          systemInstruction: `${personaLanguageInstruction(params.language)}\nOutput strictly valid JSON matching the schema.`,
+          temperature: 0.6,
+          maxOutputTokens: 1024,
+        };
+        if (grounded) config.tools = [{ googleSearch: {} }];
+        else config.responseMimeType = 'application/json';
+        const response = await ai.models.generateContent({
+          model: 'gemini-3.8-flash',
+          contents: [{ role: 'user', parts: [{ text: prompt }] }],
+          config,
+        });
+        const text = response?.text?.trim();
+        if (text) {
+          const usedGrounding =
+            grounded &&
+            Boolean(
+              (response as any)?.candidates?.[0]?.groundingMetadata?.webSearchQueries?.length ||
+                (response as any)?.candidates?.[0]?.groundingMetadata?.groundingChunks?.length
+            );
+          const parsed = parseActivityBlueprintJson(
+            text,
+            fallback,
+            usedGrounding ? 'ai-grounded' : 'ai',
+            usedGrounding
+          );
+          return { blueprint: parsed, usedFallback: parsed === fallback };
+        }
+      } catch {
+        // Retry without grounding or fall back to preset
+      }
+    }
+    return { blueprint: fallback, usedFallback: true };
+  } catch (err: any) {
+    return { blueprint: fallback, usedFallback: true, error: describeCustomKeyError(err, isVertexPlatformApiKey(finalKey)) };
+  }
+}
+
+export async function suggestPhotoCuration(params: {
+  imageDataUrl: string;
+  personaName: string;
+  personaRole?: string;
+  speechStyle?: string;
+  language?: string;
+  location?: string;
+  previousOutfit?: string;
+  settings?: AppSettings;
+}): Promise<{ suggestion: CuratorSuggestion; usedFallback: boolean; error?: string }> {
+  const fallback = buildFallbackCuratorSuggestion(params.personaName, false, params.location);
+  const settings = params.settings;
+  const provider = settings?.aiProvider || 'vertex';
+  const compressed = await downscaleReferenceImageDataUrl(params.imageDataUrl, 768, 0.78);
+  const mimeMatch = compressed.match(/^data:(image\/[^;]+);base64,/i);
+  const mimeType = mimeMatch?.[1] || 'image/jpeg';
+
+  if (provider === 'vertex') {
+    if (!settings?.isVertexUnlocked) return { suggestion: fallback, usedFallback: true };
+    try {
+      const res = await fetchWithTimeout('/api/gemini/generate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'curator-suggest',
+          image: compressed,
+          mimeType,
+          personaName: params.personaName,
+          personaRole: params.personaRole,
+          speechStyle: params.speechStyle,
+          language: params.language,
+          location: params.location,
+          previousOutfit: params.previousOutfit,
+        }),
+        timeoutMs: 24000,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data?.rawText) {
+        const parsed = parseCuratorSuggestionJson(String(data.rawText), fallback);
+        return { suggestion: parsed, usedFallback: false };
+      }
+      return { suggestion: fallback, usedFallback: true, error: data?.error };
+    } catch (err: any) {
+      return { suggestion: fallback, usedFallback: true, error: err?.message };
+    }
+  }
+
+  const finalKey = settings?.apiKey?.trim() || (import.meta as any).env?.VITE_GEMINI_API_KEY;
+  if (!finalKey) return { suggestion: fallback, usedFallback: true };
+  try {
+    const ai = createCustomGenAI(finalKey, settings);
+    const bare = compressed.replace(/^data:image\/[^;]+;base64,/i, '');
+    const prompt = buildCuratorPrePassPrompt({
+      personaName: params.personaName,
+      personaRole: params.personaRole,
+      speechStyle: params.speechStyle,
+      location: params.location,
+      previousOutfit: params.previousOutfit,
+    });
+    const res = await ai.models.generateContent({
+      model: 'gemini-3.8-flash',
+      contents: [{ role: 'user', parts: [{ inlineData: { mimeType, data: bare } }, { text: prompt }] }],
+      config: {
+        systemInstruction: `${personaLanguageInstruction(params.language)}\nOutput strictly valid JSON matching the requested schema.`,
+        temperature: 0.65,
+        maxOutputTokens: 768,
+        responseMimeType: 'application/json',
+      },
+    });
+    const text = res?.text?.trim();
+    if (text) return { suggestion: parseCuratorSuggestionJson(text, fallback), usedFallback: false };
+    return { suggestion: fallback, usedFallback: true };
+  } catch (err: any) {
+    return { suggestion: fallback, usedFallback: true, error: describeCustomKeyError(err, isVertexPlatformApiKey(finalKey)) };
+  }
+}
+
+export async function generateCuratedMomentImage(params: {
+  refs: CuratorRefSlot[];
+  prompt: string;
+  aspectRatio?: '1:1' | '3:4' | '4:3' | '4:5' | '9:16' | '16:9';
+  imageModel?: string;
+  personaName?: string;
+  settings?: AppSettings;
+}): Promise<{ ok: boolean; imageData?: string; blocked?: boolean; error?: string }> {
+  const settings = params.settings;
+  const provider = settings?.aiProvider || 'vertex';
+  const model = normalizeImageModel(params.imageModel || settings?.selectedImageModel || DEFAULT_IMAGE_MODEL);
+
+  // Compress each reference down cleanly so up to 4 images stay comfortably inside Vercel's 4.5 MB cap
+  const packedRefs: Array<{ base64: string; mimeType: string }> = [];
+  for (const ref of params.refs.slice(0, 4)) {
+    const scaled = await downscaleReferenceImageDataUrl(ref.dataUrl, 768, 0.8);
+    const mimeMatch = scaled.match(/^data:(image\/[^;]+);base64,(.+)$/is);
+    if (mimeMatch) {
+      packedRefs.push({ mimeType: mimeMatch[1], base64: mimeMatch[2] });
+    }
+  }
+  if (packedRefs.length === 0) {
+    return { ok: false, error: 'Missing photo reference.' };
+  }
+
+  if (provider === 'vertex') {
+    if (!settings?.isVertexUnlocked) {
+      return { ok: false, error: 'Unlock Built-in Cloud or add an API key in Settings to generate curated photos.' };
+    }
+    try {
+      const res = await fetchWithTimeout('/api/gemini/image-generate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          curatorMode: true,
+          curatorPrompt: params.prompt,
+          curatorRefs: packedRefs,
+          curatorAspectRatio: params.aspectRatio || '3:4',
+          model,
+          action_and_setting: params.prompt.slice(0, 240),
+          personaName: params.personaName,
+        }),
+        timeoutMs: 55000,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data?.imageData) {
+        return { ok: true, imageData: data.imageData };
+      }
+      return { ok: false, blocked: Boolean(data?.blocked), error: data?.error || 'Could not curate photo.' };
+    } catch (err: any) {
+      return { ok: false, error: err?.message || 'Image curation failed.' };
+    }
+  }
+
+  const finalKey = settings?.apiKey?.trim() || (import.meta as any).env?.VITE_GEMINI_API_KEY;
+  if (!finalKey) return { ok: false, error: 'Missing API key in Settings.' };
+  try {
+    const ai = createCustomGenAI(finalKey, settings);
+    const parts: any[] = packedRefs.map((r) => ({ inlineData: { mimeType: r.mimeType, data: r.base64 } }));
+    parts.push({ text: params.prompt });
+    const aspectRatio = params.aspectRatio || '3:4';
+    const response = await ai.models.generateContent({
+      model,
+      contents: [{ role: 'user', parts }],
+      config: {
+        responseModalities: ['IMAGE'],
+        aspectRatio,
+        imageConfig: {
+          aspectRatio,
+          ...(model === 'gemini-nano-banana-3' ? { imageSize: '1K' } : {}),
+        },
+      } as any,
+    });
+    const candidate = response.candidates?.[0];
+    if (candidate?.finishReason === 'SAFETY') {
+      return { ok: false, blocked: true, error: 'Blocked by safety filter.' };
+    }
+    const imgPart =
+      candidate?.content?.parts?.find((p: any) => !p.thought && p.inlineData?.data) ||
+      candidate?.content?.parts?.find((p: any) => p.inlineData?.data);
+    if (imgPart?.inlineData?.data) {
+      const mime = imgPart.inlineData.mimeType || 'image/jpeg';
+      return { ok: true, imageData: `data:${mime};base64,${imgPart.inlineData.data}` };
+    }
+    return { ok: false, error: 'No image returned.' };
+  } catch (err: any) {
+    return { ok: false, error: describeCustomKeyError(err, isVertexPlatformApiKey(finalKey)) };
+  }
+}
+
+export async function generateMovieBeatSheet(params: {
+  title: string;
+  episode?: string;
+  language?: string;
+  useSearchGrounding?: boolean;
+  settings?: AppSettings;
+}): Promise<{ beatSheet: ReturnType<typeof buildFallbackMovieBeatSheet>; usedFallback: boolean; error?: string }> {
+  const fallback = buildFallbackMovieBeatSheet(params.title);
+  const settings = params.settings;
+  const provider = settings?.aiProvider || 'vertex';
+  const wantGrounding = params.useSearchGrounding !== false;
+
+  if (provider === 'vertex') {
+    if (!settings?.isVertexUnlocked) return { beatSheet: fallback, usedFallback: true };
+    try {
+      const res = await fetchWithTimeout('/api/gemini/generate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'movie-beatsheet',
+          title: params.title,
+          episode: params.episode,
+          language: params.language,
+          forceSearchGrounding: wantGrounding,
+        }),
+        timeoutMs: 26000,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data?.rawText) {
+        const parsed = parseMovieBeatSheetJson(String(data.rawText), fallback, Boolean(data.grounded));
+        return { beatSheet: parsed, usedFallback: parsed === fallback };
+      }
+      return { beatSheet: fallback, usedFallback: true, error: data?.error };
+    } catch (err: any) {
+      return { beatSheet: fallback, usedFallback: true, error: err?.message };
+    }
+  }
+
+  const finalKey = settings?.apiKey?.trim() || (import.meta as any).env?.VITE_GEMINI_API_KEY;
+  if (!finalKey) return { beatSheet: fallback, usedFallback: true };
+  try {
+    const ai = createCustomGenAI(finalKey, settings);
+    const prompt = [
+      `Build an accurate, chronological, SPOILER-SAFE watch-along beat sheet for "${params.title}"${params.episode ? ` (${params.episode})` : ''}.`,
+      wantGrounding ? 'Use Google Search to confirm the real runtime and approximate scene/act timestamps.' : '',
+      `Include 6 to 10 beats spread across the runtime. Return ONLY strict JSON: {"runtimeSec":7200,"beats":[{"atSec":600,"label":"...","mood":"curious","spoilerSafeCue":"...","reactionHint":"...","importance":2}]}`,
+    ]
+      .filter(Boolean)
+      .join('\n');
+    const attempts = wantGrounding ? [true, false] : [false];
+    for (const grounded of attempts) {
+      try {
+        const config: any = {
+          systemInstruction: `${personaLanguageInstruction(params.language)}\nOutput strictly valid JSON matching the requested schema.`,
+          temperature: 0.4,
+          maxOutputTokens: 2048,
+        };
+        if (grounded) config.tools = [{ googleSearch: {} }];
+        else config.responseMimeType = 'application/json';
+        const res = await ai.models.generateContent({
+          model: 'gemini-3.8-flash',
+          contents: [{ role: 'user', parts: [{ text: prompt }] }],
+          config,
+        });
+        const text = res?.text?.trim();
+        if (text) {
+          const usedGrounding =
+            grounded &&
+            Boolean(
+              (res as any)?.candidates?.[0]?.groundingMetadata?.webSearchQueries?.length ||
+                (res as any)?.candidates?.[0]?.groundingMetadata?.groundingChunks?.length
+            );
+          const parsed = parseMovieBeatSheetJson(text, fallback, usedGrounding);
+          return { beatSheet: parsed, usedFallback: parsed === fallback };
+        }
+      } catch {}
+    }
+    return { beatSheet: fallback, usedFallback: true };
+  } catch (err: any) {
+    return { beatSheet: fallback, usedFallback: true, error: describeCustomKeyError(err, isVertexPlatformApiKey(finalKey)) };
+  }
 }
 

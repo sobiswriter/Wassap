@@ -1,0 +1,791 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  X,
+  Upload,
+  Sparkles,
+  Loader2,
+  Link2,
+  Unlink2,
+  Sliders,
+  Send,
+  Volume2,
+  Plus,
+  Trash2,
+  ChevronDown,
+  ChevronUp,
+  Check,
+  Bookmark,
+} from 'lucide-react';
+import type {
+  AppSettings,
+  Chat,
+  CuratorSuggestion,
+  StudioMoment,
+  WardrobePreset,
+} from '../types';
+import {
+  buildCuratorPrompt,
+  buildCuratorReferenceStack,
+} from '../utils/photoCurator';
+import {
+  generateCuratedMomentImage,
+  generateGeminiVoiceNote,
+  resolveAvatarBase64,
+  suggestPhotoCuration,
+} from '../services/geminiService';
+import { getMedia, saveMedia } from '../utils/storage';
+import { getAppDateKey } from '../utils/dates';
+import { compressImage } from '../utils/imageCompressor';
+
+interface QueuedShot {
+  id: string;
+  originalUrl: string;
+  resultUrl?: string;
+  caption: string;
+  placementText: string;
+  lightingMood: string;
+  userInFrame: boolean;
+  includePersona: boolean;
+  suggestion?: CuratorSuggestion;
+  status: 'idle' | 'suggesting' | 'generating' | 'done' | 'error';
+  error?: string;
+  voicePreviewUrl?: string;
+}
+
+interface PhotoCuratorModalProps {
+  chat: Chat;
+  settings: AppSettings;
+  initialImageUrl?: string;
+  initialTripId?: string;
+  initialLocation?: string;
+  onClose: () => void;
+  onSaveStudioMoment: (moment: StudioMoment, dataUrl: string) => Promise<void>;
+  onSendToChat: (dataUrl: string, caption?: string) => void;
+  onOpenEditor: (dataUrl: string, label?: string, caption?: string, location?: string) => void;
+  onUpdateWardrobePresets: (chatId: string, presets: WardrobePreset[]) => void;
+}
+
+export const PhotoCuratorModal: React.FC<PhotoCuratorModalProps> = ({
+  chat,
+  settings,
+  initialImageUrl,
+  initialTripId,
+  initialLocation = '',
+  onClose,
+  onSaveStudioMoment,
+  onSendToChat,
+  onOpenEditor,
+  onUpdateWardrobePresets,
+}) => {
+  const [shots, setShots] = useState<QueuedShot[]>(() =>
+    initialImageUrl
+      ? [
+          {
+            id: `shot_${Date.now()}`,
+            originalUrl: initialImageUrl,
+            caption: '',
+            placementText: '',
+            lightingMood: '',
+            userInFrame: false,
+            includePersona: false,
+            status: 'idle',
+          },
+        ]
+      : []
+  );
+  const [activeIdx, setActiveIdx] = useState(0);
+  const [location, setLocation] = useState(initialLocation || chat.activeActivitySession?.location || '');
+  const [outfitText, setOutfitText] = useState('');
+  const [outfitImageUrl, setOutfitImageUrl] = useState<string>('');
+  const [extraImageUrl, setExtraImageUrl] = useState<string>('');
+  const [chainEnabled, setChainEnabled] = useState(true);
+  const [chainRefUrl, setChainRefUrl] = useState<string>('');
+  const [showOutfitSection, setShowOutfitSection] = useState(false);
+  const [presetNameDraft, setPresetNameDraft] = useState('');
+  const [playingVoice, setPlayingVoice] = useState(false);
+  const [voiceLoading, setVoiceLoading] = useState(false);
+  const [savedNotice, setSavedNotice] = useState('');
+
+  const batchFileRef = useRef<HTMLInputElement>(null);
+  const outfitFileRef = useRef<HTMLInputElement>(null);
+  const extraFileRef = useRef<HTMLInputElement>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+
+  const activeShot = shots[activeIdx] || null;
+  const presets = chat.wardrobePresets || [];
+
+  useEffect(() => {
+    return () => {
+      audioRef.current?.pause();
+    };
+  }, []);
+
+  const flashNotice = (msg: string) => {
+    setSavedNotice(msg);
+    window.setTimeout(() => setSavedNotice((c) => (c === msg ? '' : c)), 2500);
+  };
+
+  const updateShot = (id: string, patch: Partial<QueuedShot>) => {
+    setShots((prev) => prev.map((s) => (s.id === id ? { ...s, ...patch } : s)));
+  };
+
+  const handleAddFiles = async (files: FileList | null) => {
+    if (!files?.length) return;
+    const added: QueuedShot[] = [];
+    for (const file of Array.from(files).slice(0, 12)) {
+      try {
+        const dataUrl = await compressImage(file, 1280, 0.85);
+        added.push({
+          id: `shot_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          originalUrl: dataUrl,
+          caption: '',
+          placementText: '',
+          lightingMood: '',
+          userInFrame: false,
+          includePersona: false,
+          status: 'idle',
+        });
+      } catch {
+        // Skip unreadable image
+      }
+    }
+    if (added.length > 0) {
+      setShots((prev) => {
+        const next = [...prev, ...added];
+        setActiveIdx(prev.length);
+        return next;
+      });
+    }
+  };
+
+  const readSingleImage = async (file: File | undefined, setter: (url: string) => void) => {
+    if (!file) return;
+    try {
+      const dataUrl = await compressImage(file, 960, 0.82);
+      setter(dataUrl);
+    } catch {}
+  };
+
+  const handleSuggest = async (shot: QueuedShot) => {
+    updateShot(shot.id, { status: 'suggesting', error: undefined });
+    const res = await suggestPhotoCuration({
+      imageDataUrl: shot.originalUrl,
+      personaName: chat.name,
+      personaRole: chat.role,
+      speechStyle: chat.speechStyle,
+      language: chat.language,
+      location: location.trim() || undefined,
+      previousOutfit: chainEnabled && chainRefUrl ? outfitText.trim() || undefined : undefined,
+      settings,
+    });
+    const sug = res.suggestion;
+    updateShot(shot.id, {
+      status: 'idle',
+      suggestion: sug,
+      userInFrame: sug.personAlreadyInFrame,
+      lightingMood: shot.lightingMood || sug.lightingMood,
+      placementText: shot.placementText || sug.suggestedPlacement,
+      caption: shot.caption || sug.suggestedCaption,
+    });
+    if (!outfitText.trim() && sug.suggestedOutfit && !outfitImageUrl) {
+      setOutfitText(sug.suggestedOutfit);
+    }
+  };
+
+  const handleHearSuggestion = async (shot: QueuedShot) => {
+    const note = shot.suggestion?.personaNote?.trim();
+    if (!note) return;
+    if (shot.voicePreviewUrl) {
+      audioRef.current?.pause();
+      const a = new Audio(shot.voicePreviewUrl);
+      audioRef.current = a;
+      setPlayingVoice(true);
+      a.onended = () => setPlayingVoice(false);
+      void a.play().catch(() => setPlayingVoice(false));
+      return;
+    }
+    setVoiceLoading(true);
+    try {
+      const voiceName = chat.voiceSettings?.voiceName || 'Puck';
+      const tts = await generateGeminiVoiceNote(
+        note,
+        voiceName,
+        settings,
+        { name: chat.name, language: chat.language, speechStyle: chat.speechStyle, role: chat.role },
+        chat.voiceSettings
+      );
+      if (tts?.ok && tts.audioDataUrl) {
+        updateShot(shot.id, { voicePreviewUrl: tts.audioDataUrl });
+        audioRef.current?.pause();
+        const a = new Audio(tts.audioDataUrl);
+        audioRef.current = a;
+        setPlayingVoice(true);
+        a.onended = () => setPlayingVoice(false);
+        void a.play().catch(() => setPlayingVoice(false));
+      } else {
+        flashNotice('Voice unavailable right now');
+      }
+    } catch {
+      flashNotice('Voice unavailable right now');
+    } finally {
+      setVoiceLoading(false);
+    }
+  };
+
+  const handleGenerateShot = async (shot: QueuedShot) => {
+    if (!shot.includePersona) {
+      // Save raw moment directly without calling image generation!
+      await onSaveStudioMoment(
+        {
+          id: `mom_${Date.now().toString(36)}`,
+          kind: 'raw',
+          mediaId: `studio_media_${Date.now()}`,
+          chatId: chat.id,
+          tripId: initialTripId,
+          caption: shot.caption.trim() || undefined,
+          location: location.trim() || undefined,
+          dateKey: getAppDateKey(settings),
+          includePersona: false,
+          userInFrame: shot.userInFrame,
+          createdAt: new Date().toISOString(),
+        },
+        shot.originalUrl
+      );
+      updateShot(shot.id, { status: 'done', resultUrl: shot.originalUrl });
+      flashNotice('Saved raw photo to Studio!');
+      return;
+    }
+
+    updateShot(shot.id, { status: 'generating', error: undefined });
+    try {
+      let personaAvatarUrl: string | undefined;
+      if (chat.avatar) {
+        if (chat.avatar.startsWith('data:image/')) {
+          personaAvatarUrl = chat.avatar;
+        } else {
+          const resolved = await resolveAvatarBase64(chat.avatar);
+          if (resolved?.data) {
+            personaAvatarUrl = `data:${resolved.mimeType || 'image/jpeg'};base64,${resolved.data}`;
+          }
+        }
+      }
+
+      const slots = buildCuratorReferenceStack({
+        sceneImage: shot.originalUrl,
+        personaAvatar: personaAvatarUrl,
+        chainPreviousImage: chainEnabled ? chainRefUrl : undefined,
+        outfitImage: outfitImageUrl || undefined,
+        extraImage: extraImageUrl || undefined,
+        includePersona: true,
+        chainEnabled,
+      });
+
+      const prompt = buildCuratorPrompt({
+        personaName: chat.name,
+        slots,
+        userInFrame: shot.userInFrame,
+        placementText: shot.placementText,
+        outfitText: outfitText.trim() || undefined,
+        lightingMood: shot.lightingMood || undefined,
+        caption: shot.caption.trim() || undefined,
+        location: location.trim() || undefined,
+      });
+
+      const res = await generateCuratedMomentImage({
+        refs: slots,
+        prompt,
+        aspectRatio: '3:4',
+        imageModel: chat.imageModel || settings.selectedImageModel,
+        personaName: chat.name,
+        settings,
+      });
+
+      if (!res.ok || !res.imageData) {
+        updateShot(shot.id, { status: 'error', error: res.error || 'Generation failed.' });
+        return;
+      }
+
+      updateShot(shot.id, { status: 'done', resultUrl: res.imageData });
+      // Update rolling continuity reference automatically so the next shot stays locked!
+      if (chainEnabled) {
+        setChainRefUrl(res.imageData);
+      }
+
+      await onSaveStudioMoment(
+        {
+          id: `mom_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+          kind: 'curated',
+          mediaId: `studio_media_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+          chatId: chat.id,
+          tripId: initialTripId,
+          caption: shot.caption.trim() || undefined,
+          location: location.trim() || undefined,
+          dateKey: getAppDateKey(settings),
+          includePersona: true,
+          userInFrame: shot.userInFrame,
+          outfitText: outfitText.trim() || undefined,
+          promptUsed: prompt.slice(0, 600),
+          createdAt: new Date().toISOString(),
+        },
+        res.imageData
+      );
+      flashNotice(chainEnabled ? 'Curated! Locked for next shot.' : 'Curated & saved!');
+    } catch (err: any) {
+      updateShot(shot.id, { status: 'error', error: err?.message || 'Could not generate shot.' });
+    }
+  };
+
+  const handleSaveWardrobePreset = async () => {
+    const cleanName = presetNameDraft.trim();
+    if (!cleanName || (!outfitText.trim() && !outfitImageUrl)) return;
+    let refMediaId: string | undefined;
+    if (outfitImageUrl) {
+      refMediaId = `wardrobe_${chat.id}_${Date.now()}`;
+      try {
+        await saveMedia(refMediaId, outfitImageUrl);
+      } catch {}
+    }
+    const next: WardrobePreset = {
+      id: `wp_${Date.now().toString(36)}`,
+      name: cleanName.slice(0, 40),
+      description: outfitText.trim().slice(0, 180) || undefined,
+      refMediaId,
+      createdAt: new Date().toISOString(),
+    };
+    onUpdateWardrobePresets(chat.id, [...presets, next]);
+    setPresetNameDraft('');
+    flashNotice(`Saved "${next.name}"`);
+  };
+
+  const handleApplyPreset = async (preset: WardrobePreset) => {
+    setOutfitText(preset.description || '');
+    if (preset.refMediaId) {
+      const data = await getMedia(preset.refMediaId);
+      setOutfitImageUrl(data || '');
+    } else if (preset.refUrl) {
+      setOutfitImageUrl(preset.refUrl);
+    } else {
+      setOutfitImageUrl('');
+    }
+    flashNotice(`Loaded "${preset.name}"`);
+  };
+
+  const previewUrl = activeShot ? activeShot.resultUrl || activeShot.originalUrl : '';
+
+  return (
+    <div
+      data-modal="photo-curator"
+      className="fixed inset-0 z-[4600] bg-black/70 backdrop-blur-[2px] flex items-end md:items-center justify-center p-0 md:p-4"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div className="w-full max-w-[780px] h-[95dvh] md:h-auto md:max-h-[92dvh] app-panel rounded-t-2xl md:rounded-2xl border app-border shadow-2xl flex flex-col overflow-hidden">
+        {/* Header */}
+        <div className="px-3.5 py-3 border-b app-border flex items-center justify-between gap-2 shrink-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <div className="w-8 h-8 rounded-full bg-[#00a884]/15 text-[#00a884] dark:text-[#21c063] flex items-center justify-center shrink-0">
+              <Sparkles size={17} />
+            </div>
+            <div className="min-w-0">
+              <h2 className="text-[14px] sm:text-[15px] font-semibold text-primary truncate">
+                Photo Curator · {chat.name}
+              </h2>
+              <p className="text-[11px] text-secondary truncate">
+                Snap, tweak &amp; chain outing shots
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close Photo Curator"
+            className="w-9 h-9 rounded-full flex items-center justify-center text-secondary hover:bg-black/5 dark:hover:bg-white/10 shrink-0 cursor-pointer"
+          >
+            <X size={20} />
+          </button>
+        </div>
+
+        {/* Body */}
+        {!activeShot ? (
+          <div className="flex-1 flex flex-col items-center justify-center p-6 text-center gap-3">
+            <div className="w-14 h-14 rounded-2xl bg-[#00a884]/12 text-[#00a884] flex items-center justify-center">
+              <Upload size={26} />
+            </div>
+            <h3 className="text-[15px] font-semibold text-primary">Drop a photo or trip batch</h3>
+            <p className="text-[12px] text-secondary max-w-[300px]">
+              Upload a place shot or selfie. {chat.name} is only added when you toggle it on — and every next shot stays outfit-locked automatically.
+            </p>
+            <button
+              type="button"
+              onClick={() => batchFileRef.current?.click()}
+              className="px-5 py-2.5 rounded-xl bg-[#00a884] hover:bg-[#009475] text-white text-[13px] font-semibold cursor-pointer"
+            >
+              Upload photo(s)
+            </button>
+            <input
+              ref={batchFileRef}
+              type="file"
+              accept="image/*"
+              multiple
+              className="hidden"
+              onChange={(e) => {
+                void handleAddFiles(e.target.files);
+                e.target.value = '';
+              }}
+            />
+          </div>
+        ) : (
+          <div className="flex-1 min-h-0 overflow-y-auto md:overflow-hidden flex flex-col md:flex-row">
+            {/* Left: Preview + Batch Strip */}
+            <div className="md:w-[46%] shrink-0 bg-[#0b1014] flex flex-col border-b md:border-b-0 md:border-r app-border">
+              <div className="relative h-[180px] sm:h-[220px] md:h-auto md:flex-1 flex items-center justify-center p-2 overflow-hidden">
+                <img
+                  src={previewUrl}
+                  alt="Curator preview"
+                  className="max-h-full max-w-full w-auto h-auto rounded-lg object-contain"
+                />
+                {savedNotice && (
+                  <span className="absolute bottom-3 left-1/2 -translate-x-1/2 px-3 py-1 rounded-full bg-[#00a884] text-white text-[11px] font-medium shadow">
+                    {savedNotice}
+                  </span>
+                )}
+              </div>
+
+              {/* Horizontal Batch Queue */}
+              <div className="px-2.5 py-2 flex items-center gap-1.5 overflow-x-auto no-scrollbar border-t border-white/10">
+                {shots.map((s, idx) => (
+                  <button
+                    key={s.id}
+                    type="button"
+                    onClick={() => setActiveIdx(idx)}
+                    className={`relative w-11 h-11 rounded-lg overflow-hidden shrink-0 border-2 cursor-pointer ${
+                      idx === activeIdx ? 'border-[#21c063]' : 'border-transparent opacity-70'
+                    }`}
+                  >
+                    <img src={s.resultUrl || s.originalUrl} alt={`Shot ${idx + 1}`} className="w-full h-full object-cover" />
+                    {s.status === 'done' && (
+                      <span className="absolute bottom-0.5 right-0.5 w-3.5 h-3.5 rounded-full bg-[#21c063] text-white flex items-center justify-center">
+                        <Check size={9} strokeWidth={3} />
+                      </span>
+                    )}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={() => batchFileRef.current?.click()}
+                  aria-label="Add more photos"
+                  className="w-11 h-11 rounded-lg border border-dashed border-white/30 text-white/80 hover:bg-white/10 flex items-center justify-center shrink-0 cursor-pointer"
+                >
+                  <Plus size={18} />
+                </button>
+                <input
+                  ref={batchFileRef}
+                  type="file"
+                  accept="image/*"
+                  multiple
+                  className="hidden"
+                  onChange={(e) => {
+                    void handleAddFiles(e.target.files);
+                    e.target.value = '';
+                  }}
+                />
+              </div>
+            </div>
+
+            {/* Right: Controls */}
+            <div className="flex-1 min-h-0 overflow-y-auto px-3.5 py-3 space-y-3">
+              {/* Persona-voiced suggestion button + bubble */}
+              <div className="space-y-2">
+                <button
+                  type="button"
+                  disabled={activeShot.status === 'suggesting'}
+                  onClick={() => void handleSuggest(activeShot)}
+                  className="w-full py-2 px-3 rounded-xl border border-[#00a884]/40 bg-[#00a884]/10 text-[#008069] dark:text-[#21c063] text-[12px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
+                >
+                  {activeShot.status === 'suggesting' ? (
+                    <>
+                      <Loader2 size={14} className="animate-spin" /> Asking {chat.name}...
+                    </>
+                  ) : (
+                    <>
+                      <Sparkles size={14} /> Get {chat.name}&apos;s take
+                    </>
+                  )}
+                </button>
+                {activeShot.suggestion && (
+                  <div className="rounded-xl border app-border bg-black/[0.03] dark:bg-white/[0.04] p-2.5 space-y-1.5">
+                    <p className="text-[12px] text-primary leading-snug italic">
+                      &ldquo;{activeShot.suggestion.personaNote}&rdquo;
+                    </p>
+                    <button
+                      type="button"
+                      disabled={voiceLoading}
+                      onClick={() => void handleHearSuggestion(activeShot)}
+                      className="inline-flex items-center gap-1 text-[11px] font-medium text-[#008069] dark:text-[#21c063] cursor-pointer disabled:opacity-60"
+                    >
+                      {voiceLoading ? <Loader2 size={12} className="animate-spin" /> : <Volume2 size={12} />}
+                      {playingVoice ? 'Playing...' : 'Hear her say it'}
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {/* Core opt-in toggles */}
+              <div className="space-y-2">
+                <label className="flex items-center justify-between gap-2.5 px-3 py-2 rounded-xl border app-border cursor-pointer">
+                  <div className="min-w-0">
+                    <div className="text-[12px] font-semibold text-primary">
+                      Add {chat.name} into this photo
+                    </div>
+                    <div className="text-[10px] text-secondary">
+                      Leave off to save/edit the raw photo untouched
+                    </div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={activeShot.includePersona}
+                    onChange={(e) => updateShot(activeShot.id, { includePersona: e.target.checked })}
+                    className="w-4 h-4 accent-[#00a884] shrink-0"
+                  />
+                </label>
+
+                {activeShot.includePersona && (
+                  <>
+                    <label className="flex items-center justify-between gap-2.5 px-3 py-2 rounded-xl border app-border cursor-pointer">
+                      <div className="min-w-0">
+                        <div className="text-[12px] font-medium text-primary">
+                          I&apos;m already in this photo (selfie)
+                        </div>
+                        <div className="text-[10px] text-secondary">
+                          Keeps you unchanged & puts {chat.name} beside you
+                        </div>
+                      </div>
+                      <input
+                        type="checkbox"
+                        checked={activeShot.userInFrame}
+                        onChange={(e) => updateShot(activeShot.id, { userInFrame: e.target.checked })}
+                        className="w-4 h-4 accent-[#00a884] shrink-0"
+                      />
+                    </label>
+
+                    {/* Rolling Batch Chain Lock */}
+                    <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl border app-border">
+                      <button
+                        type="button"
+                        onClick={() => setChainEnabled((v) => !v)}
+                        className="flex items-center gap-1.5 text-[12px] font-medium text-primary cursor-pointer min-w-0"
+                      >
+                        {chainEnabled ? (
+                          <Link2 size={14} className="text-[#00a884] shrink-0" />
+                        ) : (
+                          <Unlink2 size={14} className="text-secondary shrink-0" />
+                        )}
+                        <span className="truncate">
+                          {chainEnabled ? 'Lock look across shots' : 'Independent shots'}
+                        </span>
+                      </button>
+                      {chainRefUrl && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setChainRefUrl('');
+                            flashNotice('Chain reset — fresh outfit!');
+                          }}
+                          className="text-[10px] font-medium text-amber-600 dark:text-amber-400 shrink-0 cursor-pointer"
+                        >
+                          New look
+                        </button>
+                      )}
+                    </div>
+                  </>
+                )}
+              </div>
+
+              {/* Placement, Caption & Location */}
+              <div className="space-y-2 text-[12px]">
+                <input
+                  type="text"
+                  maxLength={100}
+                  value={location}
+                  onChange={(e) => setLocation(e.target.value)}
+                  placeholder="Location (optional)"
+                  className="w-full px-3 py-2 rounded-xl border app-border bg-transparent text-primary placeholder-secondary outline-none focus:border-[#00a884]"
+                />
+                {activeShot.includePersona && (
+                  <input
+                    type="text"
+                    maxLength={180}
+                    value={activeShot.placementText}
+                    onChange={(e) => updateShot(activeShot.id, { placementText: e.target.value })}
+                    placeholder={`Pose / placement (e.g. leaning on railing laughing)`}
+                    className="w-full px-3 py-2 rounded-xl border app-border bg-transparent text-primary placeholder-secondary outline-none focus:border-[#00a884]"
+                  />
+                )}
+                <input
+                  type="text"
+                  maxLength={120}
+                  value={activeShot.caption}
+                  onChange={(e) => updateShot(activeShot.id, { caption: e.target.value })}
+                  placeholder="Moment caption (optional)"
+                  className="w-full px-3 py-2 rounded-xl border app-border bg-transparent text-primary placeholder-secondary outline-none focus:border-[#00a884]"
+                />
+              </div>
+
+              {/* Optional Outfit & Extra Ref Accordion */}
+              {activeShot.includePersona && (
+                <div className="rounded-xl border app-border overflow-hidden">
+                  <button
+                    type="button"
+                    onClick={() => setShowOutfitSection((v) => !v)}
+                    className="w-full px-3 py-2 flex items-center justify-between text-[12px] font-medium text-primary hover:bg-black/5 dark:hover:bg-white/5 cursor-pointer"
+                  >
+                    <span className="flex items-center gap-1.5">
+                      <Bookmark size={13} className="text-[#00a884]" />
+                      Outfit & extra references <span className="text-secondary font-normal">(optional)</span>
+                    </span>
+                    {showOutfitSection ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
+                  </button>
+                  {showOutfitSection && (
+                    <div className="px-3 pb-3 pt-1.5 space-y-2.5 border-t app-border text-[12px]">
+                      <textarea
+                        rows={2}
+                        maxLength={180}
+                        value={outfitText}
+                        onChange={(e) => setOutfitText(e.target.value)}
+                        placeholder="Describe outfit in words (no photo needed)..."
+                        className="w-full px-2.5 py-1.5 rounded-lg border app-border bg-transparent text-primary outline-none focus:border-[#00a884] resize-none"
+                      />
+                      <div className="flex flex-wrap gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => outfitFileRef.current?.click()}
+                          className={`px-2.5 py-1 rounded-lg border text-[11px] font-medium cursor-pointer ${
+                            outfitImageUrl ? 'border-[#00a884] text-[#00a884] bg-[#00a884]/10' : 'app-border text-primary'
+                          }`}
+                        >
+                          {outfitImageUrl ? 'Outfit img ✓' : '+ Outfit img'}
+                        </button>
+                        {outfitImageUrl && (
+                          <button type="button" onClick={() => setOutfitImageUrl('')} className="text-[11px] text-red-500 cursor-pointer">
+                            Clear
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => extraFileRef.current?.click()}
+                          className={`px-2.5 py-1 rounded-lg border text-[11px] font-medium cursor-pointer ${
+                            extraImageUrl ? 'border-[#00a884] text-[#00a884] bg-[#00a884]/10' : 'app-border text-primary'
+                          }`}
+                        >
+                          {extraImageUrl ? 'Extra ref ✓' : '+ Extra ref'}
+                        </button>
+                        {extraImageUrl && (
+                          <button type="button" onClick={() => setExtraImageUrl('')} className="text-[11px] text-red-500 cursor-pointer">
+                            Clear
+                          </button>
+                        )}
+                        <input ref={outfitFileRef} type="file" accept="image/*" className="hidden" onChange={(e) => { void readSingleImage(e.target.files?.[0], setOutfitImageUrl); e.target.value = ''; }} />
+                        <input ref={extraFileRef} type="file" accept="image/*" className="hidden" onChange={(e) => { void readSingleImage(e.target.files?.[0], setExtraImageUrl); e.target.value = ''; }} />
+                      </div>
+
+                      {/* Saved Wardrobe Presets */}
+                      {presets.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5">
+                          {presets.map((p) => (
+                            <div key={p.id} className="inline-flex items-center rounded-full border app-border overflow-hidden">
+                              <button
+                                type="button"
+                                onClick={() => void handleApplyPreset(p)}
+                                className="px-2.5 py-0.5 text-[11px] text-primary hover:bg-[#00a884]/10 cursor-pointer"
+                              >
+                                {p.name}
+                              </button>
+                              <button
+                                type="button"
+                                aria-label={`Delete preset ${p.name}`}
+                                onClick={() => onUpdateWardrobePresets(chat.id, presets.filter((x) => x.id !== p.id))}
+                                className="px-1.5 py-0.5 text-secondary hover:text-red-500 cursor-pointer"
+                              >
+                                <Trash2 size={10} />
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                      <div className="flex gap-1.5">
+                        <input
+                          type="text"
+                          maxLength={40}
+                          value={presetNameDraft}
+                          onChange={(e) => setPresetNameDraft(e.target.value)}
+                          placeholder="Save as wardrobe preset..."
+                          className="flex-1 min-w-0 px-2.5 py-1 rounded-lg border app-border bg-transparent text-[11px] text-primary outline-none focus:border-[#00a884]"
+                        />
+                        <button
+                          type="button"
+                          disabled={!presetNameDraft.trim() || (!outfitText.trim() && !outfitImageUrl)}
+                          onClick={() => void handleSaveWardrobePreset()}
+                          className="px-2.5 py-1 rounded-lg bg-[#00a884] text-white text-[11px] font-medium disabled:opacity-40 cursor-pointer shrink-0"
+                        >
+                          Save
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {activeShot.error && (
+                <p className="text-[11px] text-red-500 bg-red-500/10 border border-red-500/30 rounded-xl px-3 py-2">
+                  {activeShot.error}
+                </p>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Footer Actions */}
+        {activeShot && (
+          <div className="px-3 py-2.5 border-t app-border flex items-center gap-2 shrink-0 pb-[max(env(safe-area-inset-bottom),10px)] bg-black/[0.02] dark:bg-white/[0.02]">
+            <button
+              type="button"
+              onClick={() => onOpenEditor(previewUrl, activeShot.caption || chat.name, activeShot.caption, location)}
+              className="py-2.5 px-3 rounded-xl border app-border text-primary text-[12px] font-medium flex items-center gap-1.5 cursor-pointer shrink-0"
+            >
+              <Sliders size={14} /> Edit
+            </button>
+            <button
+              type="button"
+              onClick={() => onSendToChat(previewUrl, activeShot.caption.trim() || undefined)}
+              aria-label="Send photo to chat"
+              className="py-2.5 px-3 rounded-xl border app-border text-primary text-[12px] font-medium flex items-center gap-1.5 cursor-pointer shrink-0"
+            >
+              <Send size={14} /> <span className="hidden sm:inline">Send</span>
+            </button>
+            <button
+              type="button"
+              disabled={activeShot.status === 'generating'}
+              onClick={() => void handleGenerateShot(activeShot)}
+              className="flex-1 py-2.5 px-3 rounded-xl bg-[#00a884] hover:bg-[#009475] text-white text-[13px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60 min-w-0"
+            >
+              {activeShot.status === 'generating' ? (
+                <>
+                  <Loader2 size={15} className="animate-spin shrink-0" />
+                  <span className="truncate">Curating...</span>
+                </>
+              ) : activeShot.includePersona ? (
+                <>
+                  <Sparkles size={15} className="shrink-0" />
+                  <span className="truncate">Curate Shot</span>
+                </>
+              ) : (
+                <span className="truncate">Save Raw Moment</span>
+              )}
+            </button>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};

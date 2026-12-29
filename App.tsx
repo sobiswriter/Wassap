@@ -19,6 +19,9 @@ const SettingsPopover = React.lazy(() => import('./components/SettingsPopover').
 const UpdatesAndGuidePanel = React.lazy(() => import('./components/UpdatesAndGuidePanel').then(m => ({ default: m.UpdatesAndGuidePanel })));
 const DiaryStudioModal = React.lazy(() => import('./components/diary/DiaryStudioModal').then(m => ({ default: m.DiaryStudioModal })));
 const DiarySaveFromChatModal = React.lazy(() => import('./components/diary/DiarySaveFromChatModal').then(m => ({ default: m.DiarySaveFromChatModal })));
+const MemoryStudioModal = React.lazy(() => import('./components/memoryStudio/MemoryStudioModal').then(m => ({ default: m.MemoryStudioModal })));
+const PhotoCuratorModal = React.lazy(() => import('./components/PhotoCuratorModal').then(m => ({ default: m.PhotoCuratorModal })));
+const MovieTheaterOverlay = React.lazy(() => import('./components/MovieTheaterOverlay').then(m => ({ default: m.MovieTheaterOverlay })));
 const NewChatPanel = React.lazy(() => import('./components/NewChatPanel').then(m => ({ default: m.NewChatPanel })));
 const NewGroupPanel = React.lazy(() => import('./components/NewGroupPanel').then(m => ({ default: m.NewGroupPanel })));
 const UserProfilePanel = React.lazy(() => import('./components/UserProfilePanel').then(m => ({ default: m.UserProfilePanel })));
@@ -30,7 +33,26 @@ const PanelLoadingFallback: React.FC = () => (
   </div>
 );
 import { INITIAL_CHATS, normalizeTextModel, normalizeImageModel, normalizeLiveModel, DEFAULT_LIVE_MODEL, DEFAULT_IMAGE_MODEL, DEFAULT_VOICE_MODEL, GEMINI_TTS_VOICE_DETAILS } from './constants';
-import { Chat, Message, UserProfile, AppSettings, FileAttachment, MemoryBubble, PermaMemoryItem, ClearChatMemoryOptions, MessageStatus, PersonaVoiceSettings, SessionMemoryState, LastGeneratedImageContext, PendingAtcReference } from './types';
+import { Chat, Message, UserProfile, AppSettings, FileAttachment, MemoryBubble, PermaMemoryItem, ClearChatMemoryOptions, MessageStatus, PersonaVoiceSettings, SessionMemoryState, LastGeneratedImageContext, PendingAtcReference, ActiveActivitySession, ActiveGameState, ActiveWatchSession, StudioMoment, TripRecord, WardrobePreset } from './types';
+import { compressImage } from './utils/imageCompressor';
+import { WithMeSetupModal } from './components/WithMeSetupModal';
+import { GamesPickerModal } from './components/GamesPickerModal';
+import { MovieWatchSetupModal } from './components/MovieWatchSetupModal';
+import {
+  buildWatchContextPrompt,
+  buildWatchEndMemoryTile,
+  evaluateWatchNudgeEligibility,
+  formatWatchTimestamp,
+  getWatchElapsedSec,
+} from './utils/movieWatch';
+import {
+  buildActivityContextPrompt,
+  buildActivityEndMemoryTile,
+  buildGameContextPrompt,
+  buildGameOpeningMessage,
+  formatElapsedDuration,
+  getGameDefinition,
+} from './utils/activityMode';
 import {
   parseImageCommandFlags,
   findLatestGeneratedPhotoMessage,
@@ -892,6 +914,94 @@ const App: React.FC = () => {
   const [showCalendarWidget, setShowCalendarWidget] = useState(false);
   const [showUpdates, setShowUpdates] = useState(false);
   const [diaryStudio, setDiaryStudio] = useState<DiaryStudioRequest | null>(null);
+  const [withMeModalChatId, setWithMeModalChatId] = useState<string | null>(null);
+  const [gamesModalChatId, setGamesModalChatId] = useState<string | null>(null);
+  const [watchModalChatId, setWatchModalChatId] = useState<string | null>(null);
+  const [theaterChatId, setTheaterChatId] = useState<string | null>(null);
+  const [memoryStudioState, setMemoryStudioState] = useState<{
+    tab?: 'moments' | 'trips' | 'editor';
+    editorUrl?: string;
+    editorLabel?: string;
+    editorCaption?: string;
+    editorLocation?: string;
+  } | null>(null);
+  const [curatorRequest, setCuratorRequest] = useState<{
+    chatId: string;
+    imageUrl?: string;
+    tripId?: string;
+    location?: string;
+  } | null>(null);
+  const [studioMoments, setStudioMoments] = useState<StudioMoment[]>(() => {
+    try {
+      const parsed = JSON.parse(localStorage.getItem('wassap_studio_moments') || '[]');
+      return Array.isArray(parsed) ? parsed : [];
+    } catch { return []; }
+  });
+  const [trips, setTrips] = useState<TripRecord[]>(() => {
+    try {
+      const parsed = JSON.parse(localStorage.getItem('wassap_trips') || '[]');
+      return Array.isArray(parsed) ? parsed : [];
+    } catch { return []; }
+  });
+  const [dismissedTripKeys, setDismissedTripKeys] = useState<string[]>(() => {
+    try {
+      const parsed = JSON.parse(localStorage.getItem('wassap_dismissed_trips') || '[]');
+      return Array.isArray(parsed) ? parsed : [];
+    } catch { return []; }
+  });
+  useEffect(() => {
+    try { localStorage.setItem('wassap_studio_moments', JSON.stringify(studioMoments)); } catch {}
+  }, [studioMoments]);
+  useEffect(() => {
+    try { localStorage.setItem('wassap_trips', JSON.stringify(trips)); } catch {}
+  }, [trips]);
+  useEffect(() => {
+    try { localStorage.setItem('wassap_dismissed_trips', JSON.stringify(dismissedTripKeys)); } catch {}
+  }, [dismissedTripKeys]);
+
+  const handleSaveStudioMoment = async (moment: StudioMoment, dataUrl: string) => {
+    await saveMedia(moment.mediaId, dataUrl);
+    setStudioMoments(prev => [moment, ...prev]);
+  };
+  const handleReplaceStudioMoment = async (momentId: string, dataUrl: string, caption?: string) => {
+    const existing = studioMoments.find(m => m.id === momentId);
+    if (!existing) return;
+    await saveMedia(existing.mediaId, dataUrl);
+    setStudioMoments(prev => prev.map(m => m.id === momentId ? { ...m, caption: caption ?? m.caption, updatedAt: new Date().toISOString() } : m));
+  };
+  const handleDeleteStudioMoment = (momentId: string) => {
+    const target = studioMoments.find(m => m.id === momentId);
+    setStudioMoments(prev => prev.filter(m => m.id !== momentId));
+    if (target?.mediaId) void deleteMedia(target.mediaId).catch(() => {});
+  };
+  const handleAddRawStudioFiles = async (files: FileList) => {
+    const dateKey = getAppDateKey(settingsRef.current);
+    for (const file of Array.from(files).slice(0, 12)) {
+      try {
+        const dataUrl = await compressImage(file, 1280, 0.85);
+        const mediaId = `studio_raw_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+        await handleSaveStudioMoment({
+          id: `mom_raw_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          kind: 'raw',
+          mediaId,
+          dateKey,
+          createdAt: new Date().toISOString(),
+        }, dataUrl);
+      } catch {}
+    }
+  };
+  const handleSaveTrip = (trip: TripRecord) => {
+    setTrips(prev => [trip, ...prev.filter(t => t.id !== trip.id)]);
+  };
+  const handleDeleteTrip = (tripId: string) => {
+    setTrips(prev => prev.filter(t => t.id !== tripId));
+  };
+  const handleDismissDetectedTrip = (sourceKey: string) => {
+    setDismissedTripKeys(prev => (prev.includes(sourceKey) ? prev : [...prev, sourceKey]));
+  };
+  const handleUpdateWardrobePresets = (chatId: string, presets: WardrobePreset[]) => {
+    commitChatUpdate(prev => prev.map(c => c.id === chatId ? { ...c, wardrobePresets: presets } : c));
+  };
   const [autoDiaryToast, setAutoDiaryToast] = useState<{ id: number; chatId: string; entryId: string; message: string } | null>(null);
   const diaryPlayer = useDiaryPlayer();
   useEffect(() => {
@@ -973,7 +1083,7 @@ const App: React.FC = () => {
   const pendingTimeGapsRef = React.useRef<Record<string, string | undefined>>({});
   const pendingReactionContextsRef = React.useRef<Record<string, string | undefined>>({});
   const leftOnReadTimeoutsRef = React.useRef<Record<string, number>>({});
-  const handleAutomationTriggerRef = React.useRef<((chatId: string, context: string, triggerId?: string, type?: 'normal' | 'catchup' | 'inactivity', forceNotification?: boolean) => Promise<void>) | null>(null);
+  const handleAutomationTriggerRef = React.useRef<((chatId: string, context: string, triggerId?: string, type?: 'normal' | 'catchup' | 'inactivity' | 'watch-checkin', forceNotification?: boolean) => Promise<void>) | null>(null);
   const personaOnlineTimersRef = React.useRef<Record<string, number>>({});
   const personaOnlineExpiresAtRef = React.useRef<Record<string, number>>({});
   const personaDeliveryTimersRef = React.useRef<Record<string, number>>({});
@@ -1147,7 +1257,7 @@ const App: React.FC = () => {
             const memoryContext = buildMemoryRecallContext(targetChat, text);
             const scheduleContext = buildScheduleContext(targetChat);
             const timeGapContext = getTimeGapAndFrequencyContext(updatedMessages, false, settingsRef.current, targetChat.timeAwarenessEnabled !== false);
-            const combinedContexts = combinePersonaContexts(memoryContext, buildPermaMemoryContext(targetChat), buildSessionMemoryContext(targetChat), scheduleContext, timeGapContext);
+            const combinedContexts = combinePersonaContexts(memoryContext, buildPermaMemoryContext(targetChat), buildSessionMemoryContext(targetChat), buildLiveActivityContext(targetChat), scheduleContext, timeGapContext);
 
             if (targetChat.isGroup) {
               handleGroupResponse(targetChat, updatedMessages, combinedContexts, true);
@@ -1663,6 +1773,226 @@ const App: React.FC = () => {
 
   const buildSessionMemoryContext = (chat: Chat) =>
     buildSessionMemoryContextBlock(chat.sessionMemory, getDateKey(), settingsRef.current.sessionMemoryEnabled !== false);
+
+  const buildLiveActivityContext = (chat: Chat) =>
+    combinePersonaContexts(
+      buildActivityContextPrompt(chat.activeActivitySession),
+      buildGameContextPrompt(chat.activeGameState),
+      buildWatchContextPrompt(chat.activeWatchSession)
+    ) || undefined;
+
+  const handleStartWatch = (chatId: string, watch: ActiveWatchSession) => {
+    const nowDate = getAppNow(settingsRef.current);
+    const label = watch.episode ? `${watch.title} (${watch.episode})` : watch.title;
+    const eventMsg: Message = {
+      id: `evt_watch_start_${Date.now()}`,
+      sender: 'me',
+      isEvent: true,
+      eventTitle: 'Movie Watch Started',
+      text: `Watching "${label}" together (${watch.pacing} pacing${watch.whisperMode ? ', whisper on' : ''})`,
+      timestamp: getAppFormattedTime(settingsRef.current),
+      timestampEpoch: nowDate.getTime(),
+      status: 'read',
+    };
+    commitChatUpdate(prev => prev.map(c =>
+      c.id === chatId ? { ...c, activeWatchSession: watch, messages: [...c.messages, eventMsg] } : c
+    ));
+  };
+
+  const handleUpdateWatch = (chatId: string, watch: ActiveWatchSession) => {
+    commitChatUpdate(prev => prev.map(c =>
+      c.id === chatId ? { ...c, activeWatchSession: watch } : c
+    ));
+  };
+
+  const handleEndWatch = (chatId: string, watch: ActiveWatchSession) => {
+    const nowDate = getAppNow(settingsRef.current);
+    const todayKey = getAppDateKey(settingsRef.current);
+    const label = watch.episode ? `${watch.title} (${watch.episode})` : watch.title;
+    const tile = buildWatchEndMemoryTile(watch, nowDate.getTime());
+    const eventMsg: Message = {
+      id: `evt_watch_end_${Date.now()}`,
+      sender: 'me',
+      isEvent: true,
+      eventTitle: 'Movie Watch Ended',
+      text: `Finished watching "${label}" at ${formatWatchTimestamp(getWatchElapsedSec(watch, nowDate.getTime()))}`,
+      timestamp: getAppFormattedTime(settingsRef.current),
+      timestampEpoch: nowDate.getTime(),
+      status: 'read',
+    };
+    commitChatUpdate(prev => prev.map(c => {
+      if (c.id !== chatId) return c;
+      const existingSm = c.sessionMemory || {
+        todayDate: todayKey,
+        currentLocation: '',
+        currentCompany: '',
+        todayTimeline: [],
+      };
+      const baseTimeline = Array.isArray(existingSm.todayTimeline) ? existingSm.todayTimeline : [];
+      return {
+        ...c,
+        activeWatchSession: undefined,
+        messages: [...c.messages, eventMsg],
+        sessionMemory: {
+          ...existingSm,
+          todayDate: existingSm.todayDate || todayKey,
+          todayTimeline: [...baseTimeline, tile].slice(-25),
+          updatedAt: new Date().toISOString(),
+        },
+      };
+    }));
+    if (theaterChatId === chatId) setTheaterChatId(null);
+  };
+
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      if (callRef.current && callRef.current.snapshot.status !== 'ended') return;
+      const nowMs = Date.now();
+      for (const chat of chatsRef.current) {
+        const ws = chat.activeWatchSession;
+        if (!ws || !ws.running || ws.pacing === 'manual') continue;
+        if (aiRespondingChatsRef.current.has(chat.id)) continue;
+        let lastUserMs = Date.parse(ws.startedAt) || nowMs;
+        for (let i = chat.messages.length - 1; i >= 0; i--) {
+          const m = chat.messages[i];
+          if (m.sender === 'me' && !m.isEvent && !m.isDeleted && m.timestampEpoch) {
+            lastUserMs = Math.max(lastUserMs, m.timestampEpoch);
+            break;
+          }
+        }
+        const eligible = evaluateWatchNudgeEligibility({
+          session: ws,
+          lastUserMessageAtMs: lastUserMs,
+          nowMs,
+        });
+        if (!eligible) continue;
+        // Mark triggered + update cooldown BEFORE firing so duplicate intervals never spam
+        commitChatUpdate(prev => prev.map(c => {
+          if (c.id !== chat.id || !c.activeWatchSession) return c;
+          return {
+            ...c,
+            activeWatchSession: {
+              ...c.activeWatchSession,
+              lastNudgeAtMs: nowMs,
+              lastMood: eligible.beat.mood,
+              beats: c.activeWatchSession.beats.map(b =>
+                b.id === eligible.beat.id ? { ...b, triggered: true } : b
+              ),
+              updatedAt: new Date(nowMs).toISOString(),
+            },
+          };
+        }));
+        void handleAutomationTriggerRef.current?.(chat.id, eligible.promptContext, eligible.beat.id, 'watch-checkin', true);
+      }
+    }, 30000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  const handleStartActivity = (chatId: string, session: ActiveActivitySession) => {
+    const nowTime = getAppFormattedTime(settingsRef.current);
+    const placePart = session.location ? ` at ${session.location}` : '';
+    const eventMsg: Message = {
+      id: `evt_act_start_${Date.now()}`,
+      sender: 'me',
+      isEvent: true,
+      eventTitle: 'With Me Started',
+      text: `Started "${session.title}"${placePart} together (${session.vibe} vibe)`,
+      timestamp: nowTime,
+      timestampEpoch: getAppNow(settingsRef.current).getTime(),
+      status: 'read',
+    };
+    commitChatUpdate(prev => prev.map(c =>
+      c.id === chatId
+        ? {
+            ...c,
+            activeActivitySession: session,
+            messages: [...c.messages, eventMsg],
+          }
+        : c
+    ));
+  };
+
+  const handleUpdateActivity = (chatId: string, session: ActiveActivitySession) => {
+    commitChatUpdate(prev => prev.map(c =>
+      c.id === chatId ? { ...c, activeActivitySession: session } : c
+    ));
+  };
+
+  const handleEndActivity = (chatId: string, session: ActiveActivitySession) => {
+    const nowDate = getAppNow(settingsRef.current);
+    const nowTime = getAppFormattedTime(settingsRef.current);
+    const todayKey = getAppDateKey(settingsRef.current);
+    const tile = buildActivityEndMemoryTile(session, nowDate.getTime());
+    const elapsed = formatElapsedDuration(session.startedAt, nowDate.getTime());
+    const where = session.location ? ` at ${session.location}` : '';
+    const eventMsg: Message = {
+      id: `evt_act_end_${Date.now()}`,
+      sender: 'me',
+      isEvent: true,
+      eventTitle: 'With Me Ended',
+      text: `Wrapped up "${session.title}"${where} after ${elapsed}`,
+      timestamp: nowTime,
+      timestampEpoch: nowDate.getTime(),
+      status: 'read',
+    };
+    commitChatUpdate(prev => prev.map(c => {
+      if (c.id !== chatId) return c;
+      const existingSm = c.sessionMemory || {
+        todayDate: todayKey,
+        currentLocation: '',
+        currentCompany: '',
+        todayTimeline: [],
+      };
+      const baseTimeline = Array.isArray(existingSm.todayTimeline) ? existingSm.todayTimeline : [];
+      const nextTimeline = [...baseTimeline, tile].slice(-25);
+      return {
+        ...c,
+        activeActivitySession: undefined,
+        messages: [...c.messages, eventMsg],
+        sessionMemory: {
+          ...existingSm,
+          todayDate: existingSm.todayDate || todayKey,
+          todayTimeline: nextTimeline,
+          updatedAt: new Date().toISOString(),
+        },
+      };
+    }));
+  };
+
+  const handleStartGame = (chatId: string, game: ActiveGameState) => {
+    commitChatUpdate(prev => prev.map(c =>
+      c.id === chatId ? { ...c, activeGameState: game } : c
+    ));
+    if (activeChatIdRef.current === chatId) {
+      void handleSendMessage(buildGameOpeningMessage(game));
+    }
+  };
+
+  const handleUpdateGame = (chatId: string, game: ActiveGameState) => {
+    commitChatUpdate(prev => prev.map(c =>
+      c.id === chatId ? { ...c, activeGameState: game } : c
+    ));
+  };
+
+  const handleEndGame = (chatId: string, game: ActiveGameState) => {
+    const def = getGameDefinition(game.gameType);
+    const nowDate = getAppNow(settingsRef.current);
+    const eventMsg: Message = {
+      id: `evt_game_end_${Date.now()}`,
+      sender: 'me',
+      isEvent: true,
+      eventTitle: 'Game Ended',
+      text: `Ended ${def.label} after round ${game.round}`,
+      timestamp: getAppFormattedTime(settingsRef.current),
+      timestampEpoch: nowDate.getTime(),
+      status: 'read',
+    };
+    commitChatUpdate(prev => prev.map(c =>
+      c.id === chatId
+        ? { ...c, activeGameState: undefined, messages: [...c.messages, eventMsg] }
+        : c
+    ));
+  };
 
   const clearActiveMemoryCooldownTimer = React.useCallback((chatId: string) => {
     const existingTimer = activeMemoryCooldownTimersRef.current[chatId];
@@ -2450,7 +2780,7 @@ CRITICAL RULE: Use this as SUBTLE background context only to influence your mood
     chatId: string, 
     context: string, 
     triggerId?: string, 
-    type?: 'normal' | 'catchup' | 'inactivity',
+    type?: 'normal' | 'catchup' | 'inactivity' | 'watch-checkin',
     forceNotification = false
   ) => {
     const settings = settingsRef.current;
@@ -2497,7 +2827,7 @@ CRITICAL RULE: Use this as SUBTLE background context only to influence your mood
       await new Promise(resolve => setTimeout(resolve, thinkingDelay));
 
       const timeGapContext = getTimeGapAndFrequencyContext(targetChat.messages, true, settingsRef.current, targetChat.timeAwarenessEnabled !== false);
-      const isVoiceNote = shouldReplyWithVoiceNote(targetChat.voiceSettings, false);
+      const isVoiceNote = !targetChat.activeWatchSession?.whisperMode && shouldReplyWithVoiceNote(targetChat.voiceSettings, false);
 
       setChatStatus(chatId, isVoiceNote ? ('recording audio...' as any) : 'typing...');
 
@@ -2507,7 +2837,7 @@ CRITICAL RULE: Use this as SUBTLE background context only to influence your mood
         settings.shareUserInfo ? user : undefined,
         undefined,
         settings,
-        combinePersonaContexts(context, buildPermaMemoryContext(targetChat), buildSessionMemoryContext(targetChat), buildScheduleContext(targetChat), timeGapContext),
+        combinePersonaContexts(context, buildPermaMemoryContext(targetChat), buildSessionMemoryContext(targetChat), buildLiveActivityContext(targetChat), buildScheduleContext(targetChat), timeGapContext),
         isVoiceNote,
         targetChat.voiceSettings,
         undefined,
@@ -2899,7 +3229,7 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
           const memoryContext = buildMemoryRecallContext(targetChat, urlReplyText);
           const scheduleContext = buildScheduleContext(targetChat);
           const timeGapContext = getTimeGapAndFrequencyContext(updatedMessages, false, settingsRef.current, targetChat.timeAwarenessEnabled !== false);
-          const combinedContexts = combinePersonaContexts(memoryContext, scheduleContext, timeGapContext);
+          const combinedContexts = combinePersonaContexts(memoryContext, buildLiveActivityContext(targetChat), scheduleContext, timeGapContext);
 
           if (targetChat.isGroup) {
             handleGroupResponse(targetChat, updatedMessages, combinedContexts);
@@ -3190,7 +3520,7 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
       const timeGapContext = getTimeGapAndFrequencyContext(latestChat.messages, false, settingsRef.current, latestChat.timeAwarenessEnabled !== false);
       const reactionCtx = pendingReactionContextsRef.current[chatId];
       delete pendingReactionContextsRef.current[chatId];
-      const combinedContexts = combinePersonaContexts(memoryContext, buildPermaMemoryContext(latestChat), buildSessionMemoryContext(latestChat), scheduleContext, timeGapContext, reactionContext(reactionCtx, true));
+      const combinedContexts = combinePersonaContexts(memoryContext, buildPermaMemoryContext(latestChat), buildSessionMemoryContext(latestChat), buildLiveActivityContext(latestChat), scheduleContext, timeGapContext, reactionContext(reactionCtx, true));
 
       if (latestChat.isGroup) {
         handleGroupResponse(latestChat, latestChat.messages, combinedContexts);
@@ -3244,7 +3574,7 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
 
             const memoryContext = buildMemoryRecallContext(freshChat, combinedText);
             const scheduleContext = buildScheduleContext(freshChat);
-            const combinedContexts = combinePersonaContexts(memoryContext, buildPermaMemoryContext(freshChat), buildSessionMemoryContext(freshChat), scheduleContext, savedTimeGap, reactionContext(reactionCtx, userStackMessages.some(m => m.sender === 'me' && !m.isEvent && !m.isDeleted)));
+            const combinedContexts = combinePersonaContexts(memoryContext, buildPermaMemoryContext(freshChat), buildSessionMemoryContext(freshChat), buildLiveActivityContext(freshChat), scheduleContext, savedTimeGap, reactionContext(reactionCtx, userStackMessages.some(m => m.sender === 'me' && !m.isEvent && !m.isDeleted)));
 
             if (freshChat.isGroup) {
               await handleGroupResponse(freshChat, freshChat.messages, combinedContexts);
@@ -3346,7 +3676,7 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
         delete pendingReactionContextsRef.current[chatId];
         
         const scheduleContext = buildScheduleContext(targetChat);
-        const combinedContexts = combinePersonaContexts(buildPermaMemoryContext(targetChat), buildSessionMemoryContext(targetChat), scheduleContext, reactionContext(reactionCtx, false));
+        const combinedContexts = combinePersonaContexts(buildPermaMemoryContext(targetChat), buildSessionMemoryContext(targetChat), buildLiveActivityContext(targetChat), scheduleContext, reactionContext(reactionCtx, false));
 
         if (targetChat.isGroup) {
           handleGroupResponse(targetChat, targetChat.messages, combinedContexts);
@@ -3397,7 +3727,7 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
 
               const memoryContext = buildMemoryRecallContext(freshChat, combinedText);
               const scheduleContext = buildScheduleContext(freshChat);
-              const combinedContexts = combinePersonaContexts(memoryContext, buildPermaMemoryContext(freshChat), buildSessionMemoryContext(freshChat), scheduleContext, savedTimeGap, reactionContext(reactionCtx, userStackMessages.some(m => m.sender === 'me' && !m.isEvent && !m.isDeleted)));
+              const combinedContexts = combinePersonaContexts(memoryContext, buildPermaMemoryContext(freshChat), buildSessionMemoryContext(freshChat), buildLiveActivityContext(freshChat), scheduleContext, savedTimeGap, reactionContext(reactionCtx, userStackMessages.some(m => m.sender === 'me' && !m.isEvent && !m.isDeleted)));
 
               if (freshChat.isGroup) {
                 await handleGroupResponse(freshChat, freshChat.messages, combinedContexts);
@@ -4225,7 +4555,7 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
               otherMembers: group.memberIds?.filter(id => id !== responderId).map(id => chats.find(c => c.id === id)?.name || '') || []
             },
             settings,
-            combinePersonaContexts(memoryContext, buildPermaMemoryContext(activeGroupSnapshot), buildPermaMemoryContext(persona), buildSessionMemoryContext(activeGroupSnapshot), buildScheduleContext(persona)),
+            combinePersonaContexts(memoryContext, buildPermaMemoryContext(activeGroupSnapshot), buildPermaMemoryContext(persona), buildSessionMemoryContext(activeGroupSnapshot), buildLiveActivityContext(activeGroupSnapshot), buildScheduleContext(persona)),
             isVoiceNote,
             persona.voiceSettings,
             abortController.signal,
@@ -4590,7 +4920,7 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
         const last = items[items.length - 1].message;
         const hintContext = buildRetryHintContext(pendingRetryHintsRef.current[chatId]);
         delete pendingRetryHintsRef.current[chatId];
-        const combinedContexts = combinePersonaContexts(buildMemoryRecallContext(targetChat, last.text), buildPermaMemoryContext(targetChat), buildSessionMemoryContext(targetChat), buildScheduleContext(targetChat), getTimeGapAndFrequencyContext(updatedMessages, false, settingsRef.current, targetChat.timeAwarenessEnabled !== false), hintContext);
+        const combinedContexts = combinePersonaContexts(buildMemoryRecallContext(targetChat, last.text), buildPermaMemoryContext(targetChat), buildSessionMemoryContext(targetChat), buildLiveActivityContext(targetChat), buildScheduleContext(targetChat), getTimeGapAndFrequencyContext(updatedMessages, false, settingsRef.current, targetChat.timeAwarenessEnabled !== false), hintContext);
         if (targetChat.isGroup) await handleGroupResponse(targetChat, updatedMessages, combinedContexts, true);
         else await handleSingleResponse(targetChat, updatedMessages, combinedContexts, last.isImageRequest, last.text, true);
       }
@@ -4790,6 +5120,7 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
         buildMemoryRecallContext(freshChat, combinedText),
         buildPermaMemoryContext(freshChat),
         buildSessionMemoryContext(freshChat),
+        buildLiveActivityContext(freshChat),
         buildScheduleContext(freshChat),
         getTimeGapAndFrequencyContext(updatedMessagesSnapshot, false, currentSettings, freshChat.timeAwarenessEnabled !== false),
         hintContext
@@ -5336,6 +5667,7 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
             onOpenSettings={() => setShowSettingsPopover(true)}
             onProfileClick={() => setShowUserProfilePanel(true)}
             onCalendarClick={() => setShowCalendarWidget(true)}
+            onMemoryStudioClick={() => setMemoryStudioState({ tab: 'moments' })}
             onSendPhotoToChat={handleSendPhotoToChat}
             onMetaAIClick={() => handleChatSelect('6')}
             isMobile={isMobile}
@@ -5382,6 +5714,17 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
             onToggleStar={handleToggleStar}
             settings={settings}
             isMemorySyncing={Boolean(activeChat && memorySyncingChatIds.includes(activeChat.id))}
+            onOpenWithMe={() => activeChat && setWithMeModalChatId(activeChat.id)}
+            onOpenGames={() => activeChat && setGamesModalChatId(activeChat.id)}
+            onOpenCurator={() => activeChat && setCuratorRequest({ chatId: activeChat.id, location: activeChat.activeActivitySession?.location })}
+            onOpenWatch={() => activeChat && setWatchModalChatId(activeChat.id)}
+            onOpenTheater={() => activeChat && setTheaterChatId(activeChat.id)}
+            onUpdateActivity={handleUpdateActivity}
+            onEndActivity={handleEndActivity}
+            onUpdateGame={handleUpdateGame}
+            onEndGame={handleEndGame}
+            onUpdateWatch={handleUpdateWatch}
+            onEndWatch={handleEndWatch}
           />
           {isMobile && showDiaryMiniPlayer && activeChat && (!showProfilePanel) && (
             <DiaryMiniPlayer variant="chat" onOpenEntry={openDiaryFromMiniPlayer} />
@@ -5399,6 +5742,11 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
               onOpenSettings={() => setShowSettingsPopover(true)}
               pendingAtcReference={activeChat?.pendingAtcReference}
               onClearPendingAtc={handleClearPendingAtc}
+              onOpenWithMe={() => setWithMeModalChatId(activeChat.id)}
+              onOpenGames={() => setGamesModalChatId(activeChat.id)}
+              onOpenCurator={() => setCuratorRequest({ chatId: activeChat.id, location: activeChat.activeActivitySession?.location })}
+              hasActiveActivity={Boolean(activeChat.activeActivitySession)}
+              hasActiveGame={Boolean(activeChat.activeGameState)}
             />
           )}
         </div>
@@ -5495,7 +5843,130 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
               onOpenStudio={request => { setDiarySaveRequest(null); setDiaryStudio(request); }}
             />
           )}
+          {memoryStudioState && (
+            <MemoryStudioModal
+              chats={chats}
+              studioMoments={studioMoments}
+              trips={trips}
+              dismissedTripKeys={dismissedTripKeys}
+              initialTab={memoryStudioState.tab}
+              initialEditorUrl={memoryStudioState.editorUrl}
+              initialEditorLabel={memoryStudioState.editorLabel}
+              initialEditorCaption={memoryStudioState.editorCaption}
+              initialEditorLocation={memoryStudioState.editorLocation}
+              onClose={() => setMemoryStudioState(null)}
+              onOpenCurator={(opts) => {
+                const targetChatId = opts?.chatId || activeChat?.id || chats.find(c => !c.isGroup)?.id || chats[0]?.id;
+                if (!targetChatId) return;
+                setCuratorRequest({ chatId: targetChatId, imageUrl: opts?.imageUrl, tripId: opts?.tripId, location: opts?.location });
+              }}
+              onSaveStudioMoment={handleSaveStudioMoment}
+              onReplaceStudioMoment={handleReplaceStudioMoment}
+              onDeleteStudioMoment={handleDeleteStudioMoment}
+              onSendPhotoToChat={(targetChatId, dataUrl, caption) => {
+                void handleSendPhotoToChat(targetChatId, dataUrl, caption);
+                setMemoryStudioState(null);
+              }}
+              onSaveTrip={handleSaveTrip}
+              onDeleteTrip={handleDeleteTrip}
+              onDismissDetectedTrip={handleDismissDetectedTrip}
+              onAddRawFiles={handleAddRawStudioFiles}
+            />
+          )}
+          {curatorRequest && (() => {
+            const target = chats.find(c => c.id === curatorRequest.chatId);
+            if (!target) return null;
+            return (
+              <PhotoCuratorModal
+                chat={target}
+                settings={settings}
+                initialImageUrl={curatorRequest.imageUrl}
+                initialTripId={curatorRequest.tripId}
+                initialLocation={curatorRequest.location}
+                onClose={() => setCuratorRequest(null)}
+                onSaveStudioMoment={handleSaveStudioMoment}
+                onSendToChat={(dataUrl, caption) => {
+                  void handleSendPhotoToChat(target.id, dataUrl, caption);
+                  setCuratorRequest(null);
+                }}
+                onOpenEditor={(url, label, caption, location) => {
+                  setCuratorRequest(null);
+                  setMemoryStudioState({ tab: 'editor', editorUrl: url, editorLabel: label, editorCaption: caption, editorLocation: location });
+                }}
+                onUpdateWardrobePresets={handleUpdateWardrobePresets}
+              />
+            );
+          })()}
+          {theaterChatId && (() => {
+            const target = chats.find(c => c.id === theaterChatId);
+            if (!target?.activeWatchSession) return null;
+            return (
+              <MovieTheaterOverlay
+                chat={target}
+                session={target.activeWatchSession}
+                onClose={() => setTheaterChatId(null)}
+                onUpdateSession={(next) => handleUpdateWatch(target.id, next)}
+                onSendMessage={(text, frameUrl) => {
+                  if (frameUrl) {
+                    void handleSendPhotoToChat(target.id, frameUrl, text);
+                  } else {
+                    void handleSendMessage(text);
+                  }
+                }}
+              />
+            );
+          })()}
         </React.Suspense>
+
+        {withMeModalChatId && (() => {
+          const target = chats.find(c => c.id === withMeModalChatId);
+          if (!target) return null;
+          return (
+            <WithMeSetupModal
+              chat={target}
+              settings={settings}
+              existingSession={target.activeActivitySession}
+              onClose={() => setWithMeModalChatId(null)}
+              onStart={(session) => handleStartActivity(target.id, session)}
+              onUpdate={(session) => handleUpdateActivity(target.id, session)}
+              onEnd={(session) => handleEndActivity(target.id, session)}
+              onSwitchToWatch={() => {
+                setWithMeModalChatId(null);
+                setWatchModalChatId(target.id);
+              }}
+            />
+          );
+        })()}
+
+        {watchModalChatId && (() => {
+          const target = chats.find(c => c.id === watchModalChatId);
+          if (!target) return null;
+          return (
+            <MovieWatchSetupModal
+              chat={target}
+              settings={settings}
+              existingSession={target.activeWatchSession}
+              onClose={() => setWatchModalChatId(null)}
+              onStart={(session) => handleStartWatch(target.id, session)}
+              onUpdate={(session) => handleUpdateWatch(target.id, session)}
+              onEnd={(session) => handleEndWatch(target.id, session)}
+            />
+          );
+        })()}
+
+        {gamesModalChatId && (() => {
+          const target = chats.find(c => c.id === gamesModalChatId);
+          if (!target) return null;
+          return (
+            <GamesPickerModal
+              personaName={target.name}
+              activeGame={target.activeGameState}
+              onClose={() => setGamesModalChatId(null)}
+              onStartGame={(game) => handleStartGame(target.id, game)}
+              onEndGame={(game) => handleEndGame(target.id, game)}
+            />
+          );
+        })()}
 
         {showDiaryMiniPlayer && (
           <DiaryMiniPlayer variant="desktop" onOpenEntry={openDiaryFromMiniPlayer} />
@@ -5529,7 +6000,7 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
         )}
         {callSession && <CallOverlay key={callSession.id} call={callSession} onClose={() => { const closedChatId = callSession.chat.id; callSession.end(); setCallSession(null); recordChatActivity(closedChatId); settlePersonaPresenceAfterCall(closedChatId); void flushOfflineQueue(); }} />}
         {/* Mobile Floating Action Button Hub */}
-        {isMobile && activeView === 'list' && !showSettingsPopover && !showNewChatPanel && !showNewGroupPanel && !showUserProfilePanel && !showCalendarWidget && !showProfilePanel && !showUpdates && !diaryStudio && (
+        {isMobile && activeView === 'list' && !showSettingsPopover && !showNewChatPanel && !showNewGroupPanel && !showUserProfilePanel && !showCalendarWidget && !showProfilePanel && !showUpdates && !diaryStudio && !memoryStudioState && !curatorRequest && !watchModalChatId && !theaterChatId && (
           <MobileActionFAB
             onAddPersona={() => setShowNewChatPanel(true)}
             onMetaAIClick={() => handleChatSelect('6')}

@@ -372,6 +372,10 @@ export interface Chat {
   lastGeneratedImageMediaId?: string;
   lastGeneratedImageContext?: LastGeneratedImageContext;
   pendingAtcReference?: PendingAtcReference;
+  activeActivitySession?: ActiveActivitySession;
+  activeGameState?: ActiveGameState;
+  activeWatchSession?: ActiveWatchSession;
+  wardrobePresets?: WardrobePreset[];
   schedule?: PersonaSchedule;
   automation?: PersonaAutomation;
   humaneSettings?: HumaneSettings;
@@ -466,6 +470,10 @@ export interface PersonaBackupData {
     lastGeneratedImageMediaId?: string;
     lastGeneratedImageContext?: LastGeneratedImageContext;
     pendingAtcReference?: PendingAtcReference;
+    activeActivitySession?: ActiveActivitySession;
+    activeGameState?: ActiveGameState;
+    activeWatchSession?: ActiveWatchSession;
+    wardrobePresets?: WardrobePreset[];
     imageModel?: string;
     voiceModel?: string;
   };
@@ -510,4 +518,193 @@ export interface PermaMemoryItem {
   pinned?: boolean;
   createdAt: string;
   updatedAt?: string;
+}
+
+// Phase 5A: "With Me" Outing / Activity Mode & Built-In Games
+export type ActivityPresetId =
+  | 'cafe'
+  | 'walk'
+  | 'errands'
+  | 'trek'
+  | 'trip'
+  | 'home'
+  | 'study'
+  | 'custom';
+
+export type ActivityVibeId = 'chill' | 'playful' | 'curious' | 'cozy' | 'hype';
+
+export interface ActivityChecklistItem {
+  id: string;
+  text: string;
+  done: boolean;
+}
+
+export interface ActivitySpatialBlueprint {
+  settingSummary: string;
+  localFlavor: string[];
+  stages: string[];
+  checklist: ActivityChecklistItem[];
+  grounded?: boolean;
+  source?: 'ai-grounded' | 'ai' | 'preset';
+  updatedAt: string;
+}
+
+export interface ActiveActivitySession {
+  id: string;
+  presetId: ActivityPresetId;
+  title: string;
+  location?: string;
+  coordinates?: { lat: number; lng: number };
+  vibe: ActivityVibeId;
+  startedAt: string;
+  stageIndex: number;
+  stages: string[];
+  checklist: ActivityChecklistItem[];
+  spatialSummary: string;
+  localFlavor: string[];
+  grounded?: boolean;
+  notes?: string;
+  updatedAt: string;
+}
+
+export type GameType =
+  | '20-questions'
+  | 'truth-or-dare'
+  | 'trivia'
+  | 'story-builder'
+  | 'word-chain';
+
+export interface ActiveGameState {
+  id: string;
+  gameType: GameType;
+  topic?: string;
+  starterRole?: 'persona' | 'user';
+  round: number;
+  startedAt: string;
+  updatedAt: string;
+}
+
+// Phase 5B: Memory Studio, Wardrobe Presets, Trips & Smart Photo Curator
+export interface WardrobePreset {
+  id: string;
+  name: string;
+  description?: string;
+  refMediaId?: string;
+  refUrl?: string;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface StudioMoment {
+  id: string;
+  kind: 'raw' | 'curated' | 'edited';
+  mediaId: string;
+  chatId?: string;
+  tripId?: string;
+  caption?: string;
+  location?: string;
+  dateKey: string;
+  includePersona?: boolean;
+  userInFrame?: boolean;
+  outfitText?: string;
+  promptUsed?: string;
+  sourceMediaId?: string;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface TripRecord {
+  id: string;
+  title: string;
+  location?: string;
+  startDate: string;
+  endDate: string;
+  chatIds: string[];
+  momentIds: string[];
+  outfitPresetId?: string;
+  notes?: string;
+  source: 'planned' | 'detected' | 'manual';
+  sourceKey?: string;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface CuratorSuggestion {
+  personAlreadyInFrame: boolean;
+  lightingMood: string;
+  cameraAngle: string;
+  suggestedPlacement: string;
+  suggestedOutfit: string;
+  suggestedCaption: string;
+  personaNote: string;
+  mood: string;
+}
+
+export type PhotoEditorCropAspect = 'free' | '1:1' | '4:5' | '3:4' | '16:9';
+export type PhotoEditorFrame = 'none' | 'polaroid' | 'film' | 'postcard' | 'minimal';
+export type PhotoEditorCaptionStyle = 'clean' | 'handwritten';
+
+export interface PhotoEditorState {
+  cropAspect: PhotoEditorCropAspect;
+  rotateDeg: 0 | 90 | 180 | 270;
+  straightenDeg: number; // -15..15
+  flipH: boolean;
+  flipV: boolean;
+  exposure: number; // -100..100
+  contrast: number; // -100..100
+  highlights: number; // -100..100
+  shadows: number; // -100..100
+  warmth: number; // -100..100
+  tint: number; // -100..100
+  saturation: number; // -100..100
+  fade: number; // 0..100
+  grain: number; // 0..100
+  vignette: number; // 0..100
+  softness: number; // 0..100
+  frame: PhotoEditorFrame;
+  showDateStamp: boolean;
+  dateText: string;
+  showLocationStamp: boolean;
+  locationText: string;
+  captionText: string;
+  captionStyle: PhotoEditorCaptionStyle;
+}
+
+// Phase 5C: Movie & Binge Watch Mode (Timestamp-Synced Beat Sheet + Idle Auto-Text Nudges)
+export type WatchPacing = 'manual' | 'quiet' | 'normal' | 'chatty';
+
+export interface MovieBeat {
+  id: string;
+  atSec: number;
+  label: string;
+  mood: string;
+  spoilerSafeCue: string;
+  reactionHint: string;
+  importance: 1 | 2 | 3;
+  triggered?: boolean;
+}
+
+export interface SrtCue {
+  startSec: number;
+  endSec: number;
+  text: string;
+}
+
+export interface ActiveWatchSession {
+  id: string;
+  title: string;
+  episode?: string;
+  startedAt: string;
+  baseElapsedSec: number;
+  running: boolean;
+  lastResumedAtMs?: number;
+  runtimeSec: number;
+  pacing: WatchPacing;
+  whisperMode: boolean;
+  grounded?: boolean;
+  beats: MovieBeat[];
+  srtCues?: SrtCue[];
+  lastNudgeAtMs?: number;
+  lastMood?: string;
+  updatedAt: string;
 }

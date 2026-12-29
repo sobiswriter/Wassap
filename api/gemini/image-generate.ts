@@ -463,77 +463,88 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     }
 
     const { model, action_and_setting } = payload;
-    const mode = payload.mode || (payload.is_persona_subject ? 'selfie' : 'pov');
-    const isSubject = mode === 'selfie' || mode === 'candid';
-
-    const gender = (payload.personaGender || payload.gender || '').toLowerCase();
-    const isMale = gender === 'male' || gender === 'man' || gender === 'boy' || gender === 'brother' || gender === 'bro' || gender === 'father' || gender === 'dad' || gender === 'guy';
-    const subjPronoun = isMale ? 'He' : 'She';
-    const possPronoun = isMale ? 'his' : 'her';
-    const personLabel = isMale ? 'same man' : 'same woman';
-
-    const avatarInput = await resolveRemoteImageInput(
-      payload.avatarBase64,
-      payload.avatarMimeType || 'image/jpeg',
-      payload.avatarUrl,
-      isSubject,
-      'avatar'
-    );
-    const lastGenInput = await resolveRemoteImageInput(
-      payload.lastGeneratedImageBase64,
-      payload.lastGeneratedImageMimeType || 'image/jpeg',
-      payload.lastGeneratedImageUrl,
-      true,
-      'lastGenerated'
-    );
-    const atcInput = await resolveRemoteImageInput(
-      payload.atcImageBase64,
-      payload.atcImageMimeType || 'image/jpeg',
-      payload.atcImageUrl,
-      true,
-      'atc'
-    );
-    const userAvatarInput = await resolveRemoteImageInput(
-      payload.userAvatarBase64,
-      payload.userAvatarMimeType || 'image/jpeg',
-      payload.userAvatarUrl,
-      true,
-      'userAvatar'
-    );
-
     const ai = getVertexClient();
-    const cleanAvatar = stripBase64DataPrefix(avatarInput.base64);
-    const cleanLastGen = stripBase64DataPrefix(lastGenInput.base64);
-    const cleanAtc = stripBase64DataPrefix(atcInput.base64);
-    const cleanUserAvatar = stripBase64DataPrefix(userAvatarInput.base64);
+    let parts: any[] = [];
+    let promptText = '';
+    let aspectRatio = '3:4';
 
-    const parts: any[] = [];
-    const slots: Array<{ role: 'persona' | 'last_scene' | 'atc' | 'me'; detail?: string }> = [];
-    if (isSubject && cleanAvatar) {
-      parts.push({ inlineData: { mimeType: avatarInput.mimeType || 'image/jpeg', data: cleanAvatar } });
-      slots.push({ role: 'persona' });
-    }
-    if (cleanLastGen) {
-      parts.push({ inlineData: { mimeType: lastGenInput.mimeType || 'image/jpeg', data: cleanLastGen } });
-      slots.push({ role: 'last_scene' });
-    }
-    if (cleanAtc) {
-      parts.push({ inlineData: { mimeType: atcInput.mimeType || 'image/jpeg', data: cleanAtc } });
-      slots.push({ role: 'atc', detail: payload.atcCaption });
-    }
-    if (cleanUserAvatar) {
-      parts.push({ inlineData: { mimeType: userAvatarInput.mimeType || 'image/jpeg', data: cleanUserAvatar } });
-      slots.push({ role: 'me', detail: payload.userName });
-    }
+    if (payload.curatorMode && Array.isArray(payload.curatorRefs) && payload.curatorRefs.length > 0) {
+      for (const ref of payload.curatorRefs.slice(0, 4)) {
+        const cleaned = stripBase64DataPrefix(ref?.base64);
+        if (cleaned) {
+          parts.push({ inlineData: { mimeType: ref?.mimeType || 'image/jpeg', data: cleaned } });
+        }
+      }
+      promptText = String(payload.curatorPrompt || action_and_setting || '').trim();
+      parts.push({ text: promptText });
+      if (payload.curatorAspectRatio && ['1:1', '3:4', '4:3', '4:5', '9:16', '16:9'].includes(payload.curatorAspectRatio)) {
+        aspectRatio = payload.curatorAspectRatio;
+      }
+    } else {
+      const mode = payload.mode || (payload.is_persona_subject ? 'selfie' : 'pov');
+      const isSubject = mode === 'selfie' || mode === 'candid';
 
-    const basePrompt = buildPersonaPhotoPrompt(mode, action_and_setting, payload.userRequest || '',
-      Boolean(cleanAvatar && isSubject), payload.user_wants_posed, payload.personaName);
-    const lastSceneSummary = formatLastSceneContextPrompt(payload.lastSceneContext);
-    const lockedOutfit = payload.lockedOutfit || payload.lastSceneContext?.outfit;
-    const lastPose = payload.lastPose || payload.lastSceneContext?.pose;
-    const multiGuidance = buildMultiImageReferenceGuidance(slots, payload.personaName, lastSceneSummary, payload.atcCaption, lockedOutfit, lastPose);
-    const promptText = multiGuidance ? `${basePrompt}${multiGuidance}` : basePrompt;
-    parts.push({ text: promptText });
+      const avatarInput = await resolveRemoteImageInput(
+        payload.avatarBase64,
+        payload.avatarMimeType || 'image/jpeg',
+        payload.avatarUrl,
+        isSubject,
+        'avatar'
+      );
+      const lastGenInput = await resolveRemoteImageInput(
+        payload.lastGeneratedImageBase64,
+        payload.lastGeneratedImageMimeType || 'image/jpeg',
+        payload.lastGeneratedImageUrl,
+        true,
+        'lastGenerated'
+      );
+      const atcInput = await resolveRemoteImageInput(
+        payload.atcImageBase64,
+        payload.atcImageMimeType || 'image/jpeg',
+        payload.atcImageUrl,
+        true,
+        'atc'
+      );
+      const userAvatarInput = await resolveRemoteImageInput(
+        payload.userAvatarBase64,
+        payload.userAvatarMimeType || 'image/jpeg',
+        payload.userAvatarUrl,
+        true,
+        'userAvatar'
+      );
+
+      const cleanAvatar = stripBase64DataPrefix(avatarInput.base64);
+      const cleanLastGen = stripBase64DataPrefix(lastGenInput.base64);
+      const cleanAtc = stripBase64DataPrefix(atcInput.base64);
+      const cleanUserAvatar = stripBase64DataPrefix(userAvatarInput.base64);
+
+      const slots: Array<{ role: 'persona' | 'last_scene' | 'atc' | 'me'; detail?: string }> = [];
+      if (isSubject && cleanAvatar) {
+        parts.push({ inlineData: { mimeType: avatarInput.mimeType || 'image/jpeg', data: cleanAvatar } });
+        slots.push({ role: 'persona' });
+      }
+      if (cleanLastGen) {
+        parts.push({ inlineData: { mimeType: lastGenInput.mimeType || 'image/jpeg', data: cleanLastGen } });
+        slots.push({ role: 'last_scene' });
+      }
+      if (cleanAtc) {
+        parts.push({ inlineData: { mimeType: atcInput.mimeType || 'image/jpeg', data: cleanAtc } });
+        slots.push({ role: 'atc', detail: payload.atcCaption });
+      }
+      if (cleanUserAvatar) {
+        parts.push({ inlineData: { mimeType: userAvatarInput.mimeType || 'image/jpeg', data: cleanUserAvatar } });
+        slots.push({ role: 'me', detail: payload.userName });
+      }
+
+      const basePrompt = buildPersonaPhotoPrompt(mode, action_and_setting, payload.userRequest || '',
+        Boolean(cleanAvatar && isSubject), payload.user_wants_posed, payload.personaName);
+      const lastSceneSummary = formatLastSceneContextPrompt(payload.lastSceneContext);
+      const lockedOutfit = payload.lockedOutfit || payload.lastSceneContext?.outfit;
+      const lastPose = payload.lastPose || payload.lastSceneContext?.pose;
+      const multiGuidance = buildMultiImageReferenceGuidance(slots, payload.personaName, lastSceneSummary, payload.atcCaption, lockedOutfit, lastPose);
+      promptText = multiGuidance ? `${basePrompt}${multiGuidance}` : basePrompt;
+      parts.push({ text: promptText });
+    }
 
     let generatedBase64: string | undefined;
     let generatedMime = 'image/jpeg';
@@ -565,9 +576,9 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
           contents: [{ role: 'user', parts }],
           config: {
             responseModalities: ["IMAGE"],
-            aspectRatio: "3:4",
+            aspectRatio,
             imageConfig: {
-              aspectRatio: "3:4",
+              aspectRatio,
               ...(currentModel === 'gemini-nano-banana-3' ? { imageSize: '1K' } : {}),
             },
           } as any,

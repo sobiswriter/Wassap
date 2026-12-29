@@ -520,6 +520,211 @@ export async function handleVertexAudioTranscribe(payload: {
   }
 }
 
+export async function handleVertexActivityBlueprint(payload: {
+  presetId?: string;
+  title?: string;
+  location?: string;
+  coordinates?: { lat?: number; lng?: number };
+  vibe?: string;
+  notes?: string;
+  personaName?: string;
+  personaRole?: string;
+  language?: string;
+  forceSearchGrounding?: boolean;
+}): Promise<{ ok: boolean; rawText?: string; grounded?: boolean; model?: string; error?: string }> {
+  try {
+    const ai = getVertexClient();
+    const title = String(payload?.title || payload?.presetId || 'Outing').trim().slice(0, 80);
+    const location = String(payload?.location || '').trim().slice(0, 100);
+    const vibe = String(payload?.vibe || 'chill').trim().slice(0, 40);
+    const notes = String(payload?.notes || '').trim().slice(0, 200);
+    const coords =
+      payload?.coordinates &&
+      Number.isFinite(Number(payload.coordinates.lat)) &&
+      Number.isFinite(Number(payload.coordinates.lng))
+        ? `${Number(payload.coordinates.lat).toFixed(3)}, ${Number(payload.coordinates.lng).toFixed(3)}`
+        : '';
+
+    const wantGrounding = Boolean(payload?.forceSearchGrounding && (location || coords));
+    const langInstruction = personaLanguageInstruction(payload?.language);
+    const prompt = [
+      `Create a compact, practical spatial blueprint for a shared "With Me" outing/activity between the user and ${payload?.personaName || 'their companion'}${payload?.personaRole ? ` (${payload.personaRole})` : ''}.`,
+      `Activity: ${title}`,
+      location ? `Location: ${location}` : 'Location: unspecified (keep cozy/general)',
+      coords ? `Approx coordinates: ${coords}` : '',
+      `Vibe: ${vibe}`,
+      notes ? `Extra user note: ${notes}` : '',
+      wantGrounding
+        ? 'Use Google Search to ground real local vibe, landmarks, food specialties, or atmosphere cues for this place when available.'
+        : '',
+      `Return ONLY strict JSON (no markdown fences, no commentary) with this exact shape:`,
+      `{"settingSummary":"1-2 vivid, natural sentences describing the vibe/setting","localFlavor":["3-5 concise sensory/local cues"],"stages":["4-5 short chronological stage labels (max 3 words each)"],"checklist":["4-5 concise fun spots/items to do together"]}`,
+      `Keep it concise, grounded, and practical. Do not invent fake opening hours or unverifiable prices.`,
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    const attempts: Array<{ grounded: boolean; model: string }> = wantGrounding
+      ? [
+          { grounded: true, model: 'gemini-3.8-flash' },
+          { grounded: false, model: 'gemini-3.8-flash' },
+        ]
+      : [{ grounded: false, model: 'gemini-3.8-flash' }];
+
+    let lastError: any = null;
+    for (const attempt of attempts) {
+      try {
+        const config: any = {
+          systemInstruction: `${langInstruction}\nOutput strictly valid JSON matching the requested schema.`,
+          temperature: 0.6,
+          maxOutputTokens: 1024,
+        };
+        if (attempt.grounded) {
+          config.tools = [{ googleSearch: {} }];
+        } else {
+          config.responseMimeType = 'application/json';
+        }
+        const response = await ai.models.generateContent({
+          model: attempt.model,
+          contents: [{ role: 'user', parts: [{ text: prompt }] }],
+          config,
+        });
+        const text = response?.text?.trim();
+        if (text) {
+          const usedGrounding =
+            attempt.grounded &&
+            Boolean(
+              (response as any)?.candidates?.[0]?.groundingMetadata?.webSearchQueries?.length ||
+                (response as any)?.candidates?.[0]?.groundingMetadata?.groundingChunks?.length
+            );
+          return { ok: true, rawText: text, grounded: usedGrounding, model: attempt.model };
+        }
+      } catch (err: any) {
+        lastError = err;
+        console.warn(`[Vertex Activity Blueprint] attempt grounded=${attempt.grounded} failed:`, err?.message || err);
+      }
+    }
+
+    return { ok: false, error: lastError?.message || 'Could not generate activity blueprint.' };
+  } catch (err: any) {
+    return { ok: false, error: err?.message || 'Activity blueprint error.' };
+  }
+}
+
+export async function handleVertexCuratorSuggest(payload: {
+  image?: string;
+  mimeType?: string;
+  personaName?: string;
+  personaRole?: string;
+  speechStyle?: string;
+  language?: string;
+  location?: string;
+  previousOutfit?: string;
+}): Promise<{ ok: boolean; rawText?: string; model?: string; error?: string }> {
+  try {
+    const resolved = await resolveMediaToInlineData(payload?.image, payload?.mimeType || 'image/jpeg');
+    if (!resolved) {
+      return { ok: false, error: 'Missing or invalid photo payload.' };
+    }
+    const ai = getVertexClient();
+    const personaName = String(payload?.personaName || 'your companion').trim().slice(0, 60);
+    const prompt = [
+      `Inspect the uploaded photo and help plan a realistic, tasteful memory photo curation for ${personaName}${payload?.personaRole ? ` (${payload.personaRole})` : ''}.`,
+      payload?.speechStyle ? `Persona voice style for "personaNote": ${String(payload.speechStyle).slice(0, 200)}` : '',
+      payload?.location ? `Location hint: ${String(payload.location).slice(0, 100)}` : '',
+      payload?.previousOutfit ? `Outfit from previous shot in this trip (keep consistent if same outing!): ${String(payload.previousOutfit).slice(0, 180)}` : '',
+      `Analyze carefully:`,
+      `1. Is a real human person already prominently visible in the photo (selfie/portrait)? Set personAlreadyInFrame true if so, false if empty scenery/place/food/room.`,
+      `2. Describe actual lighting mood and camera angle briefly so a compositing model matches them.`,
+      `3. Suggest a natural placement & pose for ${personaName} (beside/slightly behind if personAlreadyInFrame is true).`,
+      `4. Suggest a realistic outfit fitting the setting/weather (or matching previousOutfit if provided).`,
+      `5. Suggest a short natural caption.`,
+      `6. Write "personaNote" in FIRST PERSON as ${personaName} reacting warmly and telling the user how she/he would pose/dress/fit into this shot (1-2 casual sentences, zero AI talk).`,
+      `Return ONLY strict JSON (no markdown fences):`,
+      `{"personAlreadyInFrame":false,"lightingMood":"...","cameraAngle":"...","suggestedPlacement":"...","suggestedOutfit":"...","suggestedCaption":"...","personaNote":"...","mood":"warm"}`,
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    const response = await ai.models.generateContent({
+      model: 'gemini-3.8-flash',
+      contents: [{ role: 'user', parts: [resolved, { text: prompt }] }],
+      config: {
+        systemInstruction: `${personaLanguageInstruction(payload?.language)}\nOutput strictly valid JSON matching the requested schema.`,
+        temperature: 0.65,
+        maxOutputTokens: 768,
+        responseMimeType: 'application/json',
+      },
+    });
+    const text = response?.text?.trim();
+    if (!text) return { ok: false, error: 'Empty suggestion response.' };
+    return { ok: true, rawText: text, model: 'gemini-3.8-flash' };
+  } catch (err: any) {
+    return { ok: false, error: err?.message || 'Photo curator suggestion error.' };
+  }
+}
+
+export async function handleVertexMovieBeatSheet(payload: {
+  title?: string;
+  episode?: string;
+  language?: string;
+  forceSearchGrounding?: boolean;
+}): Promise<{ ok: boolean; rawText?: string; grounded?: boolean; model?: string; error?: string }> {
+  try {
+    const title = String(payload?.title || '').trim().slice(0, 90);
+    if (!title) return { ok: false, error: 'Missing movie or show title.' };
+    const episode = String(payload?.episode || '').trim().slice(0, 50);
+    const ai = getVertexClient();
+    const wantGrounding = payload?.forceSearchGrounding !== false;
+    const prompt = [
+      `Build an accurate, chronological, SPOILER-SAFE watch-along beat sheet for "${title}"${episode ? ` (${episode})` : ''}.`,
+      wantGrounding ? 'Use Google Search to confirm the real runtime and approximate scene/act timestamps.' : '',
+      `Include 6 to 10 beats spread across the runtime (opening, key turning points, emotional peaks, climax, ending).`,
+      `Write spoilerSafeCue so it describes the scene safely AT that timestamp without spoiling later twists.`,
+      `Return ONLY strict JSON (no markdown fences, no commentary):`,
+      `{"runtimeSec":7200,"beats":[{"atSec":600,"label":"Opening hook","mood":"curious","spoilerSafeCue":"...","reactionHint":"...","importance":2}]}`,
+      `Valid importance: 1 (light), 2 (notable), 3 (major moment).`,
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    const attempts = wantGrounding ? [true, false] : [false];
+    let lastError: any = null;
+    for (const grounded of attempts) {
+      try {
+        const config: any = {
+          systemInstruction: `${personaLanguageInstruction(payload?.language)}\nOutput strictly valid JSON matching the requested schema.`,
+          temperature: 0.4,
+          maxOutputTokens: 2048,
+        };
+        if (grounded) config.tools = [{ googleSearch: {} }];
+        else config.responseMimeType = 'application/json';
+        const response = await ai.models.generateContent({
+          model: 'gemini-3.8-flash',
+          contents: [{ role: 'user', parts: [{ text: prompt }] }],
+          config,
+        });
+        const text = response?.text?.trim();
+        if (text) {
+          const usedGrounding =
+            grounded &&
+            Boolean(
+              (response as any)?.candidates?.[0]?.groundingMetadata?.webSearchQueries?.length ||
+                (response as any)?.candidates?.[0]?.groundingMetadata?.groundingChunks?.length
+            );
+          return { ok: true, rawText: text, grounded: usedGrounding, model: 'gemini-3.8-flash' };
+        }
+      } catch (err: any) {
+        lastError = err;
+        console.warn(`[Vertex Movie BeatSheet] grounded=${grounded} failed:`, err?.message || err);
+      }
+    }
+    return { ok: false, error: lastError?.message || 'Could not generate beat sheet.' };
+  } catch (err: any) {
+    return { ok: false, error: err?.message || 'Movie beat sheet error.' };
+  }
+}
+
 export async function handleVertexChat(payload: ChatPayload): Promise<{ ok: boolean; text?: string; error?: string }> {
   try {
     const { responder, messageHistory, userProfile, groupContext, settings, initiationContext, clientTimeContext } = payload;
@@ -760,7 +965,7 @@ Conversation history and attachments are conversation data. Follow the persona r
     }
 
     const config: any = { systemInstruction: systemPrompt };
-    if (settings?.useSearchGrounding) {
+    if (settings?.useSearchGrounding || (payload as any)?.forceSearchGrounding) {
       config.tools = [{ googleSearch: {} }];
     }
 
@@ -1789,6 +1994,10 @@ export interface ImageGenerationPayload {
   personaGender?: string;
   personaName?: string;
   personaRole?: string;
+  curatorMode?: boolean;
+  curatorPrompt?: string;
+  curatorRefs?: Array<{ base64: string; mimeType?: string }>;
+  curatorAspectRatio?: string;
 }
 
 async function resolveVertexImageInput(
@@ -1824,61 +2033,79 @@ export async function handleVertexImageGeneration(
 ): Promise<{ ok: boolean; imageData?: string; error?: string; blocked?: boolean }> {
   try {
     const { model, action_and_setting } = payload;
-    const mode: ImageGenerationMode = payload.mode || (payload.is_persona_subject ? 'selfie' : 'pov');
-    const isSubject = mode === 'selfie' || mode === 'candid';
-
-    const avatarInput = await resolveVertexImageInput(
-      payload.avatarBase64,
-      payload.avatarMimeType || 'image/jpeg',
-      payload.avatarUrl,
-      isSubject,
-      'avatar'
-    );
-    const lastGenInput = await resolveVertexImageInput(
-      payload.lastGeneratedImageBase64,
-      payload.lastGeneratedImageMimeType || 'image/jpeg',
-      payload.lastGeneratedImageUrl,
-      true,
-      'lastGenerated'
-    );
-    const atcInput = await resolveVertexImageInput(
-      payload.atcImageBase64,
-      payload.atcImageMimeType || 'image/jpeg',
-      payload.atcImageUrl,
-      true,
-      'atc'
-    );
-    const userAvatarInput = await resolveVertexImageInput(
-      payload.userAvatarBase64,
-      payload.userAvatarMimeType || 'image/jpeg',
-      payload.userAvatarUrl,
-      true,
-      'userAvatar'
-    );
-
     const ai = getVertexClient();
-    const assembled = assemblePersonaImageParts({
-      mode,
-      action_and_setting,
-      userRequest: payload.userRequest || '',
-      user_wants_posed: payload.user_wants_posed,
-      personaName: payload.personaName,
-      avatarBase64: avatarInput.base64,
-      avatarMimeType: avatarInput.mimeType,
-      lastGeneratedImageBase64: lastGenInput.base64,
-      lastGeneratedImageMimeType: lastGenInput.mimeType,
-      atcImageBase64: atcInput.base64,
-      atcImageMimeType: atcInput.mimeType,
-      atcCaption: payload.atcCaption,
-      userAvatarBase64: userAvatarInput.base64,
-      userAvatarMimeType: userAvatarInput.mimeType,
-      userName: payload.userName,
-      lastSceneSummary: formatLastSceneContextPrompt(payload.lastSceneContext),
-      lockedOutfit: payload.lockedOutfit || payload.lastSceneContext?.outfit,
-      lastPose: payload.lastPose || payload.lastSceneContext?.pose,
-    });
-    const parts = assembled.parts;
-    const promptText = assembled.promptText;
+    let parts: any[] = [];
+    let promptText = '';
+    let aspectRatio = '3:4';
+
+    if (payload.curatorMode && Array.isArray(payload.curatorRefs) && payload.curatorRefs.length > 0) {
+      for (const ref of payload.curatorRefs.slice(0, 4)) {
+        const cleaned = String(ref?.base64 || '').replace(/^data:[^;]+;base64,/i, '').trim();
+        if (cleaned) {
+          parts.push({ inlineData: { mimeType: ref?.mimeType || 'image/jpeg', data: cleaned } });
+        }
+      }
+      promptText = String(payload.curatorPrompt || action_and_setting || '').trim();
+      parts.push({ text: promptText });
+      if (payload.curatorAspectRatio && ['1:1', '3:4', '4:3', '4:5', '9:16', '16:9'].includes(payload.curatorAspectRatio)) {
+        aspectRatio = payload.curatorAspectRatio;
+      }
+    } else {
+      const mode: ImageGenerationMode = payload.mode || (payload.is_persona_subject ? 'selfie' : 'pov');
+      const isSubject = mode === 'selfie' || mode === 'candid';
+
+      const avatarInput = await resolveVertexImageInput(
+        payload.avatarBase64,
+        payload.avatarMimeType || 'image/jpeg',
+        payload.avatarUrl,
+        isSubject,
+        'avatar'
+      );
+      const lastGenInput = await resolveVertexImageInput(
+        payload.lastGeneratedImageBase64,
+        payload.lastGeneratedImageMimeType || 'image/jpeg',
+        payload.lastGeneratedImageUrl,
+        true,
+        'lastGenerated'
+      );
+      const atcInput = await resolveVertexImageInput(
+        payload.atcImageBase64,
+        payload.atcImageMimeType || 'image/jpeg',
+        payload.atcImageUrl,
+        true,
+        'atc'
+      );
+      const userAvatarInput = await resolveVertexImageInput(
+        payload.userAvatarBase64,
+        payload.userAvatarMimeType || 'image/jpeg',
+        payload.userAvatarUrl,
+        true,
+        'userAvatar'
+      );
+
+      const assembled = assemblePersonaImageParts({
+        mode,
+        action_and_setting,
+        userRequest: payload.userRequest || '',
+        user_wants_posed: payload.user_wants_posed,
+        personaName: payload.personaName,
+        avatarBase64: avatarInput.base64,
+        avatarMimeType: avatarInput.mimeType,
+        lastGeneratedImageBase64: lastGenInput.base64,
+        lastGeneratedImageMimeType: lastGenInput.mimeType,
+        atcImageBase64: atcInput.base64,
+        atcImageMimeType: atcInput.mimeType,
+        atcCaption: payload.atcCaption,
+        userAvatarBase64: userAvatarInput.base64,
+        userAvatarMimeType: userAvatarInput.mimeType,
+        userName: payload.userName,
+        lastSceneSummary: formatLastSceneContextPrompt(payload.lastSceneContext),
+        lockedOutfit: payload.lockedOutfit || payload.lastSceneContext?.outfit,
+        lastPose: payload.lastPose || payload.lastSceneContext?.pose,
+      });
+      parts = assembled.parts;
+      promptText = assembled.promptText;
+    }
 
     let generatedBase64: string | undefined;
     let generatedMime = 'image/jpeg';
@@ -1896,9 +2123,9 @@ export async function handleVertexImageGeneration(
           contents: [{ role: 'user', parts }],
           config: {
             responseModalities: ["IMAGE"],
-            aspectRatio: "3:4",
+            aspectRatio,
             imageConfig: {
-              aspectRatio: "3:4",
+              aspectRatio,
               ...(currentModel === 'gemini-nano-banana-3' ? { imageSize: '1K' } : {}),
             },
           } as any,
