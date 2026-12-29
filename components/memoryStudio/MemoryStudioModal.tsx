@@ -86,7 +86,7 @@ export const MemoryStudioModal: React.FC<MemoryStudioModalProps> = ({
   return (
     <div
       data-modal="memory-studio"
-      className="fixed inset-0 z-[4400] app-panel flex flex-col overflow-hidden animate-in fade-in duration-150"
+      className="fixed inset-0 z-[4400] bg-white dark:bg-[#0b141a] flex flex-col overflow-hidden"
     >
       {/* Top Bar */}
       <header className="px-3 sm:px-4 pt-[max(env(safe-area-inset-top),10px)] pb-2.5 app-header border-b app-border flex items-center justify-between gap-2 shrink-0">

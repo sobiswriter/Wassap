@@ -169,9 +169,9 @@ export const MomentsTab: React.FC<MomentsTabProps> = ({
             onChange={(e) => setChatFilter(e.target.value)}
             className="flex-1 min-w-0 sm:flex-initial sm:min-w-[210px] px-2.5 py-1.5 rounded-lg border app-border bg-transparent text-[12px] text-primary outline-none focus:border-[#00a884]"
           >
-            <option value="all" className="bg-[#182229] text-white">All companions & uploads</option>
+            <option value="all" className="bg-white text-[#111b21] dark:bg-[#182229] dark:text-white">All companions & uploads</option>
             {chats.filter((c) => !c.isGroup).map((c) => (
-              <option key={c.id} value={c.id} className="bg-[#182229] text-white">
+              <option key={c.id} value={c.id} className="bg-white text-[#111b21] dark:bg-[#182229] dark:text-white">
                 {c.name}
               </option>
             ))}

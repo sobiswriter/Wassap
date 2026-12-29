@@ -104,13 +104,14 @@ export function discoverTripsFromAppData(
       });
     }
 
-    // 4. 3-Day Active Memory tiles matching outing keywords
+    // 4. 3-Day Active Memory tiles matching outing keywords (skip auto-logged With Me summaries already covered by step 1)
     const tiles = chat.sessionMemory?.todayTimeline || [];
     const activeDate = chat.sessionMemory?.todayDate || new Date().toISOString().slice(0, 10);
     for (const tile of tiles) {
       if (!OUTING_KEYWORDS_RE.test(tile)) continue;
       const cleaned = tile.replace(/^\[(Today|Yesterday)\]\s*/i, '').trim().slice(0, 64);
       if (!cleaned) continue;
+      if (/^(Spent\s+\S+(?:\s+\S+)?\s+together:|Saved Trip Diary:)/i.test(cleaned)) continue;
       pushCandidate({
         title: cleaned,
         startDate: activeDate,

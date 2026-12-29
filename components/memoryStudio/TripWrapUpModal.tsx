@@ -251,7 +251,7 @@ export const TripWrapUpModal: React.FC<TripWrapUpModalProps> = ({
                   className="w-full px-3 py-2 rounded-xl border app-border bg-transparent text-[13px] text-primary outline-none focus:border-[#00a884]"
                 >
                   {chats.filter((c) => !c.isGroup).map((c) => (
-                    <option key={c.id} value={c.id} className="bg-[#182229] text-white">
+                    <option key={c.id} value={c.id} className="bg-white text-[#111b21] dark:bg-[#182229] dark:text-white">
                       {c.name}
                     </option>
                   ))}

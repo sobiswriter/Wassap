@@ -134,11 +134,24 @@ test('tripDiscovery: spots planned With Me events, outing diaries, photo cluster
           createdAt: '2026-12-27T18:00:00Z',
         },
       ],
+      sessionMemory: {
+        todayDate: '2026-12-28',
+        currentLocation: '',
+        currentCompany: '',
+        todayTimeline: [
+          '[Today] Spent 1h 20m together: Sunset Drive at Marine Drive',
+          '[Today] Saved Trip Diary: Sunset Drive at Marine Drive (2 photos)',
+          '[Today] spontaneous cafe run near library',
+        ],
+      },
     },
   ] as unknown as Chat[];
 
   const discovered = discoverTripsFromAppData(chats, []);
   assert.ok(discovered.some((t) => t.title === 'Sunset Drive' && t.source === 'planned' && t.location === 'Marine Drive'));
+  assert.ok(!discovered.some((t) => t.title.includes('Spent 1h 20m together')));
+  assert.ok(!discovered.some((t) => t.title.includes('Saved Trip Diary:')));
+  assert.ok(discovered.some((t) => t.title.includes('spontaneous cafe run')));
   assert.ok(discovered.some((t) => t.title === 'Cafe Hopping Afternoon'));
   assert.ok(discovered.some((t) => t.title.includes('2 photos')));
 
