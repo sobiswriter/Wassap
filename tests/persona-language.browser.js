@@ -13,7 +13,7 @@ async (page) => {
   await context.addInitScript(() => {
     if (localStorage.getItem('language-fixture')) return;
     localStorage.setItem('language-fixture', 'yes');
-    localStorage.setItem('whatsapp_settings', JSON.stringify({ aiProvider: 'vertex', theme: 'dark' }));
+    localStorage.setItem('whatsapp_settings', JSON.stringify({ aiProvider: 'vertex', isVertexUnlocked: true, theme: 'dark' }));
     localStorage.setItem('whatsapp_chats', JSON.stringify([{ id: 'tom', name: 'Tom', speechStyle: 'English accent', messages: [{ id: 'old', sender: 'other', text: 'The update is ready.', date: '2026-10-19', timestamp: '12:00' }] }, { id: 'maya', name: 'Maya', messages: [] }]));
   });
   try {
@@ -47,10 +47,16 @@ async (page) => {
     if (previewRequest?.responder.language !== 'French' || voiceRequest?.language !== 'French' || voiceRequest?.text !== 'Bonjour, je suis Tom.') throw new Error('Voice preview used hardcoded English or lost language preference');
     await profile.getByRole('button', { name: 'Close', exact: true }).click();
     await screen.locator('button[title="Save this day as a diary memory"]').first().click();
-    await screen.getByRole('button', { name: 'Generate AI Diary', exact: true }).click();
-    await screen.waitForFunction(() => document.querySelector('textarea[rows="6"]')?.value === 'Je me souviens de notre conversation.');
+    await screen.getByRole('button', { name: 'Write with AI', exact: true }).click();
+    await screen.waitForFunction(() => document.querySelector('#diary-compose-body')?.value === 'Je me souviens de notre conversation.');
     if (diaryRequest?.persona.language !== 'French') throw new Error('Diary editor omitted saved persona language');
-    await screen.getByRole('button', { name: 'Close diary', exact: true }).click();
+    await screen.keyboard.press('Escape');
+    const discardBtn = screen.getByRole('button', { name: 'Discard', exact: true });
+    if (await discardBtn.count()) await discardBtn.click();
+    await screen.waitForTimeout(350);
+    const studioClose = screen.locator('[data-diary-view] button[data-panel-close]').first();
+    if (await studioClose.count()) await studioClose.click();
+    await screen.waitForSelector('[data-diary-view]', { state: 'detached' });
     await screen.getByRole('heading', { name: 'Tom', exact: true, level: 2 }).click();
     await field.fill(''); await profile.getByRole('button', { name: 'Save Changes', exact: true }).click();
     await screen.waitForFunction(async () => { const saved = await (await caches.open('wassap-persona-settings')).match('/__persona_language/tom'); return saved && (await saved.json()).language === ''; });

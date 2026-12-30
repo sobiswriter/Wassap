@@ -62,6 +62,7 @@ export const OurHomeModal: React.FC<OurHomeModalProps> = ({
   const [newBoardItem, setNewBoardItem] = useState('');
   const [photoBusyRoomId, setPhotoBusyRoomId] = useState<string | null>(null);
   const [removedPhotoIds, setRemovedPhotoIds] = useState<string[]>([]);
+  const [previewRoom, setPreviewRoom] = useState<{ name: string; note?: string; src: string } | null>(null);
   const [errorMsg, setErrorMsg] = useState('');
 
   const fileInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
@@ -93,12 +94,13 @@ export const OurHomeModal: React.FC<OurHomeModalProps> = ({
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
-        onClose();
+        if (previewRoom) setPreviewRoom(null);
+        else onClose();
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+  }, [onClose, previewRoom]);
 
   const enabledRooms = draft.rooms.filter((r) => r.enabled && r.name.trim());
   const previewMode = getHomeVisualMode(draft);
@@ -537,11 +539,18 @@ export const OurHomeModal: React.FC<OurHomeModalProps> = ({
 
                         {thumb ? (
                           <div className="flex items-center gap-1.5 shrink-0">
-                            <img
-                              src={thumb}
-                              alt={`${room.name} photo`}
-                              className="w-9 h-9 rounded-lg object-cover border app-border"
-                            />
+                            <button
+                              type="button"
+                              aria-label={`Preview ${room.name} photo`}
+                              onClick={() => setPreviewRoom({ name: room.name, note: room.note, src: thumb })}
+                              className="w-9 h-9 rounded-lg overflow-hidden border app-border hover:ring-2 hover:ring-amber-500/60 transition-all cursor-pointer shrink-0"
+                            >
+                              <img
+                                src={thumb}
+                                alt={`${room.name} photo`}
+                                className="w-full h-full object-cover"
+                              />
+                            </button>
                             <button
                               type="button"
                               onClick={() => fileInputRefs.current[room.id]?.click()}
@@ -848,6 +857,42 @@ export const OurHomeModal: React.FC<OurHomeModalProps> = ({
           </button>
         </div>
       </div>
+
+      {previewRoom && (
+        <div
+          data-modal="room-photo-preview"
+          role="dialog"
+          aria-modal="true"
+          aria-label={`${previewRoom.name} photo preview`}
+          className="fixed inset-0 z-[4600] bg-black/85 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in duration-150"
+          onClick={(e) => {
+            e.stopPropagation();
+            if (e.target === e.currentTarget) setPreviewRoom(null);
+          }}
+        >
+          <div className="relative w-full max-w-[460px] rounded-2xl overflow-hidden border border-white/15 bg-[#0b1014] shadow-2xl">
+            <img
+              src={previewRoom.src}
+              alt={`${previewRoom.name} full preview`}
+              className="w-full max-h-[72dvh] object-contain bg-black"
+            />
+            <button
+              type="button"
+              aria-label="Close room photo preview"
+              onClick={() => setPreviewRoom(null)}
+              className="absolute top-3 right-3 w-9 h-9 rounded-full bg-black/65 hover:bg-black/80 text-white flex items-center justify-center cursor-pointer"
+            >
+              <X size={18} />
+            </button>
+            <div className="px-4 py-3 border-t border-white/10">
+              <div className="text-[14px] font-semibold text-white">{previewRoom.name}</div>
+              {previewRoom.note?.trim() && (
+                <div className="text-[12px] text-white/70 mt-0.5">{previewRoom.note.trim()}</div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

@@ -24,6 +24,8 @@ import { MemorySyncDot } from './MemorySyncDot';
 import { DiaryNotebookCoverCard } from './diary/DiaryNotebookCoverCard';
 import type { DiaryStudioIntent } from './diary/diaryStudioTypes';
 import { HOME_PROXIMITY_OPTIONS } from '../utils/homeLife';
+import { getMedia } from '../utils/storage';
+import { buildPersonaBackupZip, type PersonaRoomPhotoAsset } from '../utils/personaBackupZip';
 
 interface ProfilePanelProps {
   closing?: boolean;
@@ -660,42 +662,71 @@ export const ProfilePanel: React.FC<ProfilePanelProps> = ({
     onUpdate({ ...formData, language: formData.language.trim() });
   };
 
-  const handleExportPersonaBackup = () => {
-    const backupData: PersonaBackupData = {
-      version: 1,
-      type: 'wassap-persona-backup',
-      exportedAt: new Date().toISOString(),
-      persona: {
-        name: formData.name,
-        avatar: formData.avatar,
-        about: formData.about,
-        role: formData.role,
-        speechStyle: formData.speechStyle,
-        language: formData.language,
-        systemInstruction: formData.systemInstruction,
-        voiceSettings: formData.voiceSettings,
-        schedule: formData.schedule,
-        automation: formData.automation,
-        humaneSettings: formData.humaneSettings,
-        memoryEnabled: formData.memoryEnabled,
-        timeAwarenessEnabled: formData.timeAwarenessEnabled,
-        memoryBubbles: formData.memoryBubbles,
-        sessionMemory: chat.sessionMemory,
-        permaMemories: chat.permaMemories,
-        dismissedPermaKeys: chat.dismissedPermaKeys,
-        lastPassiveSyncAt: chat.lastPassiveSyncAt,
-        diaryNotebookMeta: chat.diaryNotebookMeta,
-        imageModel: formData.imageModel,
-        voiceModel: formData.voiceModel,
-      }
-    };
+  const buildPersonaBackupPayload = (): PersonaBackupData => ({
+    version: 1,
+    type: 'wassap-persona-backup',
+    exportedAt: new Date().toISOString(),
+    persona: {
+      name: formData.name,
+      avatar: formData.avatar,
+      about: formData.about,
+      role: formData.role,
+      speechStyle: formData.speechStyle,
+      language: formData.language,
+      systemInstruction: formData.systemInstruction,
+      voiceSettings: formData.voiceSettings,
+      schedule: formData.schedule,
+      automation: formData.automation,
+      humaneSettings: formData.humaneSettings,
+      memoryEnabled: formData.memoryEnabled,
+      timeAwarenessEnabled: formData.timeAwarenessEnabled,
+      memoryBubbles: formData.memoryBubbles,
+      sessionMemory: chat.sessionMemory,
+      permaMemories: chat.permaMemories,
+      dismissedPermaKeys: chat.dismissedPermaKeys,
+      lastPassiveSyncAt: chat.lastPassiveSyncAt,
+      diaryNotebookMeta: chat.diaryNotebookMeta,
+      homeLife: chat.homeLife,
+      wardrobePresets: chat.wardrobePresets,
+      imageModel: formData.imageModel,
+      voiceModel: formData.voiceModel,
+    }
+  });
 
+  const handleExportPersonaBackup = () => {
+    const backupData = buildPersonaBackupPayload();
     const dataStr = JSON.stringify(backupData, null, 2);
     const blob = new Blob([dataStr], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
     link.download = `${(formData.name || 'Persona').replace(/\s+/g, '_')}_Profile_Settings.json`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
+
+  const handleExportPersonaBackupZip = async () => {
+    const backupData = buildPersonaBackupPayload();
+    const roomPhotos: PersonaRoomPhotoAsset[] = [];
+    for (const room of chat.homeLife?.rooms || []) {
+      if (!room.photoMediaId) continue;
+      const dataUrl = await getMedia(room.photoMediaId).catch(() => null);
+      if (!dataUrl || !dataUrl.startsWith('data:image/')) continue;
+      const mimeMatch = dataUrl.match(/^data:([^;]+);base64,/i);
+      roomPhotos.push({
+        roomId: room.id,
+        mimeType: mimeMatch?.[1] || 'image/jpeg',
+        dataUrl,
+      });
+    }
+    const zipBytes = buildPersonaBackupZip(backupData, roomPhotos);
+    const blob = new Blob([zipBytes.slice().buffer], { type: 'application/zip' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `${(formData.name || 'Persona').replace(/\s+/g, '_')}_Backup_With_Rooms.zip`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -3284,6 +3315,16 @@ export const ProfilePanel: React.FC<ProfilePanelProps> = ({
             >
               <Download size={15} /> Export Persona Backup
             </button>
+            {(chat.homeLife?.rooms || []).some(r => Boolean(r.photoMediaId)) && (
+              <button
+                type="button"
+                onClick={() => void handleExportPersonaBackupZip()}
+                className="w-full flex items-center justify-center gap-2 py-2 px-3 rounded-lg bg-amber-500/10 hover:bg-amber-500/20 text-amber-700 dark:text-amber-300 border border-amber-500/30 text-[calc(var(--msg-font-size)-2px)] font-semibold transition-all active:scale-95 cursor-pointer"
+                title="Export persona backup JSON together with saved Our Home room photos"
+              >
+                <Download size={14} /> Export Backup + Room Photos (.zip)
+              </button>
+            )}
           </div>
         )}
 

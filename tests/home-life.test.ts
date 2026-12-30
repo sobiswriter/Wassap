@@ -11,10 +11,11 @@ import {
 } from '../utils/homeLife';
 import { assemblePersonaImageParts } from '../utils/imageContinuity';
 import { parsePersonaBackup } from '../utils/personaBackup';
+import { buildPersonaBackupZip, parsePersonaBackupZip } from '../utils/personaBackupZip';
 
 let passed = 0;
-function test(name: string, fn: () => void) {
-  fn();
+async function test(name: string, fn: () => void | Promise<void>) {
+  await fn();
   passed++;
   console.log(`PASS: ${name}`);
 }
@@ -290,6 +291,29 @@ test('structural invariants: 12/12 API cap, image-generate parity, legacy DateMe
   assert.match(appSrc, /onOpenDiaryForDate=/);
   assert.match(appSrc, /home-cozy-tint/);
   assert.match(appSrc, /home-cozy-font/);
+});
+
+test('buildPersonaBackupZip and parsePersonaBackupZip round-trip homeLife and room photos', async () => {
+  const hl = createDefaultHomeLife('1bhk');
+  hl.enabled = true;
+  hl.homeLabel = 'Our flat';
+  hl.rooms = hl.rooms.map((r) => (r.id === 'kitchen' ? { ...r, photoMediaId: 'home_room_c1_kitchen' } : r));
+  const samplePng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+
+  const zipBytes = buildPersonaBackupZip(
+    {
+      version: 1,
+      type: 'wassap-persona-backup',
+      exportedAt: '2026-12-30T10:00:00Z',
+      persona: { name: 'Maya', avatar: '', homeLife: hl },
+    },
+    [{ roomId: 'kitchen', mimeType: 'image/png', dataUrl: samplePng }]
+  );
+
+  const restored = await parsePersonaBackupZip(zipBytes);
+  assert.equal(restored.persona.name, 'Maya');
+  assert.equal(restored.persona.homeLife?.homeLabel, 'Our flat');
+  assert.equal(restored.roomPhotos.kitchen, samplePng);
 });
 
 console.log(`\nALL ${passed} home-life tests passed.`);

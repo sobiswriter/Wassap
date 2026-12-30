@@ -187,7 +187,7 @@ async (page) => {
     await screen.getByRole('button', { name: 'Close shared media gallery' }).click();
 
     // --- Discord green syncing dot across Mobile Profile + Desktop ChatList / Header / Profile ---
-    await screen.getByText('Sentience: Active Memory (2-Day)', { exact: true }).click();
+    await screen.getByText('Sentience: Active Memory (3-Day)', { exact: true }).click();
     await screen.getByText(/\(3m quiet sync\)/i).waitFor();
 
     check((await screen.locator('[data-testid="memory-sync-dot"]').count()) === 0, 'Sync dot must not appear before syncing starts');

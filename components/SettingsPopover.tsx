@@ -7,6 +7,7 @@ import { compressWallpaperImage } from '../utils/imageCompressor';
 import { checkVertexConnectionStatus, testCustomApiKey } from '../services/geminiService';
 import { isVertexPlatformApiKey, normalizeVertexCustomLocation, sanitizeVertexProjectId } from '../utils/customGeminiClient';
 import { parsePersonaBackup } from '../utils/personaBackup';
+import { parsePersonaBackupZip } from '../utils/personaBackupZip';
 import { getLocalDateKey } from '../utils/dates';
 import { listAudioInputDevices, supportsSystemAudioCapture } from '../utils/audio';
 
@@ -15,7 +16,7 @@ interface SettingsPopoverProps {
   onUpdate: (settings: AppSettings) => void;
   onClose: () => void;
   onTestNotification?: () => void;
-  onImportPersona?: (personaData: any) => void;
+  onImportPersona?: (personaData: any, roomPhotos?: Record<string, string>) => void;
 }
 
 export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
@@ -235,36 +236,41 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
 
   const personaImportInputRef = useRef<HTMLInputElement>(null);
 
-  const handleImportPersonaFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleImportPersonaFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
-    if (file.size > 16 * 1024 * 1024) {
-      alert('Persona backup is too large (maximum 16 MB).');
+    if (file.size > 32 * 1024 * 1024) {
+      alert('Persona backup is too large (maximum 32 MB).');
       e.target.value = '';
       return;
     }
-    const reader = new FileReader();
-    reader.onerror = () => alert('Unable to read the persona backup file.');
-    reader.onload = (event) => {
-      try {
-        const raw = JSON.parse(event.target?.result as string);
-        const data = parsePersonaBackup(raw);
-
-        if (onImportPersona) {
-          onImportPersona(data);
-          alert(`Successfully imported "${data.name}"! Creating persona and opening chat now...`);
-          onClose();
-        } else {
-          alert(`Imported "${data.name}" successfully.`);
-        }
-      } catch (err) {
-        console.error("Failed to parse persona backup file", err);
-        alert(err instanceof Error ? err.message : "Invalid persona backup file.");
+    try {
+      const isZip = file.name.toLowerCase().endsWith('.zip') || file.type === 'application/zip';
+      let data: any;
+      let roomPhotos: Record<string, string> | undefined;
+      if (isZip) {
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        const parsedZip = await parsePersonaBackupZip(bytes);
+        data = parsedZip.persona;
+        roomPhotos = parsedZip.roomPhotos;
+      } else {
+        const raw = JSON.parse(await file.text());
+        data = parsePersonaBackup(raw);
       }
-      if (personaImportInputRef.current) personaImportInputRef.current.value = '';
-    };
-    reader.readAsText(file);
+
+      if (onImportPersona) {
+        onImportPersona(data, roomPhotos);
+        alert(`Successfully imported "${data.name}"! Creating persona and opening chat now...`);
+        onClose();
+      } else {
+        alert(`Imported "${data.name}" successfully.`);
+      }
+    } catch (err) {
+      console.error("Failed to parse persona backup file", err);
+      alert(err instanceof Error ? err.message : "Invalid persona backup file.");
+    }
+    if (personaImportInputRef.current) personaImportInputRef.current.value = '';
   };
 
   const handleSave = () => {
@@ -1525,7 +1531,7 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
               type="file"
               ref={personaImportInputRef}
               onChange={handleImportPersonaFile}
-              accept=".json"
+              accept=".json,.zip"
               className="hidden"
             />
           </div>

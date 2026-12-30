@@ -42,6 +42,7 @@ import { OurHomeModal } from './components/OurHomeModal';
 import {
   buildHomeLifeContextPrompt,
   evaluateHomeCheckInEligibility,
+  getHomeRoomPhotoMediaId,
   getHomeVisualMode,
   resolveHomeRoomPhoto,
 } from './utils/homeLife';
@@ -3744,8 +3745,10 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
         }
 
         const isOnlineSession = isPersonaPresent(targetChat.status);
+        // When stacking is enabled, keep a brief grace window even while online so a reaction
+        // followed immediately by a text message pools into one cohesive reply.
         const delaySeconds = isOnlineSession
-          ? 0
+          ? Math.min(3, Math.max(1, settings.textStackingDelay || 3))
           : (settings.textStackingDelay || 10);
 
         aiResponseTimeoutsRef.current[chatId] = window.setTimeout(async () => {
@@ -5305,7 +5308,23 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
     setShowNewChatPanel(false);
   };
 
-  const handleImportPersona = (personaData: any) => {
+  const handleImportPersona = (personaData: any, roomPhotos?: Record<string, string>) => {
+    const newId = Date.now().toString();
+    const restoredHomeLife: HomeLifeConfig | undefined = personaData.homeLife
+      ? {
+          ...personaData.homeLife,
+          rooms: (personaData.homeLife.rooms || []).map((room: any) => {
+            const restoredDataUrl = roomPhotos?.[room.id];
+            if (restoredDataUrl) {
+              const newMediaId = getHomeRoomPhotoMediaId(newId, room.id);
+              void saveMedia(newMediaId, restoredDataUrl).catch(() => {});
+              return { ...room, photoMediaId: newMediaId };
+            }
+            return { ...room, photoMediaId: undefined };
+          }),
+        }
+      : undefined;
+
     const newPersona: Chat = {
       name: personaData.name,
       avatar: personaData.avatar || `https://picsum.photos/seed/${Math.random()}/200`,
@@ -5324,11 +5343,13 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
       permaMemories: Array.isArray(personaData.permaMemories) ? personaData.permaMemories : [],
       dismissedPermaKeys: Array.isArray(personaData.dismissedPermaKeys) ? personaData.dismissedPermaKeys : [],
       lastPassiveSyncAt: personaData.lastPassiveSyncAt,
+      homeLife: restoredHomeLife,
+      wardrobePresets: Array.isArray(personaData.wardrobePresets) ? personaData.wardrobePresets : undefined,
       memoryEnabled: personaData.memoryEnabled ?? true,
       timeAwarenessEnabled: personaData.timeAwarenessEnabled !== false,
       imageModel: personaData.imageModel,
       voiceModel: personaData.voiceModel,
-      id: Date.now().toString(),
+      id: newId,
       lastMessage: '',
       lastMessageTime: '',
       messages: [],
