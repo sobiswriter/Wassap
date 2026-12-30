@@ -748,6 +748,7 @@ export interface HomeLifeConfig {
   commStyle: HomeCommStyle;
   indicatorStyle: HomeIndicatorStyle;
   autoCheckInsEnabled: boolean;
+  autoCheckInCooldownHours?: number;
   lastHomeCheckInAtMs?: number;
   updatedAt: string;
 }

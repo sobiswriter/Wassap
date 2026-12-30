@@ -10,8 +10,30 @@ import type {
 
 export const HOME_ROOM_PHOTO_KEY_PREFIX = 'home_room_';
 export const HOME_BOARD_MAX_ITEMS = 6;
-export const HOME_CHECKIN_COOLDOWN_MS = 4 * 60 * 60 * 1000; // 4 hours
+export const HOME_CHECKIN_COOLDOWN_MS = 4 * 60 * 60 * 1000; // 4 hours default
+export const DEFAULT_HOME_CHECKIN_COOLDOWN_HOURS = 4;
+export const MIN_HOME_CHECKIN_COOLDOWN_HOURS = 0.25; // 15 minutes minimum
+export const MAX_HOME_CHECKIN_COOLDOWN_HOURS = 48;
+export const HOME_CHECKIN_COOLDOWN_PRESETS = [0.5, 1, 2, 4, 6, 12, 24] as const;
 export const HOME_CHECKIN_USER_IDLE_MS = 90 * 60 * 1000; // 90 minutes quiet before nudge
+
+export function resolveHomeCheckInCooldownHours(homeLife?: Pick<HomeLifeConfig, 'autoCheckInCooldownHours'> | null): number {
+  const raw = homeLife?.autoCheckInCooldownHours;
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) {
+    return DEFAULT_HOME_CHECKIN_COOLDOWN_HOURS;
+  }
+  return Math.min(MAX_HOME_CHECKIN_COOLDOWN_HOURS, Math.max(MIN_HOME_CHECKIN_COOLDOWN_HOURS, Math.round(raw * 100) / 100));
+}
+
+export function getHomeCheckInCooldownMs(homeLife?: Pick<HomeLifeConfig, 'autoCheckInCooldownHours'> | null): number {
+  return Math.round(resolveHomeCheckInCooldownHours(homeLife) * 60 * 60 * 1000);
+}
+
+export function formatHomeCheckInCooldown(hours: number): string {
+  const safe = resolveHomeCheckInCooldownHours({ autoCheckInCooldownHours: hours });
+  if (safe < 1) return `${Math.round(safe * 60)}m`;
+  return Number.isInteger(safe) ? `${safe}h` : `${safe}h`;
+}
 
 export const getHomeRoomPhotoMediaId = (chatId: string, roomId: string): string =>
   `${HOME_ROOM_PHOTO_KEY_PREFIX}${chatId}_${roomId}`;
@@ -143,6 +165,7 @@ export function createDefaultHomeLife(homeType: HomeTypeId = '1bhk'): HomeLifeCo
     commStyle: 'cozy-texting',
     indicatorStyle: 'both',
     autoCheckInsEnabled: false,
+    autoCheckInCooldownHours: DEFAULT_HOME_CHECKIN_COOLDOWN_HOURS,
     updatedAt: new Date().toISOString(),
   };
 }
@@ -332,25 +355,11 @@ export function isHomeQuietHours(nowDate: Date): boolean {
   return mins >= 30 && mins < 480;
 }
 
-export function evaluateHomeCheckInEligibility(params: {
-  homeLife?: HomeLifeConfig | null;
-  lastUserMessageAtMs: number;
-  nowDate: Date;
-  nowMs: number;
-  scheduleBusy?: boolean;
-}): { promptContext: string; kind: 'board' | 'routine' } | null {
-  const { homeLife, lastUserMessageAtMs, nowDate, nowMs, scheduleBusy = false } = params;
-  if (!homeLife?.enabled || !homeLife.autoCheckInsEnabled) return null;
-  if (homeLife.proximity !== 'both-home' && homeLife.proximity !== 'user-out') return null;
-  if (scheduleBusy) return null;
-  if (isHomeQuietHours(nowDate)) return null;
-
-  const lastCheck = homeLife.lastHomeCheckInAtMs || 0;
-  if (lastCheck > 0 && nowMs - lastCheck < HOME_CHECKIN_COOLDOWN_MS) return null;
-  if (lastUserMessageAtMs > 0 && nowMs - lastUserMessageAtMs < HOME_CHECKIN_USER_IDLE_MS) return null;
-
-  const openBoard = (homeLife.board || []).filter((item) => !item.done && item.text.trim());
-  const situation = homeLife.proximity === 'user-out'
+export function buildHomeCheckInPrompt(
+  homeLife?: HomeLifeConfig | null
+): { promptContext: string; kind: 'board' | 'routine' } {
+  const openBoard = (homeLife?.board || []).filter((item) => !item.done && item.text.trim());
+  const situation = homeLife?.proximity === 'user-out'
     ? 'The user stepped out and you are at your shared home.'
     : 'You are both relaxing at home in different rooms or doing your own thing.';
 
@@ -365,7 +374,7 @@ Keep it 1–2 casual lines, zero robotic phrasing, zero dramatic event announcin
     };
   }
 
-  const quirks = (homeLife.quirks || []).filter(Boolean);
+  const quirks = (homeLife?.quirks || []).filter(Boolean);
   const quirkHint = quirks.length > 0
     ? `Optionally weave in a tiny natural detail from home (${quirks[0]}).`
     : 'Pick something mundane and warm (water, kettle/chai, lights, gas/geyser, stretching, dinner thoughts).';
@@ -376,4 +385,25 @@ ${situation}
 Send ONE brief, low-key everyday check-in text. ${quirkHint}
 Keep it 1 short natural message, zero spammy questions.`,
   };
+}
+
+export function evaluateHomeCheckInEligibility(params: {
+  homeLife?: HomeLifeConfig | null;
+  lastUserMessageAtMs: number;
+  nowDate: Date;
+  nowMs: number;
+  scheduleBusy?: boolean;
+}): { promptContext: string; kind: 'board' | 'routine' } | null {
+  const { homeLife, lastUserMessageAtMs, nowDate, nowMs, scheduleBusy = false } = params;
+  if (!homeLife?.enabled || !homeLife.autoCheckInsEnabled) return null;
+  if (homeLife.proximity !== 'both-home' && homeLife.proximity !== 'user-out') return null;
+  if (scheduleBusy) return null;
+  if (isHomeQuietHours(nowDate)) return null;
+
+  const cooldownMs = getHomeCheckInCooldownMs(homeLife);
+  const lastCheck = homeLife.lastHomeCheckInAtMs || 0;
+  if (lastCheck > 0 && nowMs - lastCheck < cooldownMs) return null;
+  if (lastUserMessageAtMs > 0 && nowMs - lastUserMessageAtMs < HOME_CHECKIN_USER_IDLE_MS) return null;
+
+  return buildHomeCheckInPrompt(homeLife);
 }

@@ -1,12 +1,17 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {
+  DEFAULT_HOME_CHECKIN_COOLDOWN_HOURS,
   HOME_CHECKIN_COOLDOWN_MS,
   HOME_CHECKIN_USER_IDLE_MS,
+  buildHomeCheckInPrompt,
   buildHomeLifeContextPrompt,
   createDefaultHomeLife,
   evaluateHomeCheckInEligibility,
+  formatHomeCheckInCooldown,
+  getHomeCheckInCooldownMs,
   getHomeVisualMode,
+  resolveHomeCheckInCooldownHours,
   resolveHomeRoomPhoto,
 } from '../utils/homeLife';
 import { assemblePersonaImageParts } from '../utils/imageContinuity';
@@ -314,6 +319,70 @@ test('buildPersonaBackupZip and parsePersonaBackupZip round-trip homeLife and ro
   assert.equal(restored.persona.name, 'Maya');
   assert.equal(restored.persona.homeLife?.homeLabel, 'Our flat');
   assert.equal(restored.roomPhotos.kitchen, samplePng);
+});
+
+test('configurable home check-in cooldown clamps safely and controls eligibility', () => {
+  const hl = createDefaultHomeLife('1bhk');
+  hl.enabled = true;
+  hl.autoCheckInsEnabled = true;
+  assert.equal(hl.autoCheckInCooldownHours, DEFAULT_HOME_CHECKIN_COOLDOWN_HOURS);
+  assert.equal(resolveHomeCheckInCooldownHours({}), 4);
+  assert.equal(resolveHomeCheckInCooldownHours({ autoCheckInCooldownHours: 0.01 }), 0.25);
+  assert.equal(resolveHomeCheckInCooldownHours({ autoCheckInCooldownHours: 999 }), 48);
+  assert.equal(formatHomeCheckInCooldown(0.5), '30m');
+  assert.equal(formatHomeCheckInCooldown(1), '1h');
+  assert.equal(formatHomeCheckInCooldown(4), '4h');
+  assert.equal(getHomeCheckInCooldownMs({ autoCheckInCooldownHours: 0.5 }), 30 * 60 * 1000);
+
+  const afternoon = new Date('2026-12-30T15:00:00');
+  const nowMs = afternoon.getTime();
+  const idleUserMs = nowMs - HOME_CHECKIN_USER_IDLE_MS - 10_000;
+
+  // Custom 1h cooldown allows a nudge 90m after last check-in (whereas 4h default would block it)
+  assert.ok(
+    evaluateHomeCheckInEligibility({
+      homeLife: { ...hl, autoCheckInCooldownHours: 1, lastHomeCheckInAtMs: nowMs - 90 * 60 * 1000 },
+      lastUserMessageAtMs: idleUserMs,
+      nowDate: afternoon,
+      nowMs,
+    })
+  );
+  // Custom 12h cooldown blocks a nudge 6h after last check-in
+  assert.equal(
+    evaluateHomeCheckInEligibility({
+      homeLife: { ...hl, autoCheckInCooldownHours: 12, lastHomeCheckInAtMs: nowMs - 6 * 60 * 60 * 1000 },
+      lastUserMessageAtMs: idleUserMs,
+      nowDate: afternoon,
+      nowMs,
+    }),
+    null
+  );
+
+  // buildHomeCheckInPrompt matches board item for Test Nudge reuse
+  const boardPrompt = buildHomeCheckInPrompt({
+    ...hl,
+    board: [{ id: 'b1', text: 'Turn off geyser', done: false }],
+  });
+  assert.equal(boardPrompt.kind, 'board');
+  assert.match(boardPrompt.promptContext, /Turn off geyser/);
+
+  // parsePersonaBackup validates autoCheckInCooldownHours
+  const parsed = parsePersonaBackup({
+    name: 'Test Persona',
+    homeLife: { ...hl, autoCheckInCooldownHours: 2 },
+  });
+  assert.equal(parsed.homeLife?.autoCheckInCooldownHours, 2);
+});
+
+test('handleAutomationTrigger commits incoming nudges synchronously to prevent memory-sync wipe', () => {
+  const appSrc = fs.readFileSync('App.tsx', 'utf8');
+  const start = appSrc.indexOf('const handleAutomationTrigger = async');
+  const end = appSrc.indexOf('handleAutomationTriggerRef.current = handleAutomationTrigger;');
+  assert.ok(start > 0 && end > start);
+  const fnBody = appSrc.slice(start, end);
+  assert.equal(fnBody.includes('setChats('), false, 'handleAutomationTrigger must use commitChatUpdate, never raw setChats(');
+  assert.match(fnBody, /commitChatUpdate\(/);
+  assert.match(fnBody, /activeChatIdRef\.current/);
 });
 
 console.log(`\nALL ${passed} home-life tests passed.`);

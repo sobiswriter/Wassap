@@ -40,6 +40,7 @@ import { GamesPickerModal } from './components/GamesPickerModal';
 import { MovieWatchSetupModal } from './components/MovieWatchSetupModal';
 import { OurHomeModal } from './components/OurHomeModal';
 import {
+  buildHomeCheckInPrompt,
   buildHomeLifeContextPrompt,
   evaluateHomeCheckInEligibility,
   getHomeRoomPhotoMediaId,
@@ -1094,7 +1095,8 @@ const App: React.FC = () => {
   const pendingTimeGapsRef = React.useRef<Record<string, string | undefined>>({});
   const pendingReactionContextsRef = React.useRef<Record<string, string | undefined>>({});
   const leftOnReadTimeoutsRef = React.useRef<Record<string, number>>({});
-  const handleAutomationTriggerRef = React.useRef<((chatId: string, context: string, triggerId?: string, type?: 'normal' | 'catchup' | 'inactivity' | 'watch-checkin' | 'home-checkin', forceNotification?: boolean) => Promise<void>) | null>(null);
+  const handleAutomationTriggerRef = React.useRef<((chatId: string, context: string, triggerId?: string, type?: 'normal' | 'catchup' | 'inactivity' | 'watch-checkin' | 'home-checkin', forceNotification?: boolean) => Promise<{ ok: boolean; kind?: 'text' | 'voice'; error?: string }>) | null>(null);
+  const homeCheckInBackoffRef = React.useRef<Record<string, number>>({});
   const personaOnlineTimersRef = React.useRef<Record<string, number>>({});
   const personaOnlineExpiresAtRef = React.useRef<Record<string, number>>({});
   const personaDeliveryTimersRef = React.useRef<Record<string, number>>({});
@@ -1795,12 +1797,24 @@ const App: React.FC = () => {
 
   // Quiet save: NEVER appends event bubbles or floating banners when tweaking Our Home.
   const handleSaveHomeLife = (chatId: string, config: HomeLifeConfig) => {
+    delete homeCheckInBackoffRef.current[chatId];
     commitChatUpdate(prev => prev.map(c =>
       c.id === chatId ? { ...c, homeLife: config } : c
     ));
   };
 
-  // Opt-in Cozy Home Check-Ins (strictly OFF by default, quiet 00:30-08:00, 4h cooldown)
+  // Manual test trigger for Cozy Home Check-Ins (bypasses cooldown/quiet hours and does NOT reset lastHomeCheckInAtMs).
+  const handleTestHomeCheckIn = async (
+    chatId: string,
+    draftConfig: HomeLifeConfig
+  ): Promise<{ ok: boolean; kind?: 'text' | 'voice'; error?: string }> => {
+    const prompt = buildHomeCheckInPrompt(draftConfig);
+    const fn = handleAutomationTriggerRef.current;
+    if (!fn) return { ok: false, error: 'Automation handler is not ready yet.' };
+    return fn(chatId, prompt.promptContext, undefined, 'home-checkin', true);
+  };
+
+  // Opt-in Cozy Home Check-Ins (strictly OFF by default, quiet 00:30-08:00, configurable cooldown defaulting to 4h)
   useEffect(() => {
     const id = window.setInterval(() => {
       if (callRef.current && callRef.current.snapshot.status !== 'ended') return;
@@ -1810,6 +1824,7 @@ const App: React.FC = () => {
         if (chat.isGroup || !chat.homeLife?.enabled || !chat.homeLife.autoCheckInsEnabled) continue;
         if (chat.activeWatchSession?.running) continue;
         if (aiRespondingChatsRef.current.has(chat.id)) continue;
+        if ((homeCheckInBackoffRef.current[chat.id] || 0) > nowMs) continue;
         let lastUserMs = 0;
         for (let i = chat.messages.length - 1; i >= 0; i--) {
           const m = chat.messages[i];
@@ -1825,12 +1840,19 @@ const App: React.FC = () => {
           nowMs,
         });
         if (!eligible) continue;
-        commitChatUpdate(prev => prev.map(c =>
-          c.id === chat.id && c.homeLife
-            ? { ...c, homeLife: { ...c.homeLife, lastHomeCheckInAtMs: nowMs } }
-            : c
-        ));
-        void handleAutomationTriggerRef.current?.(chat.id, eligible.promptContext, undefined, 'home-checkin', false);
+        void handleAutomationTriggerRef.current?.(chat.id, eligible.promptContext, undefined, 'home-checkin', false).then((res) => {
+          if (res?.ok) {
+            delete homeCheckInBackoffRef.current[chat.id];
+            commitChatUpdate(prev => prev.map(c =>
+              c.id === chat.id && c.homeLife
+                ? { ...c, homeLife: { ...c.homeLife, lastHomeCheckInAtMs: Date.now() } }
+                : c
+            ));
+          } else {
+            // Brief 10-minute backoff on failed attempt so errors never spam every 60s or burn the full cooldown.
+            homeCheckInBackoffRef.current[chat.id] = Date.now() + 10 * 60 * 1000;
+          }
+        });
       }
     }, 60000);
     return () => window.clearInterval(id);
@@ -2837,13 +2859,26 @@ CRITICAL RULE: Use this as SUBTLE background context only to influence your mood
     triggerId?: string, 
     type?: 'normal' | 'catchup' | 'inactivity' | 'watch-checkin' | 'home-checkin',
     forceNotification = false
-  ) => {
+  ): Promise<{ ok: boolean; kind?: 'text' | 'voice'; error?: string }> => {
     const settings = settingsRef.current;
-    if (callRef.current && callRef.current.snapshot.status !== 'ended') return;
-    if ((settings.aiProvider || 'vertex') === 'vertex' && !settings.isVertexUnlocked) return;
+    if (callRef.current && callRef.current.snapshot.status !== 'ended') {
+      return { ok: false, error: 'End the active call before sending a nudge.' };
+    }
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      return { ok: false, error: 'You appear to be offline.' };
+    }
+    const provider = settings.aiProvider || 'vertex';
+    if (provider === 'vertex' && !settings.isVertexUnlocked) {
+      return { ok: false, error: 'Vertex AI is locked. Unlock it in Settings first.' };
+    }
+    if (provider === 'studio' && !settings.apiKey) {
+      return { ok: false, error: 'Add your Gemini API key in Settings first.' };
+    }
     const targetChat = chatsRef.current.find(c => c.id === chatId);
-    if (!targetChat) return;
-    if (aiRespondingChatsRef.current.has(chatId)) return;
+    if (!targetChat) return { ok: false, error: 'Chat not found.' };
+    if (aiRespondingChatsRef.current.has(chatId)) {
+      return { ok: false, error: 'Persona is currently replying — try again in a moment.' };
+    }
 
     const scheduleAutomationOffline = () => {
       const isFocusedNow = typeof document !== 'undefined' && !document.hidden && activeChatIdRef.current === chatId;
@@ -2857,9 +2892,9 @@ CRITICAL RULE: Use this as SUBTLE background context only to influence your mood
 
       const hydratedHistory = await prepareHydratedHistory(targetChat.messages, targetChat.name);
 
-      // Update trigger metadata in state if applicable
+      // Update trigger metadata in state synchronously so chatsRef and localStorage stay consistent
       if (triggerId) {
-        setChats(prev => prev.map(c => {
+        commitChatUpdate(prev => prev.map(c => {
           if (c.id === chatId && c.automation) {
             const trigs = c.automation.timeTriggers.map(t => 
               t.id === triggerId ? { ...t, lastTriggered: getDateKey(), lastTriggerType: type as any } : t
@@ -2869,7 +2904,7 @@ CRITICAL RULE: Use this as SUBTLE background context only to influence your mood
           return c;
         }));
       } else if (type === 'inactivity') {
-        setChats(prev => prev.map(c => {
+        commitChatUpdate(prev => prev.map(c => {
           if (c.id === chatId && c.automation) {
             return { ...c, automation: { ...c.automation, lastInactivityTriggered: Date.now(), lastInactivityType: 'inactivity' } };
           }
@@ -2948,7 +2983,8 @@ CRITICAL RULE: Use this as SUBTLE background context only to influence your mood
             mediaId
           };
 
-          setChats(prev => prev.map(c => {
+          // Use commitChatUpdate so chatsRef and localStorage never lag behind before memory sync runs
+          commitChatUpdate(prev => prev.map(c => {
             if (c.id === chatId) {
               return {
                 ...c,
@@ -2963,7 +2999,7 @@ CRITICAL RULE: Use this as SUBTLE background context only to influence your mood
 
           playIncomingMessageSound();
 
-          const isFocusingChat = !document.hidden && activeChatId === targetChat.id;
+          const isFocusingChat = !document.hidden && activeChatIdRef.current === targetChat.id;
           if (settings.enableNotifications && (!isFocusingChat || forceNotification)) {
             if (document.hidden) {
               document.title = `(1) New Voice Message - ${targetChat.name}`;
@@ -2981,7 +3017,7 @@ CRITICAL RULE: Use this as SUBTLE background context only to influence your mood
           scheduleAutomationOffline();
           recordChatActivity(chatId);
           void triggerSessionMemoryUpdate(chatId, { completedTurnToday: true });
-          return;
+          return { ok: true, kind: 'voice' };
         } else {
           console.warn("Automated voice note generation failed, falling back to text:", ttsRes.error);
         }
@@ -2989,6 +3025,9 @@ CRITICAL RULE: Use this as SUBTLE background context only to influence your mood
 
       const cleanedResponse = cleanSpokenTranscript(response);
       const chunks = splitMessage(cleanedResponse);
+      if (!chunks.length) {
+        throw new Error('REPLY_UNAVAILABLE');
+      }
 
       for (let i = 0; i < chunks.length; i++) {
         const chunk = chunks[i];
@@ -3009,7 +3048,8 @@ CRITICAL RULE: Use this as SUBTLE background context only to influence your mood
           status: 'delivered'
         };
 
-        setChats(prev => prev.map(c => {
+        // Use commitChatUpdate so chatsRef and localStorage never lag behind before memory sync runs
+        commitChatUpdate(prev => prev.map(c => {
           if (c.id === chatId) {
             return {
               ...c,
@@ -3027,7 +3067,7 @@ CRITICAL RULE: Use this as SUBTLE background context only to influence your mood
           playIncomingMessageSound();
         }
 
-        const isFocusingChat = !document.hidden && activeChatId === chatId;
+        const isFocusingChat = !document.hidden && activeChatIdRef.current === chatId;
         if (settings.enableNotifications && (!isFocusingChat || forceNotification)) {
           if (document.hidden) {
             document.title = `(1) New Message - ${targetChat.name}`;
@@ -3055,6 +3095,13 @@ CRITICAL RULE: Use this as SUBTLE background context only to influence your mood
       scheduleAutomationOffline();
       recordChatActivity(chatId);
       void triggerSessionMemoryUpdate(chatId, { completedTurnToday: true });
+      return { ok: true, kind: 'text' };
+    } catch (err: any) {
+      console.warn('Automation trigger failed:', err);
+      const msg = err?.message === 'REPLY_UNAVAILABLE'
+        ? 'AI did not return a reply. Check your provider settings.'
+        : (err?.message || 'Could not generate a nudge reply.');
+      return { ok: false, error: msg };
     } finally {
       clearChatActiveStatus(chatId);
       aiRespondingChatsRef.current.delete(chatId);
@@ -6091,6 +6138,7 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
               chat={target}
               onClose={() => setOurHomeChatId(null)}
               onSave={handleSaveHomeLife}
+              onTestCheckIn={handleTestHomeCheckIn}
             />
           );
         })()}

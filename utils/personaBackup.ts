@@ -266,7 +266,7 @@ export function parsePersonaBackup(raw: unknown): PersonaBackupData['persona'] {
       return fail();
     }
     fields(hl, ['homeLabel', 'userRoomId', 'personaRoomId', 'household', 'rules'], 'string');
-    finite(hl, ['lastHomeCheckInAtMs']);
+    finite(hl, ['lastHomeCheckInAtMs', 'autoCheckInCooldownHours']);
     objects(hl.rooms, room => {
       required(room, ['id', 'name']);
       if (typeof room.enabled !== 'boolean') fail();

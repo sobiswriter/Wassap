@@ -7,7 +7,9 @@ import {
   Camera,
   Check,
   Bell,
+  Loader2,
   RotateCcw,
+  Send,
 } from 'lucide-react';
 import type {
   Chat,
@@ -17,17 +19,23 @@ import type {
   HomeTypeId,
 } from '../types';
 import {
+  DEFAULT_HOME_CHECKIN_COOLDOWN_HOURS,
   HOME_BOARD_MAX_ITEMS,
+  HOME_CHECKIN_COOLDOWN_PRESETS,
   HOME_COMM_STYLE_OPTIONS,
   HOME_INDICATOR_OPTIONS,
   HOME_PROXIMITY_OPTIONS,
   HOME_QUIRK_PRESETS,
   HOME_TYPES,
   HOME_VIBE_OPTIONS,
+  MAX_HOME_CHECKIN_COOLDOWN_HOURS,
+  MIN_HOME_CHECKIN_COOLDOWN_HOURS,
   createDefaultHomeLife,
+  formatHomeCheckInCooldown,
   getDefaultRoomsForHomeType,
   getHomeRoomPhotoMediaId,
   getHomeVisualMode,
+  resolveHomeCheckInCooldownHours,
 } from '../utils/homeLife';
 import { compressImage } from '../utils/imageCompressor';
 import { deleteMedia, getMedia, saveMedia } from '../utils/storage';
@@ -37,12 +45,17 @@ interface OurHomeModalProps {
   chat: Chat;
   onClose: () => void;
   onSave: (chatId: string, config: HomeLifeConfig) => void;
+  onTestCheckIn?: (
+    chatId: string,
+    draftConfig: HomeLifeConfig
+  ) => Promise<{ ok: boolean; kind?: 'text' | 'voice'; error?: string }>;
 }
 
 export const OurHomeModal: React.FC<OurHomeModalProps> = ({
   chat,
   onClose,
   onSave,
+  onTestCheckIn,
 }) => {
   const [draft, setDraft] = useState<HomeLifeConfig>(() => {
     const base = chat.homeLife
@@ -66,6 +79,52 @@ export const OurHomeModal: React.FC<OurHomeModalProps> = ({
   const [previewRoom, setPreviewRoom] = useState<{ name: string; note?: string; src: string } | null>(null);
   const [cameraRoomId, setCameraRoomId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState('');
+  const [isTestingNudge, setIsTestingNudge] = useState(false);
+  const [testNudgeResult, setTestNudgeResult] = useState<{ ok: boolean; message: string } | null>(null);
+  const [customCooldownInput, setCustomCooldownInput] = useState<string>(() =>
+    String(resolveHomeCheckInCooldownHours(chat.homeLife))
+  );
+
+  const activeCooldownHours = resolveHomeCheckInCooldownHours(draft);
+
+  const setCooldownHours = (hours: number) => {
+    const clamped = Math.min(
+      MAX_HOME_CHECKIN_COOLDOWN_HOURS,
+      Math.max(MIN_HOME_CHECKIN_COOLDOWN_HOURS, Math.round(hours * 100) / 100)
+    );
+    setDraft((prev) => ({ ...prev, autoCheckInCooldownHours: clamped }));
+    setCustomCooldownInput(String(clamped));
+  };
+
+  const handleTestNudgeClick = async () => {
+    if (!onTestCheckIn || isTestingNudge) return;
+    setIsTestingNudge(true);
+    setTestNudgeResult(null);
+    try {
+      const res = await onTestCheckIn(chat.id, {
+        ...draft,
+        autoCheckInCooldownHours: activeCooldownHours,
+      });
+      if (res.ok) {
+        setTestNudgeResult({
+          ok: true,
+          message: `Test ${res.kind === 'voice' ? 'voice ' : ''}nudge sent — check the chat (real cooldown untouched).`,
+        });
+      } else {
+        setTestNudgeResult({
+          ok: false,
+          message: res.error || 'Could not send test nudge right now.',
+        });
+      }
+    } catch {
+      setTestNudgeResult({
+        ok: false,
+        message: 'Could not send test nudge right now.',
+      });
+    } finally {
+      setIsTestingNudge(false);
+    }
+  };
 
   const fileInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
 
@@ -237,6 +296,7 @@ export const OurHomeModal: React.FC<OurHomeModalProps> = ({
     }
     onSave(chat.id, {
       ...draft,
+      autoCheckInCooldownHours: activeCooldownHours || DEFAULT_HOME_CHECKIN_COOLDOWN_HOURS,
       homeLabel: draft.homeLabel?.trim().slice(0, 40) || undefined,
       household: draft.household?.trim().slice(0, 120) || undefined,
       rules: draft.rules?.trim().slice(0, 160) || undefined,
@@ -828,33 +888,140 @@ export const OurHomeModal: React.FC<OurHomeModalProps> = ({
             </div>
 
             {/* Opt-In Home Check-Ins (default OFF) */}
-            <button
-              type="button"
-              role="switch"
-              aria-checked={draft.autoCheckInsEnabled}
-              onClick={() =>
-                setDraft((prev) => ({ ...prev, autoCheckInsEnabled: !prev.autoCheckInsEnabled }))
-              }
-              className="w-full flex items-center justify-between gap-3 px-3 py-2.5 rounded-xl border app-border text-left cursor-pointer hover:bg-black/[0.03] dark:hover:bg-white/[0.03]"
-            >
-              <div className="min-w-0">
-                <div className="flex items-center gap-1.5 text-[12px] font-semibold text-primary">
-                  <Bell size={13} className="text-amber-500 shrink-0" />
-                  Cozy Home Check-Ins
-                </div>
-                <p className="text-[10px] text-secondary mt-0.5 leading-snug">
-                  Optional everyday nudges (kettle, gas, groceries). Off by default; quiet 00:30–08:00 &amp; 4h cooldown.
-                </p>
-              </div>
-              <span
-                aria-hidden="true"
-                className={`w-10 h-6 rounded-full p-0.5 transition-colors shrink-0 flex items-center ${
-                  draft.autoCheckInsEnabled ? 'bg-amber-500 justify-end' : 'bg-black/20 dark:bg-white/20 justify-start'
-                }`}
+            <div className="rounded-xl border app-border p-3 space-y-3">
+              <button
+                type="button"
+                role="switch"
+                aria-checked={draft.autoCheckInsEnabled}
+                onClick={() =>
+                  setDraft((prev) => ({ ...prev, autoCheckInsEnabled: !prev.autoCheckInsEnabled }))
+                }
+                className="w-full flex items-center justify-between gap-3 text-left cursor-pointer"
               >
-                <span className="w-5 h-5 rounded-full bg-white shadow" />
-              </span>
-            </button>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5 text-[12px] font-semibold text-primary">
+                    <Bell size={13} className="text-amber-500 shrink-0" />
+                    Cozy Home Check-Ins
+                  </div>
+                  <p className="text-[10px] text-secondary mt-0.5 leading-snug">
+                    Optional everyday nudges (kettle, gas, groceries). Off by default; quiet 00:30–08:00 &amp; {formatHomeCheckInCooldown(activeCooldownHours)} cooldown.
+                  </p>
+                </div>
+                <span
+                  aria-hidden="true"
+                  className={`w-10 h-6 rounded-full p-0.5 transition-colors shrink-0 flex items-center ${
+                    draft.autoCheckInsEnabled ? 'bg-amber-500 justify-end' : 'bg-black/20 dark:bg-white/20 justify-start'
+                  }`}
+                >
+                  <span className="w-5 h-5 rounded-full bg-white shadow" />
+                </span>
+              </button>
+
+              {/* Settable Cooldown */}
+              <div className="space-y-2 pt-2 border-t app-border">
+                <div className="flex items-center justify-between gap-2">
+                  <label htmlFor="home-checkin-cooldown" className="text-[11px] font-medium text-secondary">
+                    Check-in cooldown
+                  </label>
+                  <span className="text-[11px] font-semibold text-amber-600 dark:text-amber-400 tabular-nums">
+                    Every {formatHomeCheckInCooldown(activeCooldownHours)}
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {HOME_CHECKIN_COOLDOWN_PRESETS.map((hrs) => {
+                    const active = Math.abs(activeCooldownHours - hrs) < 0.001;
+                    return (
+                      <button
+                        key={hrs}
+                        type="button"
+                        onClick={() => setCooldownHours(hrs)}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-medium border cursor-pointer transition-colors tabular-nums ${
+                          active
+                            ? 'border-amber-500 bg-amber-500 text-[#1c1917]'
+                            : 'app-border text-primary hover:bg-black/5 dark:hover:bg-white/5'
+                        }`}
+                      >
+                        {formatHomeCheckInCooldown(hrs)}
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="flex items-center gap-2">
+                  <input
+                    id="home-checkin-cooldown"
+                    type="number"
+                    min={MIN_HOME_CHECKIN_COOLDOWN_HOURS}
+                    max={MAX_HOME_CHECKIN_COOLDOWN_HOURS}
+                    step={0.25}
+                    value={customCooldownInput}
+                    onChange={(e) => {
+                      const raw = e.target.value;
+                      setCustomCooldownInput(raw);
+                      const parsed = Number(raw);
+                      if (Number.isFinite(parsed) && parsed >= MIN_HOME_CHECKIN_COOLDOWN_HOURS && parsed <= MAX_HOME_CHECKIN_COOLDOWN_HOURS) {
+                        setDraft((prev) => ({
+                          ...prev,
+                          autoCheckInCooldownHours: Math.round(parsed * 100) / 100,
+                        }));
+                      }
+                    }}
+                    onBlur={() => setCooldownHours(Number(customCooldownInput) || DEFAULT_HOME_CHECKIN_COOLDOWN_HOURS)}
+                    className="w-24 px-2.5 py-1.5 rounded-lg border app-border bg-transparent text-[12px] text-primary outline-none focus:border-amber-500 tabular-nums"
+                  />
+                  <span className="text-[11px] text-secondary">hours (0.25h–48h)</span>
+                </div>
+              </div>
+
+              {/* Test Nudge Action */}
+              {onTestCheckIn && (
+                <div className="pt-2 border-t app-border space-y-2">
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={isTestingNudge}
+                      onClick={() => void handleTestNudgeClick()}
+                      className="flex-1 py-2 px-3 rounded-xl border border-amber-500/50 bg-amber-500/10 hover:bg-amber-500/20 text-primary text-[12px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-55 transition-colors"
+                    >
+                      {isTestingNudge ? (
+                        <>
+                          <Loader2 size={14} className="animate-spin text-amber-500" />
+                          <span>Sending test nudge...</span>
+                        </>
+                      ) : (
+                        <>
+                          <Send size={13} className="text-amber-500" />
+                          <span>Test Nudge Now</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                  <p className="text-[10px] text-secondary leading-snug">
+                    Sends a real check-in message immediately without touching your cooldown timer or quiet hours.
+                  </p>
+                  {testNudgeResult && (
+                    <div
+                      role="status"
+                      className={`text-[11px] px-2.5 py-1.5 rounded-lg border flex items-center justify-between gap-2 ${
+                        testNudgeResult.ok
+                          ? 'bg-[#21c063]/10 border-[#21c063]/35 text-[#0f6b36] dark:text-[#6ee7a0]'
+                          : 'bg-red-500/10 border-red-500/35 text-red-600 dark:text-red-400'
+                      }`}
+                    >
+                      <span>{testNudgeResult.message}</span>
+                      {testNudgeResult.ok && (
+                        <button
+                          type="button"
+                          onClick={onClose}
+                          className="font-semibold underline shrink-0 cursor-pointer"
+                        >
+                          View
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
 
             {errorMsg && (
               <p className="text-[12px] text-amber-600 dark:text-amber-400 bg-amber-500/10 border border-amber-500/30 rounded-xl px-3 py-2">
