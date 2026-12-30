@@ -1905,7 +1905,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
           </div>
         </div>
       ) : (
-        <div className="min-h-[64px] app-header border-b app-border px-1 md:px-3 flex items-center justify-between gap-1 z-20 shrink-0 min-w-0 overflow-hidden">
+        <div className="relative min-h-[64px] app-header border-b app-border px-1 md:px-3 flex items-center justify-between gap-1 z-40 shrink-0 min-w-0">
           <div className="flex items-center cursor-pointer flex-1 min-w-0">
             {onBack && (
               <button
@@ -1964,7 +1964,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
                 <MoreVertical size={20} />
               </button>
               {showMenu && (
-                <div className="absolute right-2 top-10 w-[210px] bg-[#ffffff] dark:bg-[#233138] shadow-2xl rounded-lg py-2 z-[100] animate-in fade-in zoom-in duration-200 origin-top-right border app-border overflow-hidden">
+                <div className="absolute right-1 top-[calc(100%+2px)] w-[215px] max-h-[calc(100dvh-140px)] overflow-y-auto overscroll-contain bg-[#ffffff] dark:bg-[#233138] shadow-2xl rounded-lg py-2 z-[100] animate-in fade-in zoom-in duration-200 origin-top-right border app-border">
                   {onToggleArchive && <button type="button" onClick={() => { onToggleArchive(); setShowMenu(false); }} className="w-full text-left px-4 py-3 text-sm text-primary hover:bg-black/5 dark:hover:bg-white/5 flex items-center gap-3">{chat.archived ? <ArchiveRestore size={18} /> : <Archive size={18} />}{chat.archived ? 'Unarchive chat' : 'Archive chat'}</button>}
                   <button
                     onClick={() => { onHeaderClick(); setShowMenu(false); }}
