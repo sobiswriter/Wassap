@@ -2801,6 +2801,10 @@ export async function generatePersonaImage(options: {
   userAvatarMimeType?: string;
   userAvatarUrl?: string;
   userName?: string;
+  roomImageBase64?: string;
+  roomImageMimeType?: string;
+  roomImageUrl?: string;
+  roomLabel?: string;
   lastSceneContext?: LastGeneratedImageContext | null;
   lockedOutfit?: string;
   lastPose?: string;
@@ -2814,6 +2818,7 @@ export async function generatePersonaImage(options: {
   const compactedLast = await compactReferencePayload(options.lastGeneratedImageBase64, options.lastGeneratedImageMimeType, 768, 0.80);
   const compactedAtc = await compactReferencePayload(options.atcImageBase64, options.atcImageMimeType, 768, 0.80);
   const compactedUser = await compactReferencePayload(options.userAvatarBase64, options.userAvatarMimeType, 768, 0.80);
+  const compactedRoom = await compactReferencePayload(options.roomImageBase64, options.roomImageMimeType, 768, 0.80);
 
   const avatarBase64 = compactedAvatar.base64;
   const avatarMimeType = compactedAvatar.mimeType;
@@ -2823,6 +2828,8 @@ export async function generatePersonaImage(options: {
   const atcImageMimeType = compactedAtc.mimeType;
   const userAvatarBase64 = compactedUser.base64;
   const userAvatarMimeType = compactedUser.mimeType;
+  const roomImageBase64 = compactedRoom.base64;
+  const roomImageMimeType = compactedRoom.mimeType;
   const lastSceneSummary = formatLastSceneContextPrompt(options.lastSceneContext);
 
   const mode: ImageGenerationMode = options.mode || (options.is_persona_subject ? 'selfie' : 'pov');
@@ -2867,6 +2874,10 @@ export async function generatePersonaImage(options: {
             userAvatarMimeType,
             userAvatarUrl: options.userAvatarUrl,
             userName: options.userName,
+            roomImageBase64,
+            roomImageMimeType,
+            roomImageUrl: options.roomImageUrl,
+            roomLabel: options.roomLabel,
             lastSceneContext: options.lastSceneContext,
             lockedOutfit: options.lockedOutfit,
             lastPose: options.lastPose,
@@ -2938,6 +2949,9 @@ export async function generatePersonaImage(options: {
       userAvatarBase64,
       userAvatarMimeType,
       userName: options.userName,
+      roomImageBase64,
+      roomImageMimeType,
+      roomLabel: options.roomLabel,
       lastSceneSummary,
       lockedOutfit: options.lockedOutfit || options.lastSceneContext?.outfit,
       lastPose: options.lastPose || options.lastSceneContext?.pose,

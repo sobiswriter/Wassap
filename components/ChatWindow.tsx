@@ -1,11 +1,10 @@
 import React, { useRef, useEffect, useState, useMemo } from 'react';
-import { Search, MoreVertical, CheckCheck, Check, Clock, CircleAlert, Upload, Lock, X, Trash2, Info, Eraser, FileText, UserPlus, File, Download, ArrowLeft, User, CornerDownLeft, Copy, Save, Camera, Mic, ChevronDown, ChevronUp, Calendar, Star, Share2, Phone, Archive, ArchiveRestore, Maximize2, RotateCcw, BookmarkPlus, NotebookPen, Compass, Gamepad2, Wand2, Film } from 'lucide-react';
+import { Search, MoreVertical, CheckCheck, Check, Clock, CircleAlert, Upload, Lock, X, Trash2, Info, Eraser, FileText, UserPlus, File, Download, ArrowLeft, User, CornerDownLeft, Copy, Save, Camera, Mic, ChevronDown, ChevronUp, Calendar, Star, Share2, Phone, Archive, ArchiveRestore, Maximize2, RotateCcw, BookmarkPlus, NotebookPen, Compass, Gamepad2, Wand2, Film, Home } from 'lucide-react';
 import { Chat, ClearChatMemoryOptions, MemoryBubble, Message, AppSettings, UserProfile, PermaMemoryCategory, PermaMemoryItem, PermaMemoryRecurrence, ActiveActivitySession, ActiveGameState, ActiveWatchSession } from '../types';
 import { ActiveSessionStrip } from './ActiveSessionStrip';
 import { ConfirmationModal } from './ConfirmationModal';
 import { ClearChatMemoryOptionsBox } from './ClearChatMemoryOptionsBox';
-import { formatChatDividerLabel, formatDateRangeLabel, getDaysBetween, getMessageDateKey, getMessageTimestampEpoch, isDateInRange, normalizeDateKey, resolveChatMessagesDates, getAppDateKey } from '../utils/dates';
-import { getGeminiDiaryEntry } from '../services/geminiService';
+import { formatChatDividerLabel, getMessageTimestampEpoch, resolveChatMessagesDates, getAppDateKey } from '../utils/dates';
 import { getMedia } from '../utils/storage';
 import { exportChatAsJson, exportChatAsZipBundle } from '../utils/exportChat';
 import { resolveRetrySelection, type RetrySelectionResult } from '../utils/retryTurn';
@@ -40,6 +39,8 @@ interface ChatWindowProps {
   onSavePermaMemory?: (chatId: string, item: PermaMemoryItem) => void;
   /** Diary Studio bridge: keep the selected messages as highlights, Polaroids or a new entry. */
   onSendToDiary?: (chatId: string, messageIds: string[]) => void;
+  /** Opens Diary Studio composer prefilled for a chat day divider click (replaces legacy modal). */
+  onOpenDiaryForDate?: (chatId: string, dateKey: string) => void;
   onDeleteMessages?: (chatId: string, messageIds: string[]) => void;
   onMarkAsRead?: (chatId: string, messageIds?: string[]) => void;
   onToggleReaction?: (chatId: string, messageId: string, emoji: string) => void;
@@ -47,6 +48,7 @@ interface ChatWindowProps {
   settings?: AppSettings;
   userProfile?: UserProfile;
   isMemorySyncing?: boolean;
+  onOpenOurHome?: () => void;
   onOpenWithMe?: () => void;
   onOpenGames?: () => void;
   onOpenCurator?: () => void;
@@ -67,18 +69,6 @@ const getSenderLabel = (message: Message, chat: Chat) => {
   return message.senderName || chat.name;
 };
 
-const buildCapturedMemorySummary = (chat: Chat, messages: Message[], startDate: string, endDate: string, note: string) => {
-  if (note && note.trim()) {
-    return note.trim();
-  }
-  const dateLabel = formatDateRangeLabel(startDate, endDate);
-  const textMessages = messages.filter(m => (m.text || '').trim());
-  if (textMessages.length === 0) {
-    return `Dear Diary, reflecting on ${dateLabel} with ${chat.name}. We spent quiet time connected. Even without words, it was a moment I want to remember.`;
-  }
-  return `Dear Diary, reflecting on ${dateLabel} with ${chat.name}. We spent time talking and sharing moments together. An intimate day I want to hold onto.`;
-};
-
 const DateDivider: React.FC<{ dateKey: string; onClick?: () => void; settings?: AppSettings }> = ({ dateKey, onClick, settings }) => (
   <div className="flex justify-center sticky top-1 sm:top-2 z-10 my-1.5 sm:my-2.5 pointer-events-none">
     <button
@@ -92,239 +82,6 @@ const DateDivider: React.FC<{ dateKey: string; onClick?: () => void; settings?: 
     </button>
   </div>
 );
-
-const DateMemoryModal: React.FC<{
-  chat: Chat;
-  dateKey: string;
-  onCancel: () => void;
-  onSave: (memory: MemoryBubble) => void;
-  settings?: AppSettings;
-  selectedMessages?: Message[];
-  userProfile?: UserProfile;
-}> = ({ chat, dateKey, onCancel, onSave, settings, selectedMessages, userProfile }) => {
-  const isCustomSelection = Boolean(selectedMessages && selectedMessages.length > 0);
-  const firstDate = isCustomSelection ? getMessageDateKey(selectedMessages![0]) : dateKey;
-  const lastDate = isCustomSelection ? getMessageDateKey(selectedMessages![selectedMessages!.length - 1]) : dateKey;
-
-  const [endDate, setEndDate] = useState(lastDate || dateKey);
-  const normalizedStart = normalizeDateKey(firstDate);
-  const normalizedEnd = normalizeDateKey(endDate, normalizedStart);
-  const isMultiDay = normalizedStart !== normalizedEnd;
-  const daysDiff = Math.abs(getDaysBetween(normalizedStart, normalizedEnd)) + 1;
-
-  const getDefaultTitle = (start: string, end: string) => {
-    if (isCustomSelection) return `${chat.name} - Cherished Moment`;
-    if (start === end) return `${chat.name}'s Diary - ${formatDateRangeLabel(start, end)}`;
-    const span = Math.abs(getDaysBetween(start, end)) + 1;
-    if (span >= 6 && span <= 8) return `${chat.name}'s Weekly Chronicle - ${formatDateRangeLabel(start, end)}`;
-    return `${chat.name}'s Recollection of Events - ${formatDateRangeLabel(start, end)}`;
-  };
-
-  const [title, setTitle] = useState(getDefaultTitle(normalizedStart, normalizedEnd));
-  const [note, setNote] = useState('');
-  const [isGenerating, setIsGenerating] = useState(false);
-  const [progressStatus, setProgressStatus] = useState('');
-  const capturedMessages = isCustomSelection
-    ? selectedMessages!
-    : chat.messages.filter(message =>
-        isDateInRange(getMessageDateKey(message), normalizedStart, normalizedEnd)
-      );
-
-  const handleEndDateChange = (newDate: string) => {
-    setEndDate(newDate);
-    const newEnd = normalizeDateKey(newDate, normalizedStart);
-    setTitle(getDefaultTitle(normalizedStart, newEnd));
-  };
-
-  const handleSave = () => {
-    if (!isCustomSelection && normalizedEnd < normalizedStart) {
-      alert('End date cannot be before the selected start day.');
-      return;
-    }
-    if (!isCustomSelection && getDaysBetween(normalizedStart, normalizedEnd) > 31) {
-      alert('A diary recollection can span up to 31 days at a time.');
-      return;
-    }
-
-    onSave({
-      id: `memory-${Date.now()}`,
-      chatId: chat.id,
-      title: title.trim() || getDefaultTitle(normalizedStart, normalizedEnd),
-      startDate: normalizedStart,
-      endDate: normalizedEnd,
-      summary: buildCapturedMemorySummary(chat, capturedMessages, normalizedStart, normalizedEnd, note),
-      createdAt: new Date().toISOString()
-    });
-  };
-
-  const handleGenerateDiary = async () => {
-    if (!settings?.apiKey && !settings?.isVertexUnlocked) {
-      alert("Please set your Gemini API key or unlock Vertex AI in Settings first.");
-      return;
-    }
-    
-    setIsGenerating(true);
-    setProgressStatus(isMultiDay ? 'Preparing recollection with Gemini 4 Hydrogen...' : 'Writing diary with Gemini 4 Hydrogen...');
-    try {
-      const diaryEntry = await getGeminiDiaryEntry(
-        { 
-          name: chat.name, 
-          about: chat.about, 
-          role: chat.role, 
-          speechStyle: chat.speechStyle, 
-          language: chat.language,
-          systemInstruction: chat.systemInstruction,
-          humaneSettings: chat.humaneSettings,
-        },
-        capturedMessages.map(m => {
-          let text = m.text || '';
-          const hasVoice = Boolean(m.voiceAttachment || m.voiceMediaId || (m.attachment?.type === 'audio'));
-          const hasVideo = Boolean(m.attachment?.type === 'video');
-          const hasImage = Boolean(m.image || m.mediaId || (m.attachment?.type === 'image'));
-          const isSticker = Boolean(m.isSticker);
-          const isGif = Boolean(m.isGif || m.attachment?.isGif);
-
-          if (hasVoice) {
-            const durationStr = m.voiceDuration ? `${Math.floor(m.voiceDuration / 60)}:${String(Math.floor(m.voiceDuration % 60)).padStart(2, '0')}` : '';
-            text = `[Voice Note${durationStr ? ` (${durationStr})` : ''}]: "${text || '(spoken audio message)'}"`;
-          } else if (hasVideo) {
-            text = `[Shared Video${m.attachment?.name ? `: "${m.attachment.name}"` : ''}${text ? ` - "${text}"` : ''}]`;
-          } else if (hasImage) {
-            text = text ? `[Shared Photo: "${text}"]` : `[Shared Photo${m.attachment?.name ? `: "${m.attachment.name}"` : ''}]`;
-          } else if (isSticker) {
-            text = `[Sent Sticker: "${m.attachment?.name || 'Sticker'}"]`;
-          } else if (isGif) {
-            text = `[Sent GIF animation: "${m.attachment?.name || 'GIF'}"]`;
-          } else if (m.attachment?.type === 'document') {
-            text = `[Shared Document: "${m.attachment.name}"]`;
-          }
-
-          return {
-            text,
-            sender: m.sender,
-            senderName: m.senderName,
-            date: m.date || getMessageDateKey(m),
-            timestamp: m.timestamp,
-            isEvent: m.isEvent,
-            eventTitle: m.eventTitle,
-          };
-        }),
-        normalizedStart,
-        normalizedEnd,
-        settings,
-        userProfile,
-        (status) => setProgressStatus(status)
-      );
-      setNote(diaryEntry);
-    } catch (error) {
-      console.error("Diary generation failed", error);
-    } finally {
-      setIsGenerating(false);
-      setProgressStatus('');
-    }
-  };
-
-  const headerTitle = isCustomSelection
-    ? 'Save to Diary'
-    : !isMultiDay
-      ? `${chat.name}'s Diary`
-      : daysDiff >= 6 && daysDiff <= 8
-        ? `${chat.name}'s Weekly Chronicle`
-        : `${chat.name}'s Recollection of Events`;
-
-  return (
-    <div className="fixed inset-0 h-[100dvh] z-[80] bg-black/50 backdrop-blur-[2px] flex items-center justify-center p-2.5 sm:p-4 overscroll-contain">
-      <div className="app-panel border app-border shadow-2xl rounded-xl w-full max-w-[440px] max-h-[90dvh] flex flex-col overflow-hidden text-primary animate-in fade-in zoom-in-95 duration-150">
-        <div className="app-header border-b app-border px-3.5 sm:px-4 py-3 flex items-center justify-between shrink-0">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-8 h-8 rounded-full bg-[#21c063]/10 text-[#21c063] flex items-center justify-center shrink-0">
-              <Sparkles size={16} />
-            </div>
-            <div className="min-w-0">
-              <h3 className="text-[calc(var(--msg-font-size)+1px)] font-semibold truncate">
-                {headerTitle}
-              </h3>
-              <p className="text-[calc(var(--msg-font-size)-3px)] text-secondary truncate">
-                {formatDateRangeLabel(normalizedStart, normalizedEnd)} · {capturedMessages.length} message{capturedMessages.length === 1 ? '' : 's'}
-              </p>
-            </div>
-          </div>
-          <button aria-label="Close diary" onClick={onCancel} className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-full hover:bg-black/5 dark:hover:bg-white/5 text-secondary transition-colors shrink-0">
-            <X size={18} />
-          </button>
-        </div>
-
-        <div className="p-3.5 sm:p-4 space-y-3.5 flex-1 min-h-0 overflow-y-auto overscroll-contain">
-          <div>
-            <label className="text-[calc(var(--msg-font-size)-3px)] text-secondary uppercase font-bold tracking-wider mb-1 block">
-              {isMultiDay ? 'Recollection Title' : 'Diary Entry Title'}
-            </label>
-            <input
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-              placeholder="e.g. A rainy day together, Unspoken feelings"
-              className="w-full bg-[#f0f2f5] dark:bg-[#202c33] border app-border rounded-lg px-3 py-2 text-[calc(var(--msg-font-size)-1px)] outline-none focus:border-[#21c063] transition-colors"
-            />
-          </div>
-
-          {!isCustomSelection && (
-            <div>
-              <label className="text-[calc(var(--msg-font-size)-3px)] text-secondary uppercase font-bold tracking-wider mb-1 block">
-                Span End Date (Single day, weekly, or multi-day range)
-              </label>
-              <input
-                type="date"
-                value={endDate}
-                onChange={(e) => handleEndDateChange(e.target.value)}
-                className="w-full bg-[#f0f2f5] dark:bg-[#202c33] border app-border rounded-lg px-3 py-2 text-[calc(var(--msg-font-size)-1px)] outline-none focus:border-[#21c063] transition-colors"
-              />
-            </div>
-          )}
-
-          <div>
-            <div className="flex items-center justify-between mb-1.5">
-              <label className="text-[calc(var(--msg-font-size)-3px)] text-secondary uppercase font-bold tracking-wider">
-                {isMultiDay ? 'Journal Recollection' : 'Secret Journal Entry'}
-              </label>
-              <button
-                onClick={handleGenerateDiary}
-                disabled={isGenerating || capturedMessages.length === 0}
-                className="flex items-center gap-1.5 text-[calc(var(--msg-font-size)-2.5px)] text-[#21c063] font-semibold bg-[#21c063]/10 hover:bg-[#21c063]/20 border border-[#21c063]/30 px-2.5 py-1 rounded-full transition-all disabled:opacity-50 disabled:pointer-events-none active:scale-95"
-              >
-                {isGenerating ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={13} />}
-                {note ? (isMultiDay ? 'Regenerate Recollection' : 'Regenerate AI Diary') : (isMultiDay ? 'Generate Recollection' : 'Generate AI Diary')}
-              </button>
-            </div>
-              <textarea
-                value={note}
-                onChange={(e) => setNote(e.target.value)}
-                placeholder={
-                  isMultiDay
-                    ? `Looking back over these past days...\n\nClick "Generate Recollection" above to have ${chat.name} write a thoughtful, intimate recollection across our shared days, weaving key highlights, shared laughs, and unspoken thoughts into a cohesive journal.`
-                    : `Dear Diary...\n\nClick "Generate AI Diary" above to have ${chat.name} write an intimate, first-person journal entry reflecting on today's conversation and private feelings.`
-                }
-                rows={6}
-                className="w-full bg-[#fffdfa] dark:bg-[#111b21] border border-[#e2d9cb] dark:border-[#222e35] rounded-lg p-3 text-[calc(var(--msg-font-size)-1px)] italic leading-relaxed text-primary shadow-inner outline-none focus:border-[#21c063] resize-none transition-colors"
-              />
-              {isGenerating && progressStatus && (
-                <p className="mt-1.5 text-[11px] text-[#00a884] font-medium flex items-center gap-1.5">
-                  <Loader2 size={11} className="animate-spin shrink-0" />
-                  <span>{progressStatus}</span>
-                </p>
-              )}
-          </div>
-
-          <button
-            onClick={handleSave}
-            className="w-full bg-[#21c063] hover:bg-[#008f6f] text-white font-medium py-2.5 rounded-lg transition-all flex items-center justify-center gap-2 shadow-sm active:scale-[0.98]"
-          >
-            <Save size={16} /> {isMultiDay ? "Save Recollection to Persona's Journal" : "Save to Persona's Diary"}
-          </button>
-        </div>
-      </div>
-    </div>
-  );
-};
 
 const formatMessageText = (text: string) => {
   if (!text) return null;
@@ -1365,6 +1122,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
   onSaveMemory,
   onSavePermaMemory,
   onSendToDiary,
+  onOpenDiaryForDate,
   onDeleteMessages, 
   onMarkAsRead, 
   onToggleReaction,
@@ -1372,6 +1130,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
   settings,
   userProfile,
   isMemorySyncing = false,
+  onOpenOurHome,
   onOpenWithMe,
   onOpenGames,
   onOpenCurator,
@@ -1461,8 +1220,6 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
   }, [showClearModal]);
   const [showDeleteMessagesModal, setShowDeleteMessagesModal] = useState(false);
   const [selectedMessageIds, setSelectedMessageIds] = useState<string[]>([]);
-  const [memoryCaptureDate, setMemoryCaptureDate] = useState<string | null>(null);
-  const [memoryFromSelectionMessages, setMemoryFromSelectionMessages] = useState<Message[] | null>(null);
   const [permaCaptureDraft, setPermaCaptureDraft] = useState<{
     messageId: string;
     text: string;
@@ -1544,8 +1301,6 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
 
   useEffect(() => {
     setSelectedMessageIds([]);
-    setMemoryCaptureDate(null);
-    setMemoryFromSelectionMessages(null);
     setRetryModalState(null);
     setRecentMessageIds(new Set());
     lastMessageCountRef.current = chat?.messages?.length || 0;
@@ -1765,41 +1520,6 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
             onChange={setClearMemoryOpts}
           />
         </ConfirmationModal>
-      )}
-
-      {memoryCaptureDate && !chat.isGroup && onSaveMemory && (
-        <DateMemoryModal
-          key={chat.id}
-          chat={chat}
-          dateKey={memoryCaptureDate}
-          onCancel={() => setMemoryCaptureDate(null)}
-          onSave={(memory) => {
-            onSaveMemory(chat.id, memory);
-            setMemoryCaptureDate(null);
-          }}
-          settings={settings}
-          userProfile={userProfile}
-        />
-      )}
-
-      {memoryFromSelectionMessages && !chat.isGroup && onSaveMemory && (
-        <DateMemoryModal
-          key={chat.id}
-          chat={chat}
-          dateKey={getMessageDateKey(memoryFromSelectionMessages[0])}
-          selectedMessages={memoryFromSelectionMessages}
-          onCancel={() => {
-            setMemoryFromSelectionMessages(null);
-            setSelectedMessageIds([]);
-          }}
-          onSave={(memory) => {
-            onSaveMemory(chat.id, memory);
-            setMemoryFromSelectionMessages(null);
-            setSelectedMessageIds([]);
-          }}
-          settings={settings}
-          userProfile={userProfile}
-        />
       )}
 
       {permaCaptureDraft && !chat.isGroup && onSavePermaMemory && (
@@ -2068,21 +1788,6 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
                   <Star size={20} className={chat.messages.some(m => selectedMessageIds.includes(m.id) && m.isStarred) ? "text-amber-500 fill-amber-500" : ""} />
                 </button>
              )}
-             {!chat.isGroup && onSaveMemory && (
-                <button
-                  onClick={() => {
-                    triggerHaptic('tap');
-                    const selMsgs = chat.messages.filter(m => selectedMessageIds.includes(m.id));
-                    if (selMsgs.length > 0) {
-                      setMemoryFromSelectionMessages(selMsgs);
-                    }
-                  }}
-                  title="Save selected messages as memory"
-                  className="p-1.5 sm:p-2 hover:bg-black/5 dark:hover:bg-white/5 rounded-full transition-colors hover:text-[#21c063] touch-btn shrink-0"
-                >
-                  <Sparkles size={20} />
-                </button>
-             )}
              {!chat.isGroup && onSendToDiary && (
                 <button
                   type="button"
@@ -2273,9 +1978,22 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
                   >
                     <Search size={18} className="text-secondary" /> Search messages
                   </button>
-                  {(onOpenWithMe || onOpenGames) && (
+                  {(!chat.isGroup && onOpenOurHome || onOpenWithMe || onOpenGames) && (
                     <>
                       <div className="h-[1px] app-border bg-border mx-2 my-1 opacity-50" />
+                      {!chat.isGroup && onOpenOurHome && (
+                        <button
+                          type="button"
+                          onClick={() => { onOpenOurHome(); setShowMenu(false); }}
+                          className="w-full text-left px-4 py-3 text-[calc(var(--msg-font-size))] text-primary hover:bg-black/5 flex items-center justify-between gap-2 transition-colors"
+                        >
+                          <span className="flex items-center gap-3">
+                            <Home size={18} className={chat.homeLife?.enabled ? 'text-amber-500' : 'text-secondary'} />
+                            Our Home
+                          </span>
+                          {chat.homeLife?.enabled && <span className="w-2 h-2 rounded-full bg-amber-500 shrink-0" />}
+                        </button>
+                      )}
                       {onOpenWithMe && (
                         <button
                           type="button"
@@ -2424,7 +2142,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
             <DateDivider
               dateKey={group.dateKey}
               settings={settings}
-              onClick={!chat.isGroup && onSaveMemory && group.dateKey !== 'old' ? () => setMemoryCaptureDate(group.dateKey) : undefined}
+              onClick={!chat.isGroup && onOpenDiaryForDate && group.dateKey !== 'old' ? () => onOpenDiaryForDate(chat.id, group.dateKey) : undefined}
             />
             {group.items.map(({ msg, isConsecutive }) => (
               <MessageBubble

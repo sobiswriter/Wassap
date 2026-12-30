@@ -3,7 +3,7 @@ import {
   X, ArrowLeft, Camera, Link as LinkIcon, Save, Info, Globe, Check, 
   Users, Trash2, Eraser, Settings, ChevronDown, ChevronRight, 
   Plus, Clock, RefreshCw, UserX, Brain, BookmarkCheck, CalendarDays, Smile, Download, Upload,
-  Mic, Volume2, Loader2, Play, Sparkles, Wand2, Square, HelpCircle, AlertCircle, Copy
+  Mic, Volume2, Loader2, Play, Sparkles, Wand2, Square, HelpCircle, AlertCircle, Copy, Home
 } from 'lucide-react';
 import { Chat, ClearChatMemoryOptions, PermaMemoryItem, PersonaSchedule, PersonaScheduleBlock, PersonaTemplate, AppSettings, PersonaVoiceSettings, VoiceNoteFrequency, CustomVoiceItem, PersonaBackupData, UserProfile } from '../types';
 import { PermaMemoryPanel } from './PermaMemoryPanel';
@@ -23,6 +23,7 @@ import { collectChatSharedMedia, isSafeMediaOrLinkUrl, readAndCompressAvatarFile
 import { MemorySyncDot } from './MemorySyncDot';
 import { DiaryNotebookCoverCard } from './diary/DiaryNotebookCoverCard';
 import type { DiaryStudioIntent } from './diary/diaryStudioTypes';
+import { HOME_PROXIMITY_OPTIONS } from '../utils/homeLife';
 
 interface ProfilePanelProps {
   closing?: boolean;
@@ -40,6 +41,8 @@ interface ProfilePanelProps {
   onMemorySyncStateChange?: (chatId: string, syncing: boolean) => void;
   /** Opens Diary Studio on this persona's notebook (optionally straight into compose, import or export). */
   onOpenDiaryNotebook?: (chatId: string, intent?: DiaryStudioIntent) => void;
+  /** Opens the quiet Living Together ("Our Home") settings sheet. */
+  onOpenOurHome?: (chatId: string) => void;
 }
 
 const createDefaultSchedule = (): PersonaSchedule => ({
@@ -58,7 +61,7 @@ const createDefaultSchedule = (): PersonaSchedule => ({
 });
 
 export const ProfilePanel: React.FC<ProfilePanelProps> = ({ 
-  chat, allChats, onClose, onUpdate, onDeleteChat, onClearChat, onRefreshPersona, onTestAutomation, settings, userProfile, closing, isMemorySyncing = false, onMemorySyncStateChange, onOpenDiaryNotebook
+  chat, allChats, onClose, onUpdate, onDeleteChat, onClearChat, onRefreshPersona, onTestAutomation, settings, userProfile, closing, isMemorySyncing = false, onMemorySyncStateChange, onOpenDiaryNotebook, onOpenOurHome
 }) => {
   const [formData, setFormData] = useState({
     name: chat.name,
@@ -1460,6 +1463,37 @@ export const ProfilePanel: React.FC<ProfilePanelProps> = ({
                 />
               </div>
             )}
+          </div>
+        )}
+
+        {/* Quiet Living Together ("Our Home") Entry */}
+        {!chat.isGroup && onOpenOurHome && (
+          <div className="mt-2 app-panel shadow-sm border-b app-border">
+            <button
+              type="button"
+              onClick={() => onOpenOurHome(chat.id)}
+              className="w-full px-6 py-4 flex items-center justify-between text-left hover:bg-black/5 dark:hover:bg-white/5 transition-colors cursor-pointer"
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <Home size={20} className={chat.homeLife?.enabled ? 'text-amber-500 shrink-0' : 'text-secondary shrink-0'} />
+                <div className="min-w-0">
+                  <h4 className="text-[calc(var(--msg-font-size)+0.5px)] text-primary font-medium truncate">Our Home</h4>
+                  <p className="text-[11px] text-secondary truncate">
+                    {chat.homeLife?.enabled
+                      ? (HOME_PROXIMITY_OPTIONS.find(p => p.id === chat.homeLife?.proximity)?.desc || 'Living together active')
+                      : 'Optional same-roof mode & room photo anchors'}
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {chat.homeLife?.enabled && (
+                  <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-500/15 text-amber-700 dark:text-amber-300">
+                    {HOME_PROXIMITY_OPTIONS.find(p => p.id === chat.homeLife?.proximity)?.shortLabel || 'On'}
+                  </span>
+                )}
+                <ChevronRight size={20} className="text-secondary" />
+              </div>
+            </button>
           </div>
         )}
 

@@ -622,6 +622,33 @@ body { overflow: hidden; overscroll-behavior: none; }
   }
 }
 
+/* Phase 5E: Living Together ("Our Home") subtle cozy cues when both are home */
+.home-cozy-tint {
+  --chat-bg: #f4ece0;
+  --header-bg: #f8f1e6;
+  --bubble-me: #dcedcd;
+  --bubble-other: #fffbf4;
+  --border-color: #e6dac8;
+  --divider-color: rgba(105, 80, 48, 0.08);
+  transition: background-color 320ms ease;
+}
+
+.dark .home-cozy-tint {
+  --chat-bg: #121411;
+  --header-bg: #161814;
+  --bubble-me: #134a3e;
+  --bubble-other: #1b1d19;
+  --border-color: #2b2c25;
+  --divider-color: rgba(235, 222, 198, 0.06);
+}
+
+.home-cozy-font .wa-bubble,
+.home-cozy-font .message-composer textarea {
+  font-family: 'Iowan Old Style', 'Palatino Linotype', 'Book Antiqua', Georgia, Cambria, serif;
+  letter-spacing: 0.008em;
+  line-height: 1.48;
+}
+
 /* Reduced Motion preference support */
 @media (prefers-reduced-motion: reduce) {
   *, ::before, ::after {

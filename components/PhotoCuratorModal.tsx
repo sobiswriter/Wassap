@@ -15,6 +15,7 @@ import {
   ChevronUp,
   Check,
   Bookmark,
+  Home,
 } from 'lucide-react';
 import type {
   AppSettings,
@@ -36,6 +37,7 @@ import {
 import { getMedia, saveMedia } from '../utils/storage';
 import { getAppDateKey } from '../utils/dates';
 import { compressImage } from '../utils/imageCompressor';
+import { getEnabledRooms } from '../utils/homeLife';
 
 interface QueuedShot {
   id: string;
@@ -113,6 +115,38 @@ export const PhotoCuratorModal: React.FC<PhotoCuratorModalProps> = ({
 
   const activeShot = shots[activeIdx] || null;
   const presets = chat.wardrobePresets || [];
+  const homePhotoRooms = chat.homeLife?.enabled
+    ? getEnabledRooms(chat.homeLife).filter((r) => Boolean(r.photoMediaId))
+    : [];
+
+  const handleUseHomeRoomPhoto = async (roomId: string, roomName: string, mediaId: string, mode: 'scene' | 'extra') => {
+    const dataUrl = await getMedia(mediaId).catch(() => null);
+    if (!dataUrl) {
+      flashNotice(`Could not load ${roomName} photo`);
+      return;
+    }
+    if (mode === 'scene') {
+      const added: QueuedShot = {
+        id: `shot_${Date.now()}_${roomId}`,
+        originalUrl: dataUrl,
+        caption: `${roomName} at home`,
+        placementText: '',
+        lightingMood: '',
+        userInFrame: false,
+        includePersona: true,
+        status: 'idle',
+      };
+      setShots((prev) => {
+        const next = [...prev, added];
+        setActiveIdx(prev.length);
+        return next;
+      });
+      if (!location.trim()) setLocation(chat.homeLife?.homeLabel?.trim() || 'Home');
+    } else {
+      setExtraImageUrl(dataUrl);
+      flashNotice(`Attached ${roomName} photo`);
+    }
+  };
 
   useEffect(() => {
     return () => {
@@ -423,6 +457,25 @@ export const PhotoCuratorModal: React.FC<PhotoCuratorModalProps> = ({
             >
               Upload photo(s)
             </button>
+            {homePhotoRooms.length > 0 && (
+              <div className="pt-2 space-y-1.5 max-w-[340px]">
+                <p className="text-[11px] text-secondary flex items-center justify-center gap-1">
+                  <Home size={11} className="text-amber-500" /> Or start with a saved room from Our Home
+                </p>
+                <div className="flex flex-wrap justify-center gap-1.5">
+                  {homePhotoRooms.map((r) => (
+                    <button
+                      key={r.id}
+                      type="button"
+                      onClick={() => r.photoMediaId && void handleUseHomeRoomPhoto(r.id, r.name, r.photoMediaId, 'scene')}
+                      className="px-2.5 py-1 rounded-full border border-amber-500/40 bg-amber-500/10 text-[11px] font-medium text-amber-700 dark:text-amber-300 cursor-pointer"
+                    >
+                      Use {r.name}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
             <input
               ref={batchFileRef}
               type="file"
@@ -688,6 +741,23 @@ export const PhotoCuratorModal: React.FC<PhotoCuratorModalProps> = ({
                         <input ref={outfitFileRef} type="file" accept="image/*" className="hidden" onChange={(e) => { void readSingleImage(e.target.files?.[0], setOutfitImageUrl); e.target.value = ''; }} />
                         <input ref={extraFileRef} type="file" accept="image/*" className="hidden" onChange={(e) => { void readSingleImage(e.target.files?.[0], setExtraImageUrl); e.target.value = ''; }} />
                       </div>
+                      {homePhotoRooms.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-[10px] text-secondary flex items-center gap-1">
+                            <Home size={10} className="text-amber-500" /> Room ref:
+                          </span>
+                          {homePhotoRooms.map((r) => (
+                            <button
+                              key={r.id}
+                              type="button"
+                              onClick={() => r.photoMediaId && void handleUseHomeRoomPhoto(r.id, r.name, r.photoMediaId, 'extra')}
+                              className="px-2 py-0.5 rounded-full border border-amber-500/40 bg-amber-500/10 text-[10px] font-medium text-amber-700 dark:text-amber-300 cursor-pointer"
+                            >
+                              {r.name}
+                            </button>
+                          ))}
+                        </div>
+                      )}
 
                       {/* Saved Wardrobe Presets */}
                       {presets.length > 0 && (

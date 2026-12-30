@@ -429,7 +429,7 @@ export function resolvePhotoContinuityPlan(params: {
 }
 
 export interface MultiImageSlotDescriptor {
-  role: 'persona' | 'last_scene' | 'atc' | 'me';
+  role: 'persona' | 'last_scene' | 'atc' | 'me' | 'room';
   detail?: string;
 }
 
@@ -479,6 +479,11 @@ export function buildMultiImageReferenceGuidance(
       const nameNote = slot.detail?.trim() ? ` (${slot.detail.trim()})` : '';
       lines.push(
         `- [Image ${num}] Companion / User Identity (@me)${nameNote}: include this exact person accurately alongside ${personaName} in the same handheld frame.`
+      );
+    } else if (slot.role === 'room') {
+      const roomName = slot.detail?.trim() || 'shared home room';
+      lines.push(
+        `- [Image ${num}] Real Home Room Reference (${roomName}): ENVIRONMENT & LIGHTING ANCHOR ONLY — match the real walls, furniture, layout, and ambient lighting of this actual room while keeping ${personaName}'s face strictly locked to [Image 1]. Capture a fresh handheld angle inside this room rather than copying [Image ${num}]'s exact pixel crop.`
       );
     }
   });
@@ -576,6 +581,9 @@ export interface AssembleImagePartsOptions {
   userAvatarBase64?: string;
   userAvatarMimeType?: string;
   userName?: string;
+  roomImageBase64?: string;
+  roomImageMimeType?: string;
+  roomLabel?: string;
   lastSceneSummary?: string;
   lockedOutfit?: string;
   lastPose?: string;
@@ -613,6 +621,7 @@ export function assemblePersonaImageParts(options: AssembleImagePartsOptions): {
   const cleanLastGenerated = stripBase64DataPrefix(options.lastGeneratedImageBase64);
   const cleanAtc = stripBase64DataPrefix(options.atcImageBase64);
   const cleanUserAvatar = stripBase64DataPrefix(options.userAvatarBase64);
+  const cleanRoom = stripBase64DataPrefix(options.roomImageBase64);
   const lockedOutfit = options.lockedOutfit;
   const lastPose = options.lastPose;
 
@@ -634,6 +643,10 @@ export function assemblePersonaImageParts(options: AssembleImagePartsOptions): {
   if (cleanUserAvatar) {
     parts.push({ inlineData: { mimeType: userAvatarMimeType || 'image/jpeg', data: cleanUserAvatar } });
     slots.push({ role: 'me', detail: userName });
+  }
+  if (cleanRoom && parts.length < 4) {
+    parts.push({ inlineData: { mimeType: options.roomImageMimeType || 'image/jpeg', data: cleanRoom } });
+    slots.push({ role: 'room', detail: options.roomLabel });
   }
 
   const basePrompt = buildPersonaPhotoPrompt(

@@ -152,7 +152,7 @@ export const GamesPickerModal: React.FC<GamesPickerModalProps> = ({
           </div>
         </div>
 
-        <div className="px-4 py-3 border-t app-border flex items-center justify-end gap-2 shrink-0 bg-black/[0.02] dark:bg-white/[0.02]">
+        <div className="px-4 py-3 border-t app-border flex items-center justify-end gap-2 shrink-0 pb-[max(env(safe-area-inset-bottom),12px)] bg-black/[0.02] dark:bg-white/[0.02]">
           <button
             type="button"
             onClick={onClose}

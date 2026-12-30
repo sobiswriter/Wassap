@@ -33,11 +33,18 @@ const PanelLoadingFallback: React.FC = () => (
   </div>
 );
 import { INITIAL_CHATS, normalizeTextModel, normalizeImageModel, normalizeLiveModel, DEFAULT_LIVE_MODEL, DEFAULT_IMAGE_MODEL, DEFAULT_VOICE_MODEL, GEMINI_TTS_VOICE_DETAILS } from './constants';
-import { Chat, Message, UserProfile, AppSettings, FileAttachment, MemoryBubble, PermaMemoryItem, ClearChatMemoryOptions, MessageStatus, PersonaVoiceSettings, SessionMemoryState, LastGeneratedImageContext, PendingAtcReference, ActiveActivitySession, ActiveGameState, ActiveWatchSession, StudioMoment, TripRecord, WardrobePreset } from './types';
+import { Chat, Message, UserProfile, AppSettings, FileAttachment, MemoryBubble, PermaMemoryItem, ClearChatMemoryOptions, MessageStatus, PersonaVoiceSettings, SessionMemoryState, LastGeneratedImageContext, PendingAtcReference, ActiveActivitySession, ActiveGameState, ActiveWatchSession, HomeLifeConfig, StudioMoment, TripRecord, WardrobePreset } from './types';
 import { compressImage } from './utils/imageCompressor';
 import { WithMeSetupModal } from './components/WithMeSetupModal';
 import { GamesPickerModal } from './components/GamesPickerModal';
 import { MovieWatchSetupModal } from './components/MovieWatchSetupModal';
+import { OurHomeModal } from './components/OurHomeModal';
+import {
+  buildHomeLifeContextPrompt,
+  evaluateHomeCheckInEligibility,
+  getHomeVisualMode,
+  resolveHomeRoomPhoto,
+} from './utils/homeLife';
 import {
   buildWatchContextPrompt,
   buildWatchEndMemoryTile,
@@ -155,7 +162,8 @@ const buildNotificationPersonaData = (chat: Chat, overrideUser?: UserProfile, ov
   const rawTimeGap = getTimeGapAndFrequencyContext(chat.messages || [], false, currentSettings, chat.timeAwarenessEnabled !== false) || '';
   const permaMemBlock = buildPermaMemoryContextBlock(chat.permaMemories, getAppDateKey(currentSettings));
   const sessionMemBlock = buildSessionMemoryContextBlock(chat.sessionMemory, getAppDateKey(currentSettings), currentSettings?.sessionMemoryEnabled !== false);
-  const timeGapContext = [rawTimeGap, permaMemBlock, sessionMemBlock].filter(Boolean).join('\n\n');
+  const homeLifeBlock = buildHomeLifeContextPrompt(chat.homeLife, chat.name);
+  const timeGapContext = [rawTimeGap, permaMemBlock, sessionMemBlock, homeLifeBlock].filter(Boolean).join('\n\n');
 
   const recentMessages = (chat.messages || []).filter(m => !m.isDeleted).slice(-45).map(m => ({
     id: m.id,
@@ -916,6 +924,7 @@ const App: React.FC = () => {
   const [showUpdates, setShowUpdates] = useState(false);
   const [diaryStudio, setDiaryStudio] = useState<DiaryStudioRequest | null>(null);
   const [withMeModalChatId, setWithMeModalChatId] = useState<string | null>(null);
+  const [ourHomeChatId, setOurHomeChatId] = useState<string | null>(null);
   const [gamesModalChatId, setGamesModalChatId] = useState<string | null>(null);
   const [watchModalChatId, setWatchModalChatId] = useState<string | null>(null);
   const [theaterChatId, setTheaterChatId] = useState<string | null>(null);
@@ -1084,7 +1093,7 @@ const App: React.FC = () => {
   const pendingTimeGapsRef = React.useRef<Record<string, string | undefined>>({});
   const pendingReactionContextsRef = React.useRef<Record<string, string | undefined>>({});
   const leftOnReadTimeoutsRef = React.useRef<Record<string, number>>({});
-  const handleAutomationTriggerRef = React.useRef<((chatId: string, context: string, triggerId?: string, type?: 'normal' | 'catchup' | 'inactivity' | 'watch-checkin', forceNotification?: boolean) => Promise<void>) | null>(null);
+  const handleAutomationTriggerRef = React.useRef<((chatId: string, context: string, triggerId?: string, type?: 'normal' | 'catchup' | 'inactivity' | 'watch-checkin' | 'home-checkin', forceNotification?: boolean) => Promise<void>) | null>(null);
   const personaOnlineTimersRef = React.useRef<Record<string, number>>({});
   const personaOnlineExpiresAtRef = React.useRef<Record<string, number>>({});
   const personaDeliveryTimersRef = React.useRef<Record<string, number>>({});
@@ -1777,10 +1786,54 @@ const App: React.FC = () => {
 
   const buildLiveActivityContext = (chat: Chat) =>
     combinePersonaContexts(
+      buildHomeLifeContextPrompt(chat.homeLife, chat.name),
       buildActivityContextPrompt(chat.activeActivitySession),
       buildGameContextPrompt(chat.activeGameState),
       buildWatchContextPrompt(chat.activeWatchSession)
     ) || undefined;
+
+  // Quiet save: NEVER appends event bubbles or floating banners when tweaking Our Home.
+  const handleSaveHomeLife = (chatId: string, config: HomeLifeConfig) => {
+    commitChatUpdate(prev => prev.map(c =>
+      c.id === chatId ? { ...c, homeLife: config } : c
+    ));
+  };
+
+  // Opt-in Cozy Home Check-Ins (strictly OFF by default, quiet 00:30-08:00, 4h cooldown)
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      if (callRef.current && callRef.current.snapshot.status !== 'ended') return;
+      const nowDate = getAppNow(settingsRef.current);
+      const nowMs = Date.now();
+      for (const chat of chatsRef.current) {
+        if (chat.isGroup || !chat.homeLife?.enabled || !chat.homeLife.autoCheckInsEnabled) continue;
+        if (chat.activeWatchSession?.running) continue;
+        if (aiRespondingChatsRef.current.has(chat.id)) continue;
+        let lastUserMs = 0;
+        for (let i = chat.messages.length - 1; i >= 0; i--) {
+          const m = chat.messages[i];
+          if (m.sender === 'me' && !m.isEvent && !m.isDeleted && m.timestampEpoch) {
+            lastUserMs = m.timestampEpoch;
+            break;
+          }
+        }
+        const eligible = evaluateHomeCheckInEligibility({
+          homeLife: chat.homeLife,
+          lastUserMessageAtMs: lastUserMs,
+          nowDate,
+          nowMs,
+        });
+        if (!eligible) continue;
+        commitChatUpdate(prev => prev.map(c =>
+          c.id === chat.id && c.homeLife
+            ? { ...c, homeLife: { ...c.homeLife, lastHomeCheckInAtMs: nowMs } }
+            : c
+        ));
+        void handleAutomationTriggerRef.current?.(chat.id, eligible.promptContext, undefined, 'home-checkin', false);
+      }
+    }, 60000);
+    return () => window.clearInterval(id);
+  }, []);
 
   const handleStartWatch = (chatId: string, watch: ActiveWatchSession) => {
     const nowDate = getAppNow(settingsRef.current);
@@ -2781,7 +2834,7 @@ CRITICAL RULE: Use this as SUBTLE background context only to influence your mood
     chatId: string, 
     context: string, 
     triggerId?: string, 
-    type?: 'normal' | 'catchup' | 'inactivity' | 'watch-checkin',
+    type?: 'normal' | 'catchup' | 'inactivity' | 'watch-checkin' | 'home-checkin',
     forceNotification = false
   ) => {
     const settings = settingsRef.current;
@@ -4080,8 +4133,18 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
             }
           }
 
+          // Deterministic 1-room-photo router from Our Home (never dumps multiple room photos)
+          const resolvedRoomMeta = resolveHomeRoomPhoto(latestChatState.homeLife, `${userPrompt}\n${action_and_setting}`);
+          const resolvedRoomImg = resolvedRoomMeta?.room.photoMediaId
+            ? await resolveStoredOrRemoteImage({ mediaId: resolvedRoomMeta.room.photoMediaId })
+            : undefined;
+          // If the user explicitly asked for a different room that has a photo anchor, drop stale last_scene pixels
+          const attachLastSceneNow =
+            continuityPlan.attachLastSceneImage &&
+            !(resolvedRoomMeta?.reason === 'explicit' && resolvedRoomImg);
+
           // Only attach [Image 2] pixels within the active 4-hour same-location window
-          const resolvedLastGen = (continuityPlan.attachLastSceneImage && (lastGenMediaId || lastGenUrl))
+          const resolvedLastGen = (attachLastSceneNow && (lastGenMediaId || lastGenUrl))
             ? await resolveStoredOrRemoteImage({ mediaId: lastGenMediaId, url: lastGenUrl })
             : undefined;
           const resolvedAtcImg = activeAtcRef
@@ -4113,7 +4176,7 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
             avatarUrl: chat.avatar,
             lastGeneratedImageBase64: resolvedLastGen?.data,
             lastGeneratedImageMimeType: resolvedLastGen?.mimeType,
-            lastGeneratedImageUrl: (continuityPlan.attachLastSceneImage && !resolvedLastGen) ? lastGenUrl : undefined,
+            lastGeneratedImageUrl: (attachLastSceneNow && !resolvedLastGen) ? lastGenUrl : undefined,
             atcImageBase64: resolvedAtcImg?.data,
             atcImageMimeType: resolvedAtcImg?.mimeType,
             atcImageUrl: !resolvedAtcImg ? activeAtcRef?.url : undefined,
@@ -4122,7 +4185,10 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
             userAvatarMimeType: resolvedUserAvatar?.mimeType,
             userAvatarUrl: hasMeReference && !resolvedUserAvatar ? user.avatar : undefined,
             userName: hasMeReference ? (user.name || 'the user') : undefined,
-            lastSceneContext: continuityPlan.sceneForGenerator,
+            roomImageBase64: resolvedRoomImg?.data,
+            roomImageMimeType: resolvedRoomImg?.mimeType,
+            roomLabel: resolvedRoomImg ? resolvedRoomMeta?.matchedLabel : undefined,
+            lastSceneContext: attachLastSceneNow ? continuityPlan.sceneForGenerator : (lockedOutfitForGen ? { outfit: lockedOutfitForGen, updatedAt: new Date().toISOString() } : undefined),
             lockedOutfit: lockedOutfitForGen,
             lastPose: continuityPlan.sceneForSynthesizer?.pose,
             settings,
@@ -5323,6 +5389,11 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
           deleteMedia(voiceMediaId).catch(() => {});
         }
       }
+      for (const room of targetChat.homeLife?.rooms || []) {
+        if (room.photoMediaId) {
+          deleteMedia(room.photoMediaId).catch(() => {});
+        }
+      }
     }
     clearActiveMemoryCooldownTimer(activeChatId);
     pendingActiveSyncChatsRef.current.delete(activeChatId);
@@ -5680,7 +5751,14 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
           {isMobile && <MobileNavigation unreadCount={unreadTotal} onShelfClick={() => setDiaryStudio({ origin: 'shelf' })} onUpdatesClick={() => setShowUpdates(true)} onSettingsClick={() => setShowSettingsPopover(true)} />}
         </div>
 
-        <div inert={mobilePanelOpen || (isMobile && activeView !== 'chat')} className={`mobile-screen mobile-conversation ${activeView === 'chat' ? 'screen-active' : ''} flex flex-1 min-h-0 flex-col min-w-0 relative overflow-hidden app-chat-bg`}>
+        {(() => {
+          const homeVisualMode = getHomeVisualMode(activeChat?.homeLife);
+          return (
+        <div
+          data-home-mode={homeVisualMode.active ? 'both-home' : 'default'}
+          inert={mobilePanelOpen || (isMobile && activeView !== 'chat')}
+          className={`mobile-screen mobile-conversation ${activeView === 'chat' ? 'screen-active' : ''} ${homeVisualMode.softTint ? 'home-cozy-tint' : ''} ${homeVisualMode.warmFont ? 'home-cozy-font' : ''} flex flex-1 min-h-0 flex-col min-w-0 relative overflow-hidden app-chat-bg`}
+        >
           <ChatWallpaper settings={settings} />
           <ChatWindow
             chat={activeChat}
@@ -5709,12 +5787,24 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
             onSaveMemory={handleSaveMemory}
             onSavePermaMemory={handleSavePermaMemory}
             onSendToDiary={(chatId, messageIds) => setDiarySaveRequest({ chatId, messageIds })}
+            onOpenDiaryForDate={(chatId, dateKey) =>
+              setDiaryStudio({
+                origin: 'chat',
+                chatId,
+                intent: {
+                  type: 'compose',
+                  ai: true,
+                  prefill: { startDate: dateKey, endDate: dateKey },
+                },
+              })
+            }
             onDeleteMessages={handleDeleteMessages}
             onMarkAsRead={handleMarkAsRead}
             onToggleReaction={handleToggleReaction}
             onToggleStar={handleToggleStar}
             settings={settings}
             isMemorySyncing={Boolean(activeChat && memorySyncingChatIds.includes(activeChat.id))}
+            onOpenOurHome={() => activeChat && !activeChat.isGroup && setOurHomeChatId(activeChat.id)}
             onOpenWithMe={() => activeChat && setWithMeModalChatId(activeChat.id)}
             onOpenGames={() => activeChat && setGamesModalChatId(activeChat.id)}
             onOpenCurator={() => activeChat && setCuratorRequest({ chatId: activeChat.id, location: activeChat.activeActivitySession?.location })}
@@ -5751,6 +5841,8 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
             />
           )}
         </div>
+          );
+        })()}
 
         <React.Suspense fallback={<PanelLoadingFallback />}>
           {showProfilePanel && activeChat && (
@@ -5768,6 +5860,7 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
               isMemorySyncing={memorySyncingChatIds.includes(activeChat.id)}
               onMemorySyncStateChange={markChatMemorySyncing}
               onOpenDiaryNotebook={(chatId, intent) => setDiaryStudio({ origin: 'profile', chatId, intent })}
+              onOpenOurHome={(chatId) => setOurHomeChatId(chatId)}
               onTestAutomation={(chatId, type, contextOverride) => {
                 setShowProfilePanel(false);
                 const customContext = type === 'inactivity'
@@ -5961,6 +6054,22 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
                 setWithMeModalChatId(null);
                 setWatchModalChatId(target.id);
               }}
+              onOpenOurHome={!target.isGroup ? () => {
+                setWithMeModalChatId(null);
+                setOurHomeChatId(target.id);
+              } : undefined}
+            />
+          );
+        })()}
+
+        {ourHomeChatId && (() => {
+          const target = chats.find(c => c.id === ourHomeChatId);
+          if (!target) return null;
+          return (
+            <OurHomeModal
+              chat={target}
+              onClose={() => setOurHomeChatId(null)}
+              onSave={handleSaveHomeLife}
             />
           );
         })()}

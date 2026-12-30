@@ -2034,6 +2034,10 @@ export interface ImageGenerationPayload {
   userAvatarMimeType?: string;
   userAvatarUrl?: string;
   userName?: string;
+  roomImageBase64?: string;
+  roomImageMimeType?: string;
+  roomImageUrl?: string;
+  roomLabel?: string;
   lastSceneContext?: LastGeneratedImageContext | null;
   lockedOutfit?: string;
   lastPose?: string;
@@ -2128,6 +2132,13 @@ export async function handleVertexImageGeneration(
         true,
         'userAvatar'
       );
+      const roomInput = await resolveVertexImageInput(
+        payload.roomImageBase64,
+        payload.roomImageMimeType || 'image/jpeg',
+        payload.roomImageUrl,
+        true,
+        'room'
+      );
 
       const assembled = assemblePersonaImageParts({
         mode,
@@ -2145,6 +2156,9 @@ export async function handleVertexImageGeneration(
         userAvatarBase64: userAvatarInput.base64,
         userAvatarMimeType: userAvatarInput.mimeType,
         userName: payload.userName,
+        roomImageBase64: roomInput.base64,
+        roomImageMimeType: roomInput.mimeType,
+        roomLabel: payload.roomLabel,
         lastSceneSummary: formatLastSceneContextPrompt(payload.lastSceneContext),
         lockedOutfit: payload.lockedOutfit || payload.lastSceneContext?.outfit,
         lastPose: payload.lastPose || payload.lastSceneContext?.pose,

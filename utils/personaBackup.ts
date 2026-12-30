@@ -76,7 +76,7 @@ export function parsePersonaBackup(raw: unknown): PersonaBackupData['persona'] {
       if (!object(memory) || ['id', 'chatId', 'title', 'startDate', 'endDate', 'summary', 'createdAt'].some(key => typeof memory[key] !== 'string')) return fail();
       fields(memory, ['updatedAt', 'callId', 'location', 'weather', 'chapter', 'unlockAt', 'sealedPrompt', 'signOff'], 'string');
       fields(memory, ['isBookmarked', 'isFavorite'], 'boolean');
-      oneOf(memory.entryType, ['diary', 'recollection', 'chronicle', 'call', 'custom', 'capsule']);
+      oneOf(memory.entryType, ['diary', 'recollection', 'chronicle', 'story', 'trip', 'call', 'custom', 'capsule']);
       oneOf(memory.mood, ['warm', 'nostalgic', 'late-night', 'playful', 'heartfelt', 'milestone', 'quiet', 'bittersweet']);
       oneOf(memory.themeId, DIARY_THEMES);
       oneOf(memory.fontPreset, DIARY_FONTS);
@@ -246,6 +246,36 @@ export function parsePersonaBackup(raw: unknown): PersonaBackupData['persona'] {
       }
       fields(preset, ['description', 'refMediaId', 'refUrl', 'updatedAt'], 'string');
     }
+  }
+  if (data.homeLife !== undefined) {
+    const hl = data.homeLife;
+    if (
+      !object(hl) ||
+      typeof hl.enabled !== 'boolean' ||
+      !['studio', '1bhk', '2bhk', 'house', 'hostel'].includes(hl.homeType) ||
+      !['both-home', 'user-out', 'persona-out', 'both-out'].includes(hl.proximity) ||
+      !['cozy-texting', 'light-rp'].includes(hl.commStyle) ||
+      !['both', 'font', 'tint', 'off'].includes(hl.indicatorStyle) ||
+      typeof hl.autoCheckInsEnabled !== 'boolean' ||
+      typeof hl.updatedAt !== 'string' ||
+      !Array.isArray(hl.vibes) ||
+      hl.vibes.some((v: unknown) => typeof v !== 'string') ||
+      !Array.isArray(hl.quirks) ||
+      hl.quirks.some((q: unknown) => typeof q !== 'string')
+    ) {
+      return fail();
+    }
+    fields(hl, ['homeLabel', 'userRoomId', 'personaRoomId', 'household', 'rules'], 'string');
+    finite(hl, ['lastHomeCheckInAtMs']);
+    objects(hl.rooms, room => {
+      required(room, ['id', 'name']);
+      if (typeof room.enabled !== 'boolean') fail();
+      fields(room, ['note', 'photoMediaId'], 'string');
+    });
+    objects(hl.board, item => {
+      required(item, ['id', 'text']);
+      if (typeof item.done !== 'boolean') fail();
+    });
   }
   return data as PersonaBackupData['persona'];
 }

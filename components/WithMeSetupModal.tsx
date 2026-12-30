@@ -38,6 +38,7 @@ interface WithMeSetupModalProps {
   onUpdate: (session: ActiveActivitySession) => void;
   onEnd: (session: ActiveActivitySession) => void;
   onSwitchToWatch?: () => void;
+  onOpenOurHome?: () => void;
 }
 
 export const WithMeSetupModal: React.FC<WithMeSetupModalProps> = ({
@@ -49,6 +50,7 @@ export const WithMeSetupModal: React.FC<WithMeSetupModalProps> = ({
   onUpdate,
   onEnd,
   onSwitchToWatch,
+  onOpenOurHome,
 }) => {
   const [presetId, setPresetId] = useState<ActivityPresetId>(existingSession?.presetId || 'cafe');
   const [title, setTitle] = useState<string>(existingSession?.title || '');
@@ -431,10 +433,19 @@ export const WithMeSetupModal: React.FC<WithMeSetupModalProps> = ({
               {errorMsg}
             </p>
           )}
+          {!existingSession && onOpenOurHome && (
+            <button
+              type="button"
+              onClick={onOpenOurHome}
+              className="w-full px-3 py-2 rounded-xl border border-amber-500/30 bg-amber-500/10 text-[12px] font-medium text-amber-700 dark:text-amber-300 hover:bg-amber-500/15 transition-colors cursor-pointer text-left"
+            >
+              Living together instead? Open quiet <span className="font-semibold">Our Home</span> mode →
+            </button>
+          )}
         </div>
 
         {/* Footer */}
-        <div className="px-4 py-3 border-t app-border flex items-center gap-2 shrink-0 bg-black/[0.02] dark:bg-white/[0.02]">
+        <div className="px-4 py-3 border-t app-border flex items-center gap-2 shrink-0 pb-[max(env(safe-area-inset-bottom),12px)] bg-black/[0.02] dark:bg-white/[0.02]">
           {existingSession ? (
             <>
               <button

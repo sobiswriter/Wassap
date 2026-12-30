@@ -376,6 +376,7 @@ export interface Chat {
   activeActivitySession?: ActiveActivitySession;
   activeGameState?: ActiveGameState;
   activeWatchSession?: ActiveWatchSession;
+  homeLife?: HomeLifeConfig;
   wardrobePresets?: WardrobePreset[];
   schedule?: PersonaSchedule;
   automation?: PersonaAutomation;
@@ -474,6 +475,7 @@ export interface PersonaBackupData {
     activeActivitySession?: ActiveActivitySession;
     activeGameState?: ActiveGameState;
     activeWatchSession?: ActiveWatchSession;
+    homeLife?: HomeLifeConfig;
     wardrobePresets?: WardrobePreset[];
     imageModel?: string;
     voiceModel?: string;
@@ -707,5 +709,45 @@ export interface ActiveWatchSession {
   srtCues?: SrtCue[];
   lastNudgeAtMs?: number;
   lastMood?: string;
+  updatedAt: string;
+}
+
+// Phase 5E: "Living Together" (Our Home Mode) — persistent same-roof baseline state
+export type HomeProximity = 'both-home' | 'user-out' | 'persona-out' | 'both-out';
+export type HomeTypeId = 'studio' | '1bhk' | '2bhk' | 'house' | 'hostel';
+export type HomeIndicatorStyle = 'both' | 'font' | 'tint' | 'off';
+export type HomeCommStyle = 'cozy-texting' | 'light-rp';
+
+export interface HomeRoomConfig {
+  id: string;
+  name: string;
+  note?: string;
+  enabled: boolean;
+  photoMediaId?: string;
+}
+
+export interface HomeBoardItem {
+  id: string;
+  text: string;
+  done: boolean;
+}
+
+export interface HomeLifeConfig {
+  enabled: boolean;
+  homeType: HomeTypeId;
+  homeLabel?: string;
+  vibes: string[];
+  rooms: HomeRoomConfig[];
+  proximity: HomeProximity;
+  userRoomId?: string;
+  personaRoomId?: string;
+  household?: string;
+  quirks: string[];
+  rules?: string;
+  board: HomeBoardItem[];
+  commStyle: HomeCommStyle;
+  indicatorStyle: HomeIndicatorStyle;
+  autoCheckInsEnabled: boolean;
+  lastHomeCheckInAtMs?: number;
   updatedAt: string;
 }
