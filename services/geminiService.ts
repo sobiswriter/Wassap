@@ -12,6 +12,7 @@ import {
 import {
   buildFallbackMovieBeatSheet,
   buildWatchCacheKey,
+  findCachedShowPriorSummary,
   parseMovieBeatSheetJson,
   readWatchCache,
   writeWatchCache,
@@ -3455,7 +3456,14 @@ export async function generateMovieBeatSheet(params: {
         const parsed = parseMovieBeatSheetJson(String(data.rawText), fallback, Boolean(data.grounded));
         const usedFallback = parsed === fallback;
         if (!usedFallback) {
-          const stamped = { ...parsed, cacheKey, fetchedAt: new Date().toISOString(), fromCache: false };
+          const priorFallback = parsed.seriesPriorSummary || findCachedShowPriorSummary(mediaType, params.title);
+          const stamped = {
+            ...parsed,
+            ...(priorFallback ? { seriesPriorSummary: priorFallback } : {}),
+            cacheKey,
+            fetchedAt: new Date().toISOString(),
+            fromCache: false,
+          };
           writeWatchCache(cacheKey, stamped);
           return { beatSheet: stamped, usedFallback: false, fromCache: false };
         }
@@ -3508,7 +3516,14 @@ export async function generateMovieBeatSheet(params: {
           const parsed = parseMovieBeatSheetJson(text, fallback, usedGrounding);
           const usedFallback = parsed === fallback;
           if (!usedFallback) {
-            const stamped = { ...parsed, cacheKey, fetchedAt: new Date().toISOString(), fromCache: false };
+            const priorFallback = parsed.seriesPriorSummary || findCachedShowPriorSummary(mediaType, params.title);
+            const stamped = {
+              ...parsed,
+              ...(priorFallback ? { seriesPriorSummary: priorFallback } : {}),
+              cacheKey,
+              fetchedAt: new Date().toISOString(),
+              fromCache: false,
+            };
             writeWatchCache(cacheKey, stamped);
             return { beatSheet: stamped, usedFallback: false, fromCache: false };
           }

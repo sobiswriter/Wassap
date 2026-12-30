@@ -6,18 +6,23 @@ import {
   WATCH_CACHE_STORAGE_KEY,
   WATCH_CACHE_TTL_MS,
   buildFallbackMovieBeatSheet,
+  buildPriorCarryoverNote,
   buildWatchCacheKey,
   buildWatchContextPrompt,
   buildWatchEndMemoryTile,
+  clearWatchCache,
   createWatchSession,
   deleteWatchCacheEntry,
   evaluateWatchNudgeEligibility,
+  findCachedShowPriorSummary,
   formatWatchTimestamp,
   getRecentSrtWindow,
   getUnlockedBeats,
   getWatchElapsedSec,
   getWatchMediaPreset,
   getWatchPacingConfig,
+  incrementEpisodeLabel,
+  listWatchCacheStats,
   parseMovieBeatSheetJson,
   parseSrtSubtitles,
   parseWatchTimestamp,
@@ -191,7 +196,7 @@ test('movieWatch: SRT parser and stacked blind vs rewatch/analyst context gating
     includeAfterContext: false,
   };
   const analystCtx = buildWatchContextPrompt(analystNoAfter, baseMs + 500_000)!;
-  assert.ok(analystCtx.includes('DEEP DISCUSSION'));
+  assert.ok(analystCtx.includes('DISCUSS MODE'));
   assert.ok(!analystCtx.includes('Major character identity payoff'));
 
   const unlocked = getUnlockedBeats(sheet.beats, 600);
@@ -284,4 +289,59 @@ test('personaBackup & 12-route API parity: new watch fields validated and backen
   assert.ok(genApi.includes('seriesPriorSummary') && genApi.includes('aftermathSummary') && genApi.includes('mediaType'));
   assert.ok(serverHandler.includes('seriesPriorSummary') && serverHandler.includes('aftermathSummary') && serverHandler.includes('mediaType'));
   assert.ok(serverApi.includes("payload?.action === 'movie-beatsheet'"));
+});
+
+test('movieWatch: episode roll-forward, cross-episode prior cache reuse, next-beat horizon, and token efficiency', () => {
+  installMemoryLocalStorage();
+  assert.equal(incrementEpisodeLabel('S1E5'), 'S1E6');
+  assert.equal(incrementEpisodeLabel('S02E09'), 'S02E10');
+  assert.equal(incrementEpisodeLabel('Ep 12'), 'Ep 13');
+  assert.equal(incrementEpisodeLabel(''), 'Ep 2');
+
+  const sheet = buildFallbackMovieBeatSheet('Frieren', 24, 'anime');
+  writeWatchCache('anime|frieren|s1e5', { ...sheet, seriesPriorSummary: 'Journey north begins.' });
+  assert.equal(findCachedShowPriorSummary('anime', 'Frieren'), 'Journey north begins.');
+  assert.equal(listWatchCacheStats().count, 1);
+  clearWatchCache();
+  assert.equal(listWatchCacheStats().count, 0);
+
+  const prev = createWatchSession({
+    title: 'Frieren',
+    episode: 'S1E5',
+    mediaType: 'anime',
+    pacing: 'normal',
+    whisperMode: true,
+    beatSheet: { ...sheet, aftermathSummary: 'They reach the village gate.' },
+  });
+  const carryover = buildPriorCarryoverNote(prev);
+  assert.match(carryover, /Previously on Frieren S1E5/i);
+  assert.match(carryover, /village gate/i);
+
+  // Next-beat horizon: strictly hidden in Blind, visible in Rewatch when within toleranceSec
+  const baseMs = Date.parse('2026-12-30T20:00:00.000Z');
+  const nearSheet = {
+    runtimeSec: 1440,
+    mediaType: 'anime' as const,
+    grounded: true,
+    beats: [
+      { id: 'a1', atSec: 100, endSec: 300, label: 'Start', mood: 'curious', spoilerSafeCue: 'Opening cue.', reactionHint: 'Hi', importance: 1 as const },
+      { id: 'a2', atSec: 330, endSec: 600, label: 'Secret turn', mood: 'gasped', spoilerSafeCue: 'UPCOMING SECRET MOMENT', reactionHint: 'Ooh', importance: 3 as const },
+    ],
+  };
+  const blindNear = {
+    ...createWatchSession({ title: 'Frieren', mediaType: 'anime', behavior: 'blind', pacing: 'normal', whisperMode: true, beatSheet: nearSheet }),
+    baseElapsedSec: 290,
+    lastResumedAtMs: baseMs,
+  };
+  const blindOut = buildWatchContextPrompt(blindNear, baseMs)!;
+  assert.ok(!blindOut.includes('UPCOMING SECRET MOMENT'), 'Blind mode must never expose upcoming horizon beats');
+
+  const rewatchNear = { ...blindNear, behavior: 'rewatch' as const };
+  const rewatchOut = buildWatchContextPrompt(rewatchNear, baseMs)!;
+  assert.ok(rewatchOut.includes('Coming right up') && rewatchOut.includes('UPCOMING SECRET MOMENT'));
+
+  // Cost efficiency check in App.tsx: watch-checkin slices history to last 10 & gates beat marking on res.ok
+  const appSrc = fs.readFileSync('App.tsx', 'utf8');
+  assert.match(appSrc, /isWatchNudge \? targetChat\.messages\.slice\(-10\) : targetChat\.messages/);
+  assert.match(appSrc, /watchCheckInBackoffRef/);
 });

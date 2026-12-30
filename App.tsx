@@ -48,11 +48,13 @@ import {
   resolveHomeRoomPhoto,
 } from './utils/homeLife';
 import {
+  buildPriorCarryoverNote,
   buildWatchContextPrompt,
   buildWatchEndMemoryTile,
   evaluateWatchNudgeEligibility,
   formatWatchTimestamp,
   getWatchElapsedSec,
+  incrementEpisodeLabel,
 } from './utils/movieWatch';
 import { buildTripSavedMemoryTile } from './utils/tripWrapUp';
 import {
@@ -1097,6 +1099,20 @@ const App: React.FC = () => {
   const leftOnReadTimeoutsRef = React.useRef<Record<string, number>>({});
   const handleAutomationTriggerRef = React.useRef<((chatId: string, context: string, triggerId?: string, type?: 'normal' | 'catchup' | 'inactivity' | 'watch-checkin' | 'home-checkin', forceNotification?: boolean) => Promise<{ ok: boolean; kind?: 'text' | 'voice'; error?: string }>) | null>(null);
   const homeCheckInBackoffRef = React.useRef<Record<string, number>>({});
+  const watchCheckInBackoffRef = React.useRef<Record<string, number>>({});
+  const [watchNextDraft, setWatchNextDraft] = useState<{
+    chatId: string;
+    title: string;
+    episode: string;
+    mediaType?: ActiveWatchSession['mediaType'];
+    behavior?: ActiveWatchSession['behavior'];
+    pacing: ActiveWatchSession['pacing'];
+    whisperMode: boolean;
+    runtimeMin: number;
+    customIdleMin?: number;
+    customCooldownMin?: number;
+    priorContextNote: string;
+  } | null>(null);
   const personaOnlineTimersRef = React.useRef<Record<string, number>>({});
   const personaOnlineExpiresAtRef = React.useRef<Record<string, number>>({});
   const personaDeliveryTimersRef = React.useRef<Record<string, number>>({});
@@ -1921,14 +1937,35 @@ const App: React.FC = () => {
     if (theaterChatId === chatId) setTheaterChatId(null);
   };
 
+  const handlePrepareNextEpisode = (chatId: string, prevWatch: ActiveWatchSession) => {
+    const nextEp = incrementEpisodeLabel(prevWatch.episode);
+    const carryover = buildPriorCarryoverNote(prevWatch);
+    handleEndWatch(chatId, prevWatch);
+    setWatchNextDraft({
+      chatId,
+      title: prevWatch.title,
+      episode: nextEp,
+      mediaType: prevWatch.mediaType,
+      behavior: prevWatch.behavior,
+      pacing: prevWatch.pacing,
+      whisperMode: prevWatch.whisperMode,
+      runtimeMin: Math.max(5, Math.round(prevWatch.runtimeSec / 60)),
+      customIdleMin: prevWatch.customIdleMin,
+      customCooldownMin: prevWatch.customCooldownMin,
+      priorContextNote: carryover,
+    });
+    setWatchModalChatId(chatId);
+  };
+
   useEffect(() => {
     const id = window.setInterval(() => {
       if (callRef.current && callRef.current.snapshot.status !== 'ended') return;
       const nowMs = Date.now();
       for (const chat of chatsRef.current) {
         const ws = chat.activeWatchSession;
-        if (!ws || !ws.running || ws.pacing === 'manual') continue;
+        if (!ws || !ws.running || ws.autoNudgeDisabled || ws.pacing === 'manual') continue;
         if (aiRespondingChatsRef.current.has(chat.id)) continue;
+        if ((watchCheckInBackoffRef.current[chat.id] || 0) > nowMs) continue;
         let lastUserMs = Date.parse(ws.startedAt) || nowMs;
         for (let i = chat.messages.length - 1; i >= 0; i--) {
           const m = chat.messages[i];
@@ -1943,23 +1980,32 @@ const App: React.FC = () => {
           nowMs,
         });
         if (!eligible) continue;
-        // Mark triggered + update cooldown BEFORE firing so duplicate intervals never spam
-        commitChatUpdate(prev => prev.map(c => {
-          if (c.id !== chat.id || !c.activeWatchSession) return c;
-          return {
-            ...c,
-            activeWatchSession: {
-              ...c.activeWatchSession,
-              lastNudgeAtMs: nowMs,
-              lastMood: eligible.beat.mood,
-              beats: c.activeWatchSession.beats.map(b =>
-                b.id === eligible.beat.id ? { ...b, triggered: true } : b
-              ),
-              updatedAt: new Date(nowMs).toISOString(),
-            },
-          };
-        }));
-        void handleAutomationTriggerRef.current?.(chat.id, eligible.promptContext, eligible.beat.id, 'watch-checkin', true);
+        const beatId = eligible.beat.id;
+        const beatMood = eligible.beat.mood;
+        void handleAutomationTriggerRef.current?.(chat.id, eligible.promptContext, beatId, 'watch-checkin', true).then((res) => {
+          if (res?.ok) {
+            delete watchCheckInBackoffRef.current[chat.id];
+            const doneMs = Date.now();
+            commitChatUpdate(prev => prev.map(c => {
+              if (c.id !== chat.id || !c.activeWatchSession) return c;
+              return {
+                ...c,
+                activeWatchSession: {
+                  ...c.activeWatchSession,
+                  lastNudgeAtMs: doneMs,
+                  lastMood: beatMood,
+                  beats: c.activeWatchSession.beats.map(b =>
+                    b.id === beatId ? { ...b, triggered: true } : b
+                  ),
+                  updatedAt: new Date(doneMs).toISOString(),
+                },
+              };
+            }));
+          } else {
+            // Brief 2-minute backoff on failed attempt so we never burn a key story beat or spam requests
+            watchCheckInBackoffRef.current[chat.id] = Date.now() + 2 * 60 * 1000;
+          }
+        });
       }
     }, 30000);
     return () => window.clearInterval(id);
@@ -2890,7 +2936,10 @@ CRITICAL RULE: Use this as SUBTLE background context only to influence your mood
     try {
       setChatStatus(chatId, 'online');
 
-      const hydratedHistory = await prepareHydratedHistory(targetChat.messages, targetChat.name);
+      // For quick watch-along whispers, slice recent history and skip unrelated heavy contexts to keep cost tiny.
+      const isWatchNudge = type === 'watch-checkin';
+      const sourceMessages = isWatchNudge ? targetChat.messages.slice(-10) : targetChat.messages;
+      const hydratedHistory = await prepareHydratedHistory(sourceMessages, targetChat.name);
 
       // Update trigger metadata in state synchronously so chatsRef and localStorage stay consistent
       if (triggerId) {
@@ -2921,13 +2970,17 @@ CRITICAL RULE: Use this as SUBTLE background context only to influence your mood
 
       setChatStatus(chatId, isVoiceNote ? ('recording audio...' as any) : 'typing...');
 
+      const combinedTriggerContext = isWatchNudge
+        ? combinePersonaContexts(context, buildWatchContextPrompt(targetChat.activeWatchSession), timeGapContext)
+        : combinePersonaContexts(context, buildPermaMemoryContext(targetChat), buildSessionMemoryContext(targetChat), buildLiveActivityContext(targetChat), buildScheduleContext(targetChat), timeGapContext);
+
       let response = await getGeminiResponse(
         { ...targetChat },
         hydratedHistory,
         settings.shareUserInfo ? user : undefined,
         undefined,
         settings,
-        combinePersonaContexts(context, buildPermaMemoryContext(targetChat), buildSessionMemoryContext(targetChat), buildLiveActivityContext(targetChat), buildScheduleContext(targetChat), timeGapContext),
+        combinedTriggerContext,
         isVoiceNote,
         targetChat.voiceSettings,
         undefined,
@@ -6094,6 +6147,7 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
                 session={target.activeWatchSession}
                 onClose={() => setTheaterChatId(null)}
                 onUpdateSession={(next) => handleUpdateWatch(target.id, next)}
+                onNextEpisode={(prevWatch) => handlePrepareNextEpisode(target.id, prevWatch)}
                 onSendMessage={(text, frameUrl) => {
                   if (frameUrl) {
                     void handleSendPhotoToChat(target.id, frameUrl, text);
@@ -6146,15 +6200,18 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
         {watchModalChatId && (() => {
           const target = chats.find(c => c.id === watchModalChatId);
           if (!target) return null;
+          const draft = watchNextDraft?.chatId === target.id ? watchNextDraft : undefined;
           return (
             <MovieWatchSetupModal
               chat={target}
               settings={settings}
               existingSession={target.activeWatchSession}
-              onClose={() => setWatchModalChatId(null)}
-              onStart={(session) => handleStartWatch(target.id, session)}
+              nextEpisodeDraft={draft}
+              onClose={() => { setWatchModalChatId(null); setWatchNextDraft(null); }}
+              onStart={(session) => { setWatchNextDraft(null); handleStartWatch(target.id, session); }}
               onUpdate={(session) => handleUpdateWatch(target.id, session)}
               onEnd={(session) => handleEndWatch(target.id, session)}
+              onNextEpisode={(prevWatch) => handlePrepareNextEpisode(target.id, prevWatch)}
             />
           );
         })()}

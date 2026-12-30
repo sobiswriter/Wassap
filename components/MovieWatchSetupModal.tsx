@@ -34,11 +34,13 @@ import {
   WATCH_PACING_OPTIONS,
   buildFallbackMovieBeatSheet,
   buildWatchCacheKey,
+  clearWatchCache,
   createWatchSession,
   formatWatchTimestamp,
   getWatchElapsedSec,
   getWatchMediaPreset,
   getWatchPacingConfig,
+  listWatchCacheStats,
   parseSrtSubtitles,
   parseWatchTimestamp,
   readWatchCache,
@@ -47,14 +49,29 @@ import {
 } from '../utils/movieWatch';
 import { generateMovieBeatSheet } from '../services/geminiService';
 
+export interface WatchNextEpisodeDraft {
+  title: string;
+  episode: string;
+  mediaType?: WatchMediaType;
+  behavior?: WatchBehavior;
+  pacing: WatchPacing;
+  whisperMode: boolean;
+  runtimeMin: number;
+  customIdleMin?: number;
+  customCooldownMin?: number;
+  priorContextNote: string;
+}
+
 interface MovieWatchSetupModalProps {
   chat: Chat;
   settings: AppSettings;
   existingSession?: ActiveWatchSession;
+  nextEpisodeDraft?: WatchNextEpisodeDraft;
   onClose: () => void;
   onStart: (session: ActiveWatchSession) => void;
   onUpdate: (session: ActiveWatchSession) => void;
   onEnd: (session: ActiveWatchSession) => void;
+  onNextEpisode?: (prevSession: ActiveWatchSession) => void;
 }
 
 function fmtMin(sec: number): string {
@@ -67,53 +84,67 @@ export const MovieWatchSetupModal: React.FC<MovieWatchSetupModalProps> = ({
   chat,
   settings,
   existingSession,
+  nextEpisodeDraft,
   onClose,
   onStart,
   onUpdate,
   onEnd,
+  onNextEpisode,
 }) => {
-  const initialMedia: WatchMediaType = existingSession?.mediaType || 'movie';
+  const initialMedia: WatchMediaType = existingSession?.mediaType || nextEpisodeDraft?.mediaType || 'movie';
   const initialPreset = getWatchMediaPreset(initialMedia);
 
   const [mediaType, setMediaType] = useState<WatchMediaType>(initialMedia);
-  const [title, setTitle] = useState(existingSession?.title || '');
-  const [episode, setEpisode] = useState(existingSession?.episode || '');
+  const [title, setTitle] = useState(existingSession?.title || nextEpisodeDraft?.title || '');
+  const [episode, setEpisode] = useState(existingSession?.episode || nextEpisodeDraft?.episode || '');
   const [runtimeMin, setRuntimeMin] = useState<string>(
     String(
       existingSession
         ? Math.max(5, Math.round(existingSession.runtimeSec / 60))
-        : initialPreset.defaultRuntimeMin
+        : (nextEpisodeDraft?.runtimeMin || initialPreset.defaultRuntimeMin)
     )
   );
   const [startStamp, setStartStamp] = useState(
     existingSession ? formatWatchTimestamp(getWatchElapsedSec(existingSession)) : '00:00'
   );
-  const [behavior, setBehavior] = useState<WatchBehavior>(existingSession?.behavior || 'blind');
-  const [pacing, setPacing] = useState<WatchPacing>(existingSession?.pacing || 'normal');
+  const [behavior, setBehavior] = useState<WatchBehavior>(
+    existingSession?.behavior || nextEpisodeDraft?.behavior || 'blind'
+  );
+  const [pacing, setPacing] = useState<WatchPacing>(
+    existingSession?.pacing || nextEpisodeDraft?.pacing || 'normal'
+  );
   const [autoNudgeDisabled, setAutoNudgeDisabled] = useState<boolean>(
     Boolean(existingSession?.autoNudgeDisabled)
   );
   const [customIdleMin, setCustomIdleMin] = useState<string>(
-    existingSession?.customIdleMin ? String(existingSession.customIdleMin) : ''
+    existingSession?.customIdleMin
+      ? String(existingSession.customIdleMin)
+      : (nextEpisodeDraft?.customIdleMin ? String(nextEpisodeDraft.customIdleMin) : '')
   );
   const [customCooldownMin, setCustomCooldownMin] = useState<string>(
-    existingSession?.customCooldownMin ? String(existingSession.customCooldownMin) : ''
+    existingSession?.customCooldownMin
+      ? String(existingSession.customCooldownMin)
+      : (nextEpisodeDraft?.customCooldownMin ? String(nextEpisodeDraft.customCooldownMin) : '')
   );
-  const [whisperMode, setWhisperMode] = useState<boolean>(existingSession?.whisperMode ?? true);
+  const [whisperMode, setWhisperMode] = useState<boolean>(
+    existingSession?.whisperMode ?? nextEpisodeDraft?.whisperMode ?? true
+  );
   const [includePriorContext, setIncludePriorContext] = useState<boolean>(
-    existingSession?.includePriorContext ?? initialPreset.defaultIncludePrior
+    existingSession?.includePriorContext ?? (nextEpisodeDraft ? true : initialPreset.defaultIncludePrior)
   );
   const [priorContextNote, setPriorContextNote] = useState<string>(
-    existingSession?.priorContextNote || ''
+    existingSession?.priorContextNote || nextEpisodeDraft?.priorContextNote || ''
   );
   const [includeAfterContext, setIncludeAfterContext] = useState<boolean>(
-    existingSession?.includeAfterContext ?? false
+    existingSession?.includeAfterContext ?? (nextEpisodeDraft?.behavior === 'rewatch')
   );
   const [afterContextNote, setAfterContextNote] = useState<string>(
     existingSession?.afterContextNote || ''
   );
-  const [useSearchGrounding, setUseSearchGrounding] = useState<boolean>(true);
+  // Default to cheap parametric knowledge (~₹0.05) — opt in to single upfront Web Search (~₹1–3) for brand-new/obscure titles!
+  const [useSearchGrounding, setUseSearchGrounding] = useState<boolean>(false);
   const [forceRefreshCache, setForceRefreshCache] = useState<boolean>(false);
+  const [cacheRevision, setCacheRevision] = useState(0);
   const [showTimersPanel, setShowTimersPanel] = useState<boolean>(Boolean(existingSession));
   const [editedBeats, setEditedBeats] = useState<MovieBeat[]>(existingSession?.beats || []);
   const [newBeatTime, setNewBeatTime] = useState('05:00');
@@ -128,11 +159,13 @@ export const MovieWatchSetupModal: React.FC<MovieWatchSetupModalProps> = ({
 
   const preset = getWatchMediaPreset(mediaType);
 
+  const cacheStats = useMemo(() => listWatchCacheStats(), [cacheRevision, existingSession]);
+
   const cacheHit = useMemo(() => {
     if (existingSession || !title.trim()) return null;
     const key = buildWatchCacheKey({ title, episode, mediaType });
     return readWatchCache(key);
-  }, [existingSession, title, episode, mediaType, forceRefreshCache]);
+  }, [existingSession, title, episode, mediaType, forceRefreshCache, cacheRevision]);
 
   const handlePickMediaType = (next: WatchMediaType) => {
     setMediaType(next);
@@ -432,7 +465,22 @@ export const MovieWatchSetupModal: React.FC<MovieWatchSetupModalProps> = ({
             {existingSession?.fromCache && (
               <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#00a884]/10 border border-[#00a884]/25 text-[11px] text-[#0f6b36] dark:text-[#6ee7a0]">
                 <Database size={12} className="shrink-0" />
-                <span>Loaded from temporary watch cache — zero live searches during playback</span>
+                <span>Loaded from temporary watch cache — ₹0 search cost during playback</span>
+              </div>
+            )}
+            {!existingSession && cacheStats.count > 0 && (
+              <div className="flex items-center justify-between gap-2 px-2.5 text-[10px] text-secondary">
+                <span>{cacheStats.count}/{cacheStats.maxEntries} episodes cached locally (14-day TTL)</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    clearWatchCache();
+                    setCacheRevision((v) => v + 1);
+                  }}
+                  className="hover:text-red-400 underline cursor-pointer shrink-0"
+                >
+                  Clear cache
+                </button>
               </div>
             )}
           </div>
@@ -802,31 +850,52 @@ export const MovieWatchSetupModal: React.FC<MovieWatchSetupModalProps> = ({
             </span>
           </button>
 
-          {/* Search Grounding toggle */}
+          {/* Cost-Smart Fetch Mode */}
           {!existingSession && (
-            <button
-              type="button"
-              onClick={() => setUseSearchGrounding((v) => !v)}
-              className="w-full flex items-center justify-between gap-3 px-3 py-2.5 rounded-xl border app-border text-left cursor-pointer hover:bg-black/5 dark:hover:bg-white/5"
-            >
-              <div className="min-w-0">
-                <div className="flex items-center gap-1.5 text-[12px] font-medium text-primary">
+            <div className="rounded-xl border app-border p-3 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[12px] font-medium text-primary flex items-center gap-1.5">
                   <Globe size={14} className="text-[#00a884] shrink-0" />
-                  Fetch &amp; cache once at start
-                </div>
-                <p className="text-[10px] text-secondary mt-0.5">
-                  Runs Google Search ONCE at start and caches timestamps locally for playback
-                </p>
+                  Setup info source
+                </span>
+                <span className="text-[10px] font-semibold text-[#008069] dark:text-[#21c063] tabular-nums">
+                  {cacheHit && !forceRefreshCache
+                    ? 'Est. ₹0 (cached)'
+                    : useSearchGrounding
+                      ? 'Est. ₹1–3 once'
+                      : 'Est. ~₹0.05'}
+                </span>
               </div>
-              <span
-                aria-hidden="true"
-                className={`w-10 h-6 rounded-full p-0.5 transition-colors shrink-0 flex items-center ${
-                  useSearchGrounding ? 'bg-[#00a884] justify-end' : 'bg-black/20 dark:bg-white/20 justify-start'
-                }`}
-              >
-                <span className="w-5 h-5 rounded-full bg-white shadow" />
-              </span>
-            </button>
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setUseSearchGrounding(false)}
+                  className={`px-2.5 py-2 rounded-lg border text-left cursor-pointer transition-colors ${
+                    !useSearchGrounding
+                      ? 'border-[#00a884] bg-[#00a884]/12 text-primary font-semibold'
+                      : 'app-border text-primary hover:bg-black/5 dark:hover:bg-white/5'
+                  }`}
+                >
+                  <div className="text-[11px]">AI Knowledge</div>
+                  <div className="text-[9.5px] font-normal text-secondary mt-0.5">Cheapest · popular titles</div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setUseSearchGrounding(true)}
+                  className={`px-2.5 py-2 rounded-lg border text-left cursor-pointer transition-colors ${
+                    useSearchGrounding
+                      ? 'border-purple-400 bg-purple-500/12 text-primary font-semibold'
+                      : 'app-border text-primary hover:bg-black/5 dark:hover:bg-white/5'
+                  }`}
+                >
+                  <div className="text-[11px]">Web Search Once</div>
+                  <div className="text-[9.5px] font-normal text-secondary mt-0.5">Best for new/obscure eps</div>
+                </button>
+              </div>
+              <p className="text-[10px] text-secondary leading-snug">
+                Fetched once at start and cached locally — zero repeated searches during playback.
+              </p>
+            </div>
           )}
 
           {errorMsg && (
@@ -846,10 +915,19 @@ export const MovieWatchSetupModal: React.FC<MovieWatchSetupModalProps> = ({
                   onEnd(existingSession);
                   onClose();
                 }}
-                className="px-3.5 py-2.5 rounded-xl border border-red-500/40 text-red-500 text-[13px] font-medium cursor-pointer shrink-0"
+                className="px-3 py-2.5 rounded-xl border border-red-500/40 text-red-500 text-[12px] font-medium cursor-pointer shrink-0"
               >
-                End watch
+                End
               </button>
+              {onNextEpisode && (existingSession.mediaType === 'anime' || existingSession.mediaType === 'web-series') && (
+                <button
+                  type="button"
+                  onClick={() => onNextEpisode(existingSession)}
+                  className="px-3 py-2.5 rounded-xl border border-purple-400/50 bg-purple-500/12 text-purple-300 text-[12px] font-semibold cursor-pointer shrink-0"
+                >
+                  Next Ep
+                </button>
+              )}
               <button
                 type="button"
                 onClick={handleSaveEdit}

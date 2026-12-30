@@ -31,6 +31,7 @@ interface MovieTheaterOverlayProps {
   session: ActiveWatchSession;
   onClose: () => void;
   onUpdateSession: (session: ActiveWatchSession) => void;
+  onNextEpisode?: (prevSession: ActiveWatchSession) => void;
   onSendMessage: (text: string, capturedFrameDataUrl?: string) => void;
 }
 
@@ -39,6 +40,7 @@ export const MovieTheaterOverlay: React.FC<MovieTheaterOverlayProps> = ({
   session,
   onClose,
   onUpdateSession,
+  onNextEpisode,
   onSendMessage,
 }) => {
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -242,9 +244,16 @@ export const MovieTheaterOverlay: React.FC<MovieTheaterOverlayProps> = ({
             <Sparkles size={11} /> {chat.name} is {activeMood}
           </div>
           {latestBeat && (
-            <p className="text-[12px] text-white/60 leading-snug pt-1">
-              {latestBeat.label}
-            </p>
+            <div className="pt-1 space-y-0.5">
+              <p className="text-[12px] text-white/75 leading-snug font-medium">
+                {latestBeat.label}
+              </p>
+              {latestBeat.details && (
+                <p className="text-[11px] text-white/50 leading-snug">
+                  {latestBeat.details}
+                </p>
+              )}
+            </div>
           )}
         </div>
 
@@ -301,17 +310,37 @@ export const MovieTheaterOverlay: React.FC<MovieTheaterOverlayProps> = ({
 
       {/* Bottom Timer + Quick Whisper Bar */}
       <footer className="px-4 pt-3 pb-[max(env(safe-area-inset-bottom),14px)] space-y-3 border-t border-white/10 bg-black/40 shrink-0">
-        {/* Scrubber */}
+        {/* Scrubber with chapter/beat dots (never reveals future labels in Blind mode) */}
         <div className="space-y-1.5">
-          <input
-            type="range"
-            aria-label="Movie timeline scrubber"
-            min={0}
-            max={session.runtimeSec}
-            value={Math.min(elapsedSec, session.runtimeSec)}
-            onChange={(e) => onUpdateSession(seekWatchSession(session, Number(e.target.value)))}
-            className="w-full accent-[#21c063] cursor-pointer"
-          />
+          <div className="relative flex items-center">
+            <input
+              type="range"
+              aria-label="Movie timeline scrubber"
+              min={0}
+              max={session.runtimeSec}
+              value={Math.min(elapsedSec, session.runtimeSec)}
+              onChange={(e) => onUpdateSession(seekWatchSession(session, Number(e.target.value)))}
+              className="w-full accent-[#21c063] cursor-pointer relative z-10"
+            />
+            {session.runtimeSec > 0 && (session.beats || []).length > 0 && (
+              <div aria-hidden="true" className="pointer-events-none absolute inset-x-1 top-1/2 -translate-y-1/2 h-2">
+                {session.beats.map((b) => {
+                  const pct = Math.max(0, Math.min(100, (b.atSec / session.runtimeSec) * 100));
+                  const unlockedBeat = b.atSec <= elapsedSec;
+                  return (
+                    <span
+                      key={b.id}
+                      style={{ left: `${pct}%` }}
+                      title={unlockedBeat || (session.behavior && session.behavior !== 'blind') ? `${formatWatchTimestamp(b.atSec)} · ${b.label}` : undefined}
+                      className={`absolute -translate-x-1/2 top-1/2 -translate-y-1/2 w-1.5 h-1.5 rounded-full ${
+                        b.skipped ? 'bg-white/20' : unlockedBeat ? 'bg-[#21c063]' : 'bg-purple-400/55'
+                      }`}
+                    />
+                  );
+                })}
+              </div>
+            )}
+          </div>
           <div className="flex items-center justify-between text-[11px] text-white/65 tabular-nums">
             <span>{formatWatchTimestamp(elapsedSec)}</span>
             <div className="flex items-center gap-1.5 flex-wrap justify-center">
@@ -355,6 +384,20 @@ export const MovieTheaterOverlay: React.FC<MovieTheaterOverlayProps> = ({
               >
                 <SkipForward size={11} /> Beat
               </button>
+              {onNextEpisode &&
+                (session.mediaType === 'anime' || session.mediaType === 'web-series') &&
+                elapsedSec >= session.runtimeSec * 0.85 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onNextEpisode(session);
+                    }}
+                    className="px-2.5 py-1 rounded-lg bg-[#00a884] hover:bg-[#009475] text-white text-[10px] font-semibold cursor-pointer"
+                  >
+                    Next Ep →
+                  </button>
+                )}
             </div>
             <span>{formatWatchTimestamp(session.runtimeSec)}</span>
           </div>

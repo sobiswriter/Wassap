@@ -250,6 +250,49 @@ export function deleteWatchCacheEntry(key: string): void {
   } catch {}
 }
 
+export function listWatchCacheStats(nowMs = Date.now()): { count: number; maxEntries: number } {
+  return { count: readAllWatchCache(nowMs).length, maxEntries: WATCH_CACHE_MAX_ENTRIES };
+}
+
+export function clearWatchCache(): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    localStorage.removeItem(WATCH_CACHE_STORAGE_KEY);
+  } catch {}
+}
+
+/** Reuses cached series prior context from any other episode of the same show to avoid redundant search cost. */
+export function findCachedShowPriorSummary(
+  mediaType: WatchMediaType,
+  title: string,
+  nowMs = Date.now()
+): string | undefined {
+  const normTitle = String(title || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  if (!normTitle) return undefined;
+  const prefix = `${mediaType}|${normTitle}|`;
+  const hit = readAllWatchCache(nowMs).find((r) => r.key.startsWith(prefix) && r.data.seriesPriorSummary);
+  return hit?.data.seriesPriorSummary;
+}
+
+/** Advances common episode labels (e.g. "S1E5" -> "S1E6", "Ep 12" -> "Ep 13", "Episode 3" -> "Episode 4"). */
+export function incrementEpisodeLabel(raw?: string): string {
+  const clean = String(raw || '').trim();
+  if (!clean) return 'Ep 2';
+  const match = clean.match(/^(.*?)(\d+)([^\d]*)$/);
+  if (!match) return `${clean} 2`;
+  const [, prefix, numStr, suffix] = match;
+  const nextNum = String(Number(numStr) + 1).padStart(numStr.length, '0');
+  return `${prefix}${nextNum}${suffix}`;
+}
+
+/** Builds a compact continuity note from a finished episode so binge-watching stays synced without extra search cost. */
+export function buildPriorCarryoverNote(prev: ActiveWatchSession): string {
+  const ep = prev.episode ? ` ${prev.episode}` : '';
+  const tail = prev.aftermathSummary || prev.beats?.slice(-1)[0]?.spoilerSafeCue || '';
+  const base = `Previously on ${prev.title}${ep}: ${tail}`.replace(/\s+/g, ' ').trim();
+  return base.slice(0, 260);
+}
+
 export function formatWatchTimestamp(totalSec: number): string {
   const safe = Math.max(0, Math.floor(Number.isFinite(totalSec) ? totalSec : 0));
   const h = Math.floor(safe / 3600);
@@ -583,60 +626,68 @@ export function buildWatchContextPrompt(
   const elapsed = getWatchElapsedSec(session, nowMs);
   const unlocked = getUnlockedBeats(session.beats, elapsed);
   const latestBeat = unlocked[unlocked.length - 1];
-  const earlierBeats = unlocked.slice(0, -1).slice(-5);
-  const recentSrt = getRecentSrtWindow(session.srtCues, elapsed, 45);
+  const earlierBeats = unlocked.slice(0, -1).slice(-3);
+  const recentSrt = getRecentSrtWindow(session.srtCues, elapsed, 35).slice(-6);
   const titleLabel = session.episode ? `${session.title} (${session.episode})` : session.title;
   const allowAfterContext = Boolean(session.includeAfterContext) && behavior !== 'blind';
+  const nextBeat = (session.beats || [])
+    .filter((b) => b.atSec > elapsed)
+    .sort((a, b) => a.atSec - b.atSec)[0];
 
   const lines: string[] = [
-    `[${preset.label.toUpperCase()} WATCH MODE — SHARED VIEWING | ${getWatchBehaviorOption(behavior).label.toUpperCase()}]`,
-    `Watching together: ${titleLabel} | Timestamp: ${formatWatchTimestamp(elapsed)} / ${formatWatchTimestamp(session.runtimeSec)} (${session.running ? 'playing' : 'paused'})`,
+    `[${preset.label.toUpperCase()} WATCH | ${getWatchBehaviorOption(behavior).shortLabel.toUpperCase()}]`,
+    `${titleLabel} | ${formatWatchTimestamp(elapsed)}/${formatWatchTimestamp(session.runtimeSec)} (${session.running ? 'playing' : 'paused'})`,
   ];
 
   if (session.includePriorContext && (session.seriesPriorSummary || session.priorContextNote)) {
     const parts = [session.seriesPriorSummary, session.priorContextNote].filter(Boolean).join(' ');
-    lines.push(`Prior context (before this episode/movie): ${parts.slice(0, 480)}`);
+    lines.push(`Prior: ${parts.slice(0, 300)}`);
   }
 
   if (earlierBeats.length > 0) {
     const digest = earlierBeats
       .map((b) => `${formatWatchTimestamp(b.atSec)} ${b.label}: ${b.spoilerSafeCue}`)
       .join(' | ');
-    lines.push(`Happened earlier in this watch (stacked so we stay on the same page): ${digest.slice(0, 520)}`);
+    lines.push(`So far: ${digest.slice(0, 280)}`);
   }
 
   if (latestBeat) {
     const endLabel = latestBeat.endSec ? `–${formatWatchTimestamp(latestBeat.endSec)}` : '';
-    const detail = latestBeat.details ? ` (${latestBeat.details})` : '';
+    const detail = latestBeat.details ? ` (${latestBeat.details.slice(0, 140)})` : '';
     lines.push(
-      `Current time window (${formatWatchTimestamp(latestBeat.atSec)}${endLabel} — ${latestBeat.label}): ${latestBeat.spoilerSafeCue}${detail}`
+      `Now (${formatWatchTimestamp(latestBeat.atSec)}${endLabel} ${latestBeat.label}): ${latestBeat.spoilerSafeCue}${detail}`
     );
   }
 
+  // Nearby-frame horizon strictly for rewatch/analyst modes — NEVER leaked in blind mode!
+  if (behavior !== 'blind' && nextBeat && nextBeat.atSec - elapsed <= preset.toleranceSec) {
+    lines.push(`Coming right up (~${formatWatchTimestamp(nextBeat.atSec)} ${nextBeat.label}): ${nextBeat.spoilerSafeCue}`);
+  }
+
   if (recentSrt.length > 0) {
-    lines.push(`Recent dialogue (last ~45s): ${recentSrt.map((c) => c.text).join(' ')}`);
+    lines.push(`Lines: ${recentSrt.map((c) => c.text).join(' ').slice(0, 320)}`);
   }
 
   if (allowAfterContext && (session.aftermathSummary || session.afterContextNote)) {
     const parts = [session.aftermathSummary, session.afterContextNote].filter(Boolean).join(' ');
-    lines.push(`Rewatch/After-hand arc knowledge (for teasing hooks, clearing confusion & deep talk ONLY): ${parts.slice(0, 450)}`);
+    lines.push(`Arc context: ${parts.slice(0, 280)}`);
   }
 
   if (session.whisperMode) {
-    lines.push(`Whisper mode ON: keep replies short, quiet, cozy, like whispering together.`);
+    lines.push(`Whisper ON: short, quiet couch-text replies.`);
   }
 
   if (behavior === 'blind') {
     lines.push(
-      `BEHAVIOR — WATCHING BLIND: Act like this is your first time watching too — react with genuine curiosity, guesses, and surprise. CRITICAL SPOILER-FREE RULE: NEVER reveal, hint at, or reference anything occurring AFTER ${formatWatchTimestamp(elapsed)}.`
+      `BLIND MODE: First-time watch together — genuine curiosity/surprise. If user reacts slightly early/late around this window, match their vibe without guessing future twists. NEVER spoil anything past ${formatWatchTimestamp(elapsed)}.`
     );
   } else if (behavior === 'rewatch') {
     lines.push(
-      `BEHAVIOR — REWATCHING WITH FAVORITE PERSON: You have already watched this and love watching them experience it. Stay anchored at ${formatWatchTimestamp(elapsed)}! Keep them hooked with playful, vague mini-teases when something big is coming without bluntly dumping major twists unless they ask. Gently clarify details if they misunderstand something, and happily dive into a full discussion if they ask.`
+      `REWATCH MODE: You've already seen this! Anchor at ${formatWatchTimestamp(elapsed)}. Give playful vague mini-teases to keep them hooked (no blunt twist dumps unless asked), clear up misunderstandings, or discuss deeply if invited.`
     );
   } else {
     lines.push(
-      `BEHAVIOR — DEEP DISCUSSION: Be ready to unpack themes, foreshadowing, lore, character arcs, and sequel callbacks whenever they ask, while keeping casual check-ins natural.${allowAfterContext ? ' Full-arc context is allowed when invited.' : ` Do NOT spoil events past ${formatWatchTimestamp(elapsed)}.`}`
+      `DISCUSS MODE: Unpack themes, foreshadowing, lore & callbacks when asked.${allowAfterContext ? ' Full-arc context allowed if invited.' : ` No spoilers past ${formatWatchTimestamp(elapsed)}.`}`
     );
   }
 
