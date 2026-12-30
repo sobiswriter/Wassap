@@ -17,6 +17,7 @@ import {
   isSafeMediaOrLinkUrl,
   readAndCompressAvatarFile,
 } from '../utils/chatMedia';
+import { CameraCaptureModal } from './CameraCaptureModal';
 
 interface ProfilePictureModalProps {
   imageSrc: string;
@@ -38,11 +39,13 @@ export const ProfilePictureModal: React.FC<ProfilePictureModalProps> = ({
   const [urlInput, setUrlInput] = useState(imageSrc.startsWith('http') ? imageSrc : '');
   const [urlError, setUrlError] = useState<string | null>(null);
   const [isProcessingFile, setIsProcessingFile] = useState(false);
+  const [showCamera, setShowCamera] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        if (showCamera) return;
         if (showUrlForm || showEditMenu) {
           setShowUrlForm(false);
           setShowEditMenu(false);
@@ -53,7 +56,7 @@ export const ProfilePictureModal: React.FC<ProfilePictureModalProps> = ({
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [onClose, showEditMenu, showUrlForm]);
+  }, [onClose, showEditMenu, showUrlForm, showCamera]);
 
   const handleFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -227,15 +230,25 @@ export const ProfilePictureModal: React.FC<ProfilePictureModalProps> = ({
             className="hidden"
           />
 
-          <div className="grid grid-cols-3 gap-2">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            <button
+              type="button"
+              disabled={isProcessingFile}
+              onClick={() => setShowCamera(true)}
+              className="flex flex-col items-center justify-center gap-1.5 min-h-[60px] py-2 px-1.5 rounded-xl bg-white/5 hover:bg-white/10 text-white transition-colors border border-white/10 cursor-pointer disabled:opacity-50 text-center"
+            >
+              <Camera size={19} className="text-[#21c063] shrink-0" />
+              <span className="text-[11px] font-medium leading-tight">Camera</span>
+            </button>
+
             <button
               type="button"
               disabled={isProcessingFile}
               onClick={() => fileInputRef.current?.click()}
-              className="flex flex-col items-center justify-center gap-1.5 min-h-[62px] py-2.5 px-1.5 rounded-xl bg-white/5 hover:bg-white/10 text-white transition-colors border border-white/10 cursor-pointer disabled:opacity-50 text-center"
+              className="flex flex-col items-center justify-center gap-1.5 min-h-[60px] py-2 px-1.5 rounded-xl bg-white/5 hover:bg-white/10 text-white transition-colors border border-white/10 cursor-pointer disabled:opacity-50 text-center"
             >
-              <Camera size={20} className="text-[#21c063] shrink-0" />
-              <span className="text-[11px] sm:text-xs font-medium leading-tight">{isProcessingFile ? 'Loading...' : 'Upload Photo'}</span>
+              <Download size={19} className="text-[#21c063] rotate-180 shrink-0" />
+              <span className="text-[11px] font-medium leading-tight">{isProcessingFile ? 'Loading...' : 'Upload'}</span>
             </button>
 
             <button
@@ -244,23 +257,23 @@ export const ProfilePictureModal: React.FC<ProfilePictureModalProps> = ({
                 setShowUrlForm(prev => !prev);
                 setUrlError(null);
               }}
-              className={`flex flex-col items-center justify-center gap-1.5 min-h-[62px] py-2.5 px-1.5 rounded-xl transition-colors border cursor-pointer text-center ${
+              className={`flex flex-col items-center justify-center gap-1.5 min-h-[60px] py-2 px-1.5 rounded-xl transition-colors border cursor-pointer text-center ${
                 showUrlForm
                   ? 'bg-[#21c063]/20 border-[#21c063]/50 text-[#21c063]'
                   : 'bg-white/5 hover:bg-white/10 border-white/10 text-white'
               }`}
             >
-              <LinkIcon size={20} className="text-[#21c063] shrink-0" />
-              <span className="text-[11px] sm:text-xs font-medium leading-tight">Paste Link</span>
+              <LinkIcon size={19} className="text-[#21c063] shrink-0" />
+              <span className="text-[11px] font-medium leading-tight">Paste Link</span>
             </button>
 
             <button
               type="button"
               onClick={handleRemovePhoto}
-              className="flex flex-col items-center justify-center gap-1.5 min-h-[62px] py-2.5 px-1.5 rounded-xl bg-white/5 hover:bg-red-500/15 text-white hover:text-red-300 transition-colors border border-white/10 cursor-pointer text-center"
+              className="flex flex-col items-center justify-center gap-1.5 min-h-[60px] py-2 px-1.5 rounded-xl bg-white/5 hover:bg-red-500/15 text-white hover:text-red-300 transition-colors border border-white/10 cursor-pointer text-center"
             >
-              <Trash2 size={20} className="text-red-400 shrink-0" />
-              <span className="text-[11px] sm:text-xs font-medium leading-tight">Remove</span>
+              <Trash2 size={19} className="text-red-400 shrink-0" />
+              <span className="text-[11px] font-medium leading-tight">Remove</span>
             </button>
           </div>
 
@@ -293,6 +306,28 @@ export const ProfilePictureModal: React.FC<ProfilePictureModalProps> = ({
             </form>
           )}
         </div>
+      )}
+      {showCamera && onUpdateAvatar && (
+        <CameraCaptureModal
+          title={`Profile photo · ${subjectName}`}
+          defaultAspect="1:1"
+          primaryActionLabel="Use profile photo"
+          onCapture={async (_dataUrl, file) => {
+            setIsProcessingFile(true);
+            setUrlError(null);
+            try {
+              const compressed = await readAndCompressAvatarFile(file);
+              onUpdateAvatar(compressed);
+              setShowEditMenu(false);
+              setShowUrlForm(false);
+            } catch {
+              setUrlError('Could not process captured photo.');
+            } finally {
+              setIsProcessingFile(false);
+            }
+          }}
+          onClose={() => setShowCamera(false)}
+        />
       )}
     </div>
   );

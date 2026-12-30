@@ -31,6 +31,7 @@ import {
 } from '../utils/homeLife';
 import { compressImage } from '../utils/imageCompressor';
 import { deleteMedia, getMedia, saveMedia } from '../utils/storage';
+import { CameraCaptureModal } from './CameraCaptureModal';
 
 interface OurHomeModalProps {
   chat: Chat;
@@ -63,6 +64,7 @@ export const OurHomeModal: React.FC<OurHomeModalProps> = ({
   const [photoBusyRoomId, setPhotoBusyRoomId] = useState<string | null>(null);
   const [removedPhotoIds, setRemovedPhotoIds] = useState<string[]>([]);
   const [previewRoom, setPreviewRoom] = useState<{ name: string; note?: string; src: string } | null>(null);
+  const [cameraRoomId, setCameraRoomId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState('');
 
   const fileInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
@@ -94,13 +96,14 @@ export const OurHomeModal: React.FC<OurHomeModalProps> = ({
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
+        if (cameraRoomId) return; // CameraCaptureModal handles its own Escape
         if (previewRoom) setPreviewRoom(null);
         else onClose();
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [onClose, previewRoom]);
+  }, [onClose, previewRoom, cameraRoomId]);
 
   const enabledRooms = draft.rooms.filter((r) => r.enabled && r.name.trim());
   const previewMode = getHomeVisualMode(draft);
@@ -553,6 +556,16 @@ export const OurHomeModal: React.FC<OurHomeModalProps> = ({
                             </button>
                             <button
                               type="button"
+                              aria-label={`Capture ${room.name} with camera`}
+                              title="Open Camera Studio"
+                              disabled={busy}
+                              onClick={() => setCameraRoomId(room.id)}
+                              className="p-1.5 rounded-lg border app-border text-primary hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer disabled:opacity-50"
+                            >
+                              <Camera size={13} />
+                            </button>
+                            <button
+                              type="button"
                               onClick={() => fileInputRefs.current[room.id]?.click()}
                               className="px-2 py-1 rounded-lg border app-border text-[10px] font-medium text-primary hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
                             >
@@ -568,15 +581,27 @@ export const OurHomeModal: React.FC<OurHomeModalProps> = ({
                             </button>
                           </div>
                         ) : (
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() => fileInputRefs.current[room.id]?.click()}
-                            className="px-2 py-1 rounded-lg border app-border text-[11px] font-medium text-primary hover:bg-black/5 dark:hover:bg-white/10 inline-flex items-center gap-1 shrink-0 cursor-pointer disabled:opacity-50"
-                          >
-                            <Camera size={12} />
-                            {busy ? 'Saving...' : 'Photo'}
-                          </button>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              aria-label={`Capture ${room.name} with camera`}
+                              title="Open Camera Studio"
+                              disabled={busy}
+                              onClick={() => setCameraRoomId(room.id)}
+                              className="p-1.5 rounded-lg border app-border text-primary hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer disabled:opacity-50"
+                            >
+                              <Camera size={13} />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => fileInputRefs.current[room.id]?.click()}
+                              className="px-2 py-1 rounded-lg border app-border text-[11px] font-medium text-primary hover:bg-black/5 dark:hover:bg-white/10 inline-flex items-center gap-1 shrink-0 cursor-pointer disabled:opacity-50"
+                            >
+                              <Plus size={12} />
+                              {busy ? 'Saving...' : 'Photo'}
+                            </button>
+                          </div>
                         )}
                         <input
                           ref={(el) => { fileInputRefs.current[room.id] = el; }}
@@ -893,6 +918,21 @@ export const OurHomeModal: React.FC<OurHomeModalProps> = ({
           </div>
         </div>
       )}
+      {cameraRoomId && (() => {
+        const room = draft.rooms.find((r) => r.id === cameraRoomId);
+        return (
+          <CameraCaptureModal
+            title={room ? `Capture ${room.name}` : 'Capture room photo'}
+            chatName={chat.name}
+            overlayImageUrl={room ? roomThumbs[room.id] : undefined}
+            primaryActionLabel="Use room photo"
+            onCapture={(_dataUrl, file) => {
+              void handleRoomPhotoUpload(cameraRoomId, file);
+            }}
+            onClose={() => setCameraRoomId(null)}
+          />
+        );
+      })()}
     </div>
   );
 };

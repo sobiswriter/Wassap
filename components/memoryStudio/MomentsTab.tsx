@@ -1,8 +1,9 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Sliders, Sparkles, Send, Download, Trash2, X, Image as ImageIcon, Plus } from 'lucide-react';
+import { Camera, Sliders, Sparkles, Send, Download, Trash2, X, Image as ImageIcon, Plus } from 'lucide-react';
 import type { Chat, StudioMoment } from '../../types';
 import { getMedia } from '../../utils/storage';
 import { getMessageDateKey } from '../../utils/dates';
+import { CameraCaptureModal } from '../CameraCaptureModal';
 
 export interface UnifiedMomentItem {
   id: string;
@@ -43,6 +44,7 @@ export const MomentsTab: React.FC<MomentsTabProps> = ({
   const [chatFilter, setChatFilter] = useState<string>(initialFilterChatId || 'all');
   const [resolvedUrls, setResolvedUrls] = useState<Record<string, string>>({});
   const [selected, setSelected] = useState<UnifiedMomentItem | null>(null);
+  const [showCamera, setShowCamera] = useState(false);
 
   const items = useMemo<UnifiedMomentItem[]>(() => {
     const out: UnifiedMomentItem[] = [];
@@ -176,6 +178,16 @@ export const MomentsTab: React.FC<MomentsTabProps> = ({
               </option>
             ))}
           </select>
+
+          <button
+            type="button"
+            onClick={() => setShowCamera(true)}
+            aria-label="Open Camera Studio"
+            title="Capture moment with Camera Studio"
+            className="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border app-border text-primary flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer hover:bg-black/5 dark:hover:bg-white/10"
+          >
+            <Camera size={13} /> Camera
+          </button>
 
           <label className="px-3 py-1.5 rounded-lg text-[11px] font-semibold bg-[#00a884]/15 text-[#008069] dark:text-[#21c063] flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer hover:bg-[#00a884]/25">
             <Plus size={13} /> Add photos
@@ -324,6 +336,23 @@ export const MomentsTab: React.FC<MomentsTabProps> = ({
           </div>
         );
       })()}
+      {showCamera && (
+        <CameraCaptureModal
+          title="Capture Studio Moment"
+          allowMultiShot={true}
+          onCapture={(_dataUrl, file) => {
+            const dt = new DataTransfer();
+            dt.items.add(file);
+            onAddRawPhotos(dt.files);
+          }}
+          onCaptureMultiple={(items) => {
+            const dt = new DataTransfer();
+            for (const item of items) dt.items.add(item.file);
+            onAddRawPhotos(dt.files);
+          }}
+          onClose={() => setShowCamera(false)}
+        />
+      )}
     </div>
   );
 };

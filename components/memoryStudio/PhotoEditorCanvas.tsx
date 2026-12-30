@@ -16,7 +16,9 @@ import {
   Type,
   Sparkles,
   Upload,
+  Camera,
 } from 'lucide-react';
+import { CameraCaptureModal } from '../CameraCaptureModal';
 import type { PhotoEditorCropAspect, PhotoEditorFrame, PhotoEditorState } from '../../types';
 import {
   DEFAULT_EDITOR_STATE,
@@ -93,6 +95,7 @@ export const PhotoEditorCanvas: React.FC<PhotoEditorCanvasProps> = ({
   const [history, setHistory] = useState<PhotoEditorState[]>([initialState]);
   const [historyIdx, setHistoryIdx] = useState(0);
   const [activeTab, setActiveTab] = useState<ToolTab>('presets');
+  const [showCamera, setShowCamera] = useState(false);
   const [comparing, setComparing] = useState(false);
   const [loadedImg, setLoadedImg] = useState<HTMLImageElement | null>(null);
   const [activeAdjustKey, setActiveAdjustKey] = useState<keyof PhotoEditorState>('warmth');
@@ -186,14 +189,31 @@ export const PhotoEditorCanvas: React.FC<PhotoEditorCanvasProps> = ({
         <p className="text-[12px] text-secondary max-w-[260px]">
           100% local editor — crop, match lighting & grain, Polaroid frames, and date stamps with zero AI cost.
         </p>
-        <button
-          type="button"
-          onClick={() => fileInputRef.current?.click()}
-          className="px-4 py-2.5 rounded-xl bg-[#00a884] hover:bg-[#009475] text-white text-[13px] font-semibold cursor-pointer"
-        >
-          Choose photo from device
-        </button>
+        <div className="flex flex-wrap items-center justify-center gap-2">
+          <button
+            type="button"
+            onClick={() => fileInputRef.current?.click()}
+            className="px-4 py-2.5 rounded-xl bg-[#00a884] hover:bg-[#009475] text-white text-[13px] font-semibold cursor-pointer"
+          >
+            Choose photo from device
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowCamera(true)}
+            className="px-4 py-2.5 rounded-xl border app-border text-primary text-[13px] font-semibold inline-flex items-center gap-1.5 hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+          >
+            <Camera size={15} /> Open Camera
+          </button>
+        </div>
         <input ref={fileInputRef} type="file" accept="image/*" className="hidden" onChange={handleUpload} />
+        {showCamera && (
+          <CameraCaptureModal
+            title="Capture photo to edit"
+            primaryActionLabel="Open in editor"
+            onCapture={(dataUrl) => onPickLocalFile?.(dataUrl)}
+            onClose={() => setShowCamera(false)}
+          />
+        )}
       </div>
     );
   }
@@ -258,6 +278,15 @@ export const PhotoEditorCanvas: React.FC<PhotoEditorCanvasProps> = ({
             </button>
             <button
               type="button"
+              onClick={() => setShowCamera(true)}
+              aria-label="Take another photo with camera"
+              title="Open Camera Studio"
+              className="w-8 h-8 rounded-lg bg-white/10 text-white/90 hover:bg-white/20 flex items-center justify-center cursor-pointer"
+            >
+              <Camera size={14} />
+            </button>
+            <button
+              type="button"
               onClick={() => fileInputRef.current?.click()}
               title="Open another photo"
               className="w-8 h-8 rounded-lg bg-white/10 text-white/90 hover:bg-white/20 flex items-center justify-center cursor-pointer"
@@ -265,6 +294,14 @@ export const PhotoEditorCanvas: React.FC<PhotoEditorCanvasProps> = ({
               <Upload size={14} />
             </button>
             <input ref={fileInputRef} type="file" accept="image/*" className="hidden" onChange={handleUpload} />
+            {showCamera && (
+              <CameraCaptureModal
+                title="Capture photo to edit"
+                primaryActionLabel="Open in editor"
+                onCapture={(dataUrl) => onPickLocalFile?.(dataUrl)}
+                onClose={() => setShowCamera(false)}
+              />
+            )}
           </div>
         </div>
 

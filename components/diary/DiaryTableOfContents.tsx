@@ -28,6 +28,7 @@ import { primeDiaryMedia, useDiaryMedia } from './useDiaryMedia';
 import { useDiaryLayer } from './diaryLayers';
 import { DiarySheet } from './DiarySheet';
 import { DiaryChatPhotoGrid, loadSharedPhoto } from './DiaryMomentsDrawer';
+import { CameraCaptureModal } from '../CameraCaptureModal';
 import { DIARY_EASE, diaryCountUp, diaryFlyFrom, diaryFrom, diaryReveal, gsap, takeDiaryOrigin, useDiaryMotion } from './diaryMotion';
 
 const plural = (count: number, one: string, many = `${one}s`) => `${count.toLocaleString()} ${count === 1 ? one : many}`;
@@ -173,6 +174,7 @@ export const DiaryCoverEditor: React.FC<DiaryCoverEditorProps> = ({ chat, onSave
   const shownPhoto = photo === undefined ? storedPhoto : photo;
   const [fromChat, setFromChat] = useState(false);
   const [picking, setPicking] = useState<string | null>(null);
+  const [showCoverCamera, setShowCoverCamera] = useState(false);
 
   const pickPhoto = async (file?: File) => {
     if (!file) return;
@@ -255,7 +257,8 @@ export const DiaryCoverEditor: React.FC<DiaryCoverEditorProps> = ({ chat, onSave
               {shownPhoto ? <img src={shownPhoto} alt="Cover photo preview" className="diary-cover-photo-preview" /> : <span className="diary-cover-photo-empty"><ImagePlus size={22} aria-hidden="true" /></span>}
               <div className="diary-cover-photo-actions">
                 <button type="button" className="diary-btn" onClick={() => fileRef.current?.click()}><Upload size={16} aria-hidden="true" />{shownPhoto ? 'Replace photo' : 'Choose photo'}</button>
-                <button type="button" className="diary-btn" aria-expanded={fromChat} onClick={() => setFromChat(open => !open)}><Camera size={16} aria-hidden="true" />From shared media</button>
+                <button type="button" className="diary-btn" onClick={() => setShowCoverCamera(true)}><Camera size={16} aria-hidden="true" />Take photo</button>
+                <button type="button" className="diary-btn" aria-expanded={fromChat} onClick={() => setFromChat(open => !open)}><ImagePlus size={16} aria-hidden="true" />From shared media</button>
                 {shownPhoto && <button type="button" className="diary-btn" onClick={() => setPhoto(null)}><Trash2 size={16} aria-hidden="true" />Remove</button>}
               </div>
             </div>
@@ -275,6 +278,16 @@ export const DiaryCoverEditor: React.FC<DiaryCoverEditorProps> = ({ chat, onSave
                   }}
                 />
               </div>
+            )}
+            {showCoverCamera && (
+              <CameraCaptureModal
+                title="Capture cover photo"
+                chatName={chat.name}
+                defaultAspect="1:1"
+                primaryActionLabel="Use cover photo"
+                onCapture={(_dataUrl, file) => { void pickPhoto(file); }}
+                onClose={() => setShowCoverCamera(false)}
+              />
             )}
           </div>
           {hasNotebookLock(chat) && onRemoveLock && (

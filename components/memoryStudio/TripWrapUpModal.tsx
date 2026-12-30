@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { X, Upload, BookOpen, Loader2, Check, Sparkles } from 'lucide-react';
+import { Camera, X, Upload, BookOpen, Loader2, Check, Sparkles } from 'lucide-react';
+import { CameraCaptureModal } from '../CameraCaptureModal';
 import type {
   AppSettings,
   Chat,
@@ -57,6 +58,7 @@ export const TripWrapUpModal: React.FC<TripWrapUpModalProps> = ({
   const [generating, setGenerating] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [savedEntry, setSavedEntry] = useState<{ chatId: string; entryId: string } | null>(null);
+  const [showCamera, setShowCamera] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -263,13 +265,23 @@ export const TripWrapUpModal: React.FC<TripWrapUpModalProps> = ({
                   <span className="text-[12px] font-medium text-secondary">
                     Photos ({selectedPhotos.length} selected{selectedPhotos.length > TRIP_WRAPUP_MAX_PHOTOS_PER_CALL ? ` · ${chunkCount} safe passes` : ''})
                   </span>
-                  <button
-                    type="button"
-                    onClick={() => fileRef.current?.click()}
-                    className="px-2.5 py-1 rounded-lg border app-border text-[11px] font-medium text-primary flex items-center gap-1 cursor-pointer"
-                  >
-                    <Upload size={12} /> Add photos
-                  </button>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setShowCamera(true)}
+                      aria-label="Capture trip photo with camera"
+                      className="px-2 py-1 rounded-lg border app-border text-[11px] font-medium text-primary flex items-center gap-1 cursor-pointer"
+                    >
+                      <Camera size={12} /> Camera
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => fileRef.current?.click()}
+                      className="px-2.5 py-1 rounded-lg border app-border text-[11px] font-medium text-primary flex items-center gap-1 cursor-pointer"
+                    >
+                      <Upload size={12} /> Add photos
+                    </button>
+                  </div>
                   <input
                     ref={fileRef}
                     type="file"
@@ -383,6 +395,29 @@ export const TripWrapUpModal: React.FC<TripWrapUpModalProps> = ({
           </div>
         )}
       </div>
+      {showCamera && (
+        <CameraCaptureModal
+          title={`Capture · ${trip.title}`}
+          allowMultiShot={true}
+          onCapture={(dataUrl) => {
+            setPhotos((prev) => [
+              ...prev,
+              { id: `up_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`, dataUrl, selected: true },
+            ]);
+          }}
+          onCaptureMultiple={(items) => {
+            setPhotos((prev) => [
+              ...prev,
+              ...items.map((item, idx) => ({
+                id: `up_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 5)}`,
+                dataUrl: item.dataUrl,
+                selected: true,
+              })),
+            ]);
+          }}
+          onClose={() => setShowCamera(false)}
+        />
+      )}
     </div>
   );
 };

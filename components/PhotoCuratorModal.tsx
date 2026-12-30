@@ -16,6 +16,7 @@ import {
   Check,
   Bookmark,
   Home,
+  Camera,
 } from 'lucide-react';
 import type {
   AppSettings,
@@ -38,6 +39,7 @@ import { getMedia, saveMedia } from '../utils/storage';
 import { getAppDateKey } from '../utils/dates';
 import { compressImage } from '../utils/imageCompressor';
 import { getEnabledRooms } from '../utils/homeLife';
+import { CameraCaptureModal } from './CameraCaptureModal';
 
 interface QueuedShot {
   id: string;
@@ -107,6 +109,7 @@ export const PhotoCuratorModal: React.FC<PhotoCuratorModalProps> = ({
   const [playingVoice, setPlayingVoice] = useState(false);
   const [voiceLoading, setVoiceLoading] = useState(false);
   const [savedNotice, setSavedNotice] = useState('');
+  const [cameraTarget, setCameraTarget] = useState<'scene' | 'outfit' | 'extra' | null>(null);
 
   const batchFileRef = useRef<HTMLInputElement>(null);
   const outfitFileRef = useRef<HTMLInputElement>(null);
@@ -450,13 +453,22 @@ export const PhotoCuratorModal: React.FC<PhotoCuratorModalProps> = ({
             <p className="text-[12px] text-secondary max-w-[300px]">
               Upload a place shot or selfie. {chat.name} is only added when you toggle it on — and every next shot stays outfit-locked automatically.
             </p>
-            <button
-              type="button"
-              onClick={() => batchFileRef.current?.click()}
-              className="px-5 py-2.5 rounded-xl bg-[#00a884] hover:bg-[#009475] text-white text-[13px] font-semibold cursor-pointer"
-            >
-              Upload photo(s)
-            </button>
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              <button
+                type="button"
+                onClick={() => batchFileRef.current?.click()}
+                className="px-5 py-2.5 rounded-xl bg-[#00a884] hover:bg-[#009475] text-white text-[13px] font-semibold cursor-pointer"
+              >
+                Upload photo(s)
+              </button>
+              <button
+                type="button"
+                onClick={() => setCameraTarget('scene')}
+                className="px-4 py-2.5 rounded-xl border app-border text-primary text-[13px] font-semibold inline-flex items-center gap-1.5 hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+              >
+                <Camera size={15} /> Open Camera
+              </button>
+            </div>
             {homePhotoRooms.length > 0 && (
               <div className="pt-2 space-y-1.5 max-w-[340px]">
                 <p className="text-[11px] text-secondary flex items-center justify-center gap-1">
@@ -531,6 +543,15 @@ export const PhotoCuratorModal: React.FC<PhotoCuratorModalProps> = ({
                   className="w-11 h-11 rounded-lg border border-dashed border-white/30 text-white/80 hover:bg-white/10 flex items-center justify-center shrink-0 cursor-pointer"
                 >
                   <Plus size={18} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCameraTarget('scene')}
+                  aria-label="Take photo for curator"
+                  title="Take photo with Camera Studio"
+                  className="w-11 h-11 rounded-lg border border-dashed border-white/30 text-white/80 hover:bg-white/10 flex items-center justify-center shrink-0 cursor-pointer"
+                >
+                  <Camera size={17} />
                 </button>
                 <input
                   ref={batchFileRef}
@@ -719,6 +740,15 @@ export const PhotoCuratorModal: React.FC<PhotoCuratorModalProps> = ({
                         >
                           {outfitImageUrl ? 'Outfit img ✓' : '+ Outfit img'}
                         </button>
+                        <button
+                          type="button"
+                          aria-label="Capture outfit photo with camera"
+                          onClick={() => setCameraTarget('outfit')}
+                          className="p-1.5 rounded-lg border app-border text-primary hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+                          title="Snap outfit reference"
+                        >
+                          <Camera size={12} />
+                        </button>
                         {outfitImageUrl && (
                           <button type="button" onClick={() => setOutfitImageUrl('')} className="text-[11px] text-red-500 cursor-pointer">
                             Clear
@@ -732,6 +762,15 @@ export const PhotoCuratorModal: React.FC<PhotoCuratorModalProps> = ({
                           }`}
                         >
                           {extraImageUrl ? 'Extra ref ✓' : '+ Extra ref'}
+                        </button>
+                        <button
+                          type="button"
+                          aria-label="Capture extra reference photo with camera"
+                          onClick={() => setCameraTarget('extra')}
+                          className="p-1.5 rounded-lg border app-border text-primary hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+                          title="Snap extra reference"
+                        >
+                          <Camera size={12} />
                         </button>
                         {extraImageUrl && (
                           <button type="button" onClick={() => setExtraImageUrl('')} className="text-[11px] text-red-500 cursor-pointer">
@@ -856,6 +895,62 @@ export const PhotoCuratorModal: React.FC<PhotoCuratorModalProps> = ({
           </div>
         )}
       </div>
+      {cameraTarget && (
+        <CameraCaptureModal
+          title={
+            cameraTarget === 'outfit'
+              ? 'Capture outfit reference'
+              : cameraTarget === 'extra'
+                ? 'Capture extra reference'
+                : 'Capture outing shot'
+          }
+          chatName={chat.name}
+          allowMultiShot={cameraTarget === 'scene'}
+          overlayImageUrl={cameraTarget === 'scene' && chainEnabled && chainRefUrl ? chainRefUrl : undefined}
+          onCapture={(dataUrl) => {
+            if (cameraTarget === 'outfit') {
+              setOutfitImageUrl(dataUrl);
+            } else if (cameraTarget === 'extra') {
+              setExtraImageUrl(dataUrl);
+            } else {
+              const newShot: QueuedShot = {
+                id: `shot_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+                originalUrl: dataUrl,
+                caption: '',
+                placementText: '',
+                lightingMood: '',
+                userInFrame: false,
+                includePersona: false,
+                status: 'idle',
+              };
+              setShots((prev) => {
+                const next = [...prev, newShot];
+                setActiveIdx(prev.length);
+                return next;
+              });
+            }
+          }}
+          onCaptureMultiple={(items) => {
+            if (cameraTarget !== 'scene' || !items.length) return;
+            const added: QueuedShot[] = items.map((item, idx) => ({
+              id: `shot_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 5)}`,
+              originalUrl: item.dataUrl,
+              caption: '',
+              placementText: '',
+              lightingMood: '',
+              userInFrame: false,
+              includePersona: false,
+              status: 'idle',
+            }));
+            setShots((prev) => {
+              const next = [...prev, ...added];
+              setActiveIdx(prev.length);
+              return next;
+            });
+          }}
+          onClose={() => setCameraTarget(null)}
+        />
+      )}
     </div>
   );
 };

@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Pause, Play, Trash2, Upload } from 'lucide-react';
+import { Camera, Pause, Play, Trash2, Upload } from 'lucide-react';
 import type { Chat, DiaryAudioPin, DiaryPhotoMoment } from '../../types';
 import { collectChatSharedMedia, type SharedMediaItem } from '../../utils/chatMedia';
 import { compressImage } from '../../utils/imageCompressor';
@@ -21,6 +21,7 @@ import { DiaryText } from '../../utils/diaryMarkdown';
 import { DiaryRadioGroup } from './DiaryAppearancePopover';
 import { DiarySheet } from './DiarySheet';
 import { claimDiaryAudio, releaseDiaryAudio, useDiaryMedia } from './useDiaryMedia';
+import { CameraCaptureModal } from '../CameraCaptureModal';
 
 // Scrapbook moments: Polaroid photos and cassette voice clips pressed into an entry (D8, D10, D11, D12).
 
@@ -298,6 +299,7 @@ interface DiaryMomentsDrawerProps {
 export const DiaryMomentsDrawer: React.FC<DiaryMomentsDrawerProps> = ({ chat, entryId, summary, photoMoments, audioPins, pendingData, initialTab = 'photos', onAdd, onRemove, onClose }) => {
   const [tab, setTab] = useState<'photos' | 'audio'>(initialTab);
   const [busy, setBusy] = useState<string | null>(null);
+  const [showCamera, setShowCamera] = useState(false);
   const [error, setError] = useState('');
   const [status, setStatus] = useState('');
   const [photo, setPhoto] = useState<PhotoDraft | null>(null);
@@ -446,8 +448,20 @@ export const DiaryMomentsDrawer: React.FC<DiaryMomentsDrawerProps> = ({ chat, en
               <>
                 <div className="diary-moment-sources">
                   <button type="button" className="diary-btn" onClick={() => photoInput.current?.click()} disabled={Boolean(busy)}><Upload size={16} aria-hidden="true" />Upload photo</button>
+                  <button type="button" className="diary-btn" onClick={() => setShowCamera(true)} disabled={Boolean(busy)}><Camera size={16} aria-hidden="true" />Take photo</button>
                   <input ref={photoInput} type="file" accept="image/*" hidden data-testid="diary-photo-input" onChange={event => { const file = event.target.files?.[0]; event.target.value = ''; if (file) void startPhoto('upload', () => compressImage(file, 1280, 0.85)); }} />
                 </div>
+                {showCamera && (
+                  <CameraCaptureModal
+                    title="Capture diary moment"
+                    chatName={chat.name}
+                    primaryActionLabel="Use moment"
+                    onCapture={(_dataUrl, file) => {
+                      void startPhoto('upload', () => compressImage(file, 1280, 0.85));
+                    }}
+                    onClose={() => setShowCamera(false)}
+                  />
+                )}
                 <section aria-label="From chat media" className="diary-moment-section">
                   <h3 className="diary-field-label">From chat media</h3>
                   <DiaryChatPhotoGrid chat={chat} busyId={busy} onPick={pickChatPhoto} />

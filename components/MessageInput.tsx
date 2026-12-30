@@ -9,6 +9,7 @@ import { MAX_UPLOAD_AUDIO_BYTES } from '../utils/longAudio';
 import { triggerHaptic } from '../utils/haptics';
 import { EmojiPickerTray } from './EmojiPickerTray';
 import { CameraCaptureModal } from './CameraCaptureModal';
+import { loadCameraPrefs } from '../utils/curatedCamera';
 
 interface MessageInputProps {
   onSendMessage: (
@@ -1413,7 +1414,8 @@ export const MessageInput: React.FC<MessageInputProps> = ({ onSendMessage, activ
                     setShowAttachmentMenu(false);
                     setShowEmojiPicker(false);
                     inputRef.current?.blur();
-                    setShowCameraModal(true);
+                    if (loadCameraPrefs().preferNativeCamera) cameraInputRef.current?.click();
+                    else setShowCameraModal(true);
                   }}
                   className="icon-button composer-camera transition-colors active:scale-95"
                   title="Camera"
@@ -1478,7 +1480,7 @@ export const MessageInput: React.FC<MessageInputProps> = ({ onSendMessage, activ
               </button>
 
               {/* Camera */}
-              <button type="button" className="flex flex-col items-center gap-1.5 cursor-pointer group rounded-xl py-1 touch-card" onClick={() => { setShowAttachmentMenu(false); setShowCameraModal(true); }}>
+              <button type="button" className="flex flex-col items-center gap-1.5 cursor-pointer group rounded-xl py-1 touch-card" onClick={() => { setShowAttachmentMenu(false); if (loadCameraPrefs().preferNativeCamera) cameraInputRef.current?.click(); else setShowCameraModal(true); }}>
                 <div className="attachment-icon flex items-center justify-center">
                   <Camera size={26} strokeWidth={2} />
                 </div>
