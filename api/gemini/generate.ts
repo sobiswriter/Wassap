@@ -1060,6 +1060,8 @@ export async function handleVertexCuratorSuggest(payload: {
 export async function handleVertexMovieBeatSheet(payload: {
   title?: string;
   episode?: string;
+  mediaType?: string;
+  targetRuntimeMin?: number;
   language?: string;
   forceSearchGrounding?: boolean;
 }): Promise<{ ok: boolean; rawText?: string; grounded?: boolean; model?: string; error?: string }> {
@@ -1067,15 +1069,25 @@ export async function handleVertexMovieBeatSheet(payload: {
     const title = String(payload?.title || '').trim().slice(0, 90);
     if (!title) return { ok: false, error: 'Missing movie or show title.' };
     const episode = String(payload?.episode || '').trim().slice(0, 50);
+    const mediaType = ['movie', 'web-series', 'anime', 'custom'].includes(String(payload?.mediaType))
+      ? String(payload?.mediaType)
+      : 'movie';
+    const runtimeHint =
+      typeof payload?.targetRuntimeMin === 'number' && Number.isFinite(payload.targetRuntimeMin) && payload.targetRuntimeMin >= 5
+        ? Math.min(360, Math.round(payload.targetRuntimeMin))
+        : mediaType === 'anime' ? 24 : mediaType === 'web-series' ? 48 : 120;
+    const beatRange = mediaType === 'anime' ? '6 to 8' : mediaType === 'web-series' ? '6 to 9' : '7 to 11';
     const ai = getVertexClient();
     const wantGrounding = payload?.forceSearchGrounding !== false;
     const prompt = [
-      `Build an accurate, chronological, SPOILER-SAFE watch-along beat sheet for "${title}"${episode ? ` (${episode})` : ''}.`,
-      wantGrounding ? 'Use Google Search to confirm the real runtime and approximate scene/act timestamps.' : '',
-      `Include 6 to 10 beats spread across the runtime (opening, key turning points, emotional peaks, climax, ending).`,
-      `Write spoilerSafeCue so it describes the scene safely AT that timestamp without spoiling later twists.`,
+      `Build ONE complete, cached, chronological watch-along dossier for this ${mediaType}: "${title}"${episode ? ` (${episode})` : ''}.`,
+      wantGrounding ? 'Use Google Search ONCE right now to confirm real runtime, prior story context (if sequel/episode), chronological timestamp windows, and aftermath context.' : '',
+      `Target runtime around ${runtimeHint} min unless verified otherwise. Include ${beatRange} contiguous timestamp windows covering [atSec, endSec] across the whole runtime so playback never needs another search.`,
+      `Keep spoilerSafeCue strictly true AT that timestamp (no later twists). Put richer scene context in details (<=240 chars) for discussing nearby timestamps.`,
+      `Include seriesPriorSummary (<=420 chars): concise recap of prior seasons/episodes/prequels BEFORE this starts (empty string if standalone opening).`,
+      `Include aftermathSummary (<=380 chars): full-arc takeaway/foreshadowing/significance for optional Rewatch or Deep Discussion mode ONLY (app strictly hides this in Blind mode).`,
       `Return ONLY strict JSON (no markdown fences, no commentary):`,
-      `{"runtimeSec":7200,"beats":[{"atSec":600,"label":"Opening hook","mood":"curious","spoilerSafeCue":"...","reactionHint":"...","importance":2}]}`,
+      `{"runtimeSec":${runtimeHint * 60},"seriesPriorSummary":"...","aftermathSummary":"...","beats":[{"atSec":90,"endSec":300,"label":"Cold open","mood":"curious","spoilerSafeCue":"...","details":"...","reactionHint":"...","importance":2}]}`,
       `Valid importance: 1 (light), 2 (notable), 3 (major moment).`,
     ]
       .filter(Boolean)
@@ -1087,8 +1099,8 @@ export async function handleVertexMovieBeatSheet(payload: {
       try {
         const config: any = {
           systemInstruction: `${personaLanguageInstruction(payload?.language)}\nOutput strictly valid JSON matching the requested schema.`,
-          temperature: 0.4,
-          maxOutputTokens: 2048,
+          temperature: 0.35,
+          maxOutputTokens: 3072,
         };
         if (grounded) config.tools = [{ googleSearch: {} }];
         else config.responseMimeType = 'application/json';

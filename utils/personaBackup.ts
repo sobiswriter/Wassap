@@ -230,12 +230,18 @@ export function parsePersonaBackup(raw: unknown): PersonaBackupData['persona'] {
     ) {
       return fail();
     }
-    fields(ws, ['episode', 'lastMood'], 'string');
-    fields(ws, ['grounded'], 'boolean');
+    fields(ws, ['episode', 'lastMood', 'priorContextNote', 'seriesPriorSummary', 'afterContextNote', 'aftermathSummary', 'cacheKey', 'fetchedAt'], 'string');
+    fields(ws, ['grounded', 'autoNudgeDisabled', 'includePriorContext', 'includeAfterContext', 'fromCache'], 'boolean');
+    finite(ws, ['customIdleMin', 'customCooldownMin', 'lastNudgeAtMs', 'lastResumedAtMs']);
+    if (ws.mediaType !== undefined && !['movie', 'web-series', 'anime', 'custom'].includes(ws.mediaType)) return fail();
+    if (ws.behavior !== undefined && !['blind', 'rewatch', 'analyst'].includes(ws.behavior)) return fail();
     for (const b of ws.beats) {
       if (!object(b) || typeof b.id !== 'string' || !Number.isFinite(b.atSec) || typeof b.label !== 'string' || typeof b.spoilerSafeCue !== 'string') {
         return fail();
       }
+      fields(b, ['details'], 'string');
+      fields(b, ['triggered', 'skipped'], 'boolean');
+      finite(b, ['endSec']);
     }
   }
   if (data.wardrobePresets !== undefined) {

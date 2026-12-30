@@ -673,18 +673,23 @@ export interface PhotoEditorState {
   captionStyle: PhotoEditorCaptionStyle;
 }
 
-// Phase 5C: Movie & Binge Watch Mode (Timestamp-Synced Beat Sheet + Idle Auto-Text Nudges)
+// Phase 5C: Movie, Anime & Web Series Watch Mode (Timestamp-Stacked Cache + Behaviors + Idle Auto-Text Nudges)
 export type WatchPacing = 'manual' | 'quiet' | 'normal' | 'chatty';
+export type WatchMediaType = 'movie' | 'web-series' | 'anime' | 'custom';
+export type WatchBehavior = 'blind' | 'rewatch' | 'analyst';
 
 export interface MovieBeat {
   id: string;
   atSec: number;
+  endSec?: number;
   label: string;
   mood: string;
   spoilerSafeCue: string;
+  details?: string;
   reactionHint: string;
   importance: 1 | 2 | 3;
   triggered?: boolean;
+  skipped?: boolean;
 }
 
 export interface SrtCue {
@@ -697,14 +702,28 @@ export interface ActiveWatchSession {
   id: string;
   title: string;
   episode?: string;
+  mediaType?: WatchMediaType;
+  behavior?: WatchBehavior;
   startedAt: string;
   baseElapsedSec: number;
   running: boolean;
   lastResumedAtMs?: number;
   runtimeSec: number;
   pacing: WatchPacing;
+  autoNudgeDisabled?: boolean;
+  customIdleMin?: number;
+  customCooldownMin?: number;
   whisperMode: boolean;
+  includePriorContext?: boolean;
+  priorContextNote?: string;
+  seriesPriorSummary?: string;
+  includeAfterContext?: boolean;
+  afterContextNote?: string;
+  aftermathSummary?: string;
   grounded?: boolean;
+  fromCache?: boolean;
+  cacheKey?: string;
+  fetchedAt?: string;
   beats: MovieBeat[];
   srtCues?: SrtCue[];
   lastNudgeAtMs?: number;

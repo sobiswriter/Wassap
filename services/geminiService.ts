@@ -11,8 +11,12 @@ import {
 } from '../utils/photoCurator';
 import {
   buildFallbackMovieBeatSheet,
+  buildWatchCacheKey,
   parseMovieBeatSheetJson,
+  readWatchCache,
+  writeWatchCache,
 } from '../utils/movieWatch';
+import type { WatchMediaType } from '../types';
 import {
   TRIP_WRAPUP_MAX_PHOTOS_PER_CALL,
   TRIP_WRAPUP_THUMB_MAX_DIM,
@@ -3403,11 +3407,28 @@ export async function generateCuratedMomentImage(params: {
 export async function generateMovieBeatSheet(params: {
   title: string;
   episode?: string;
+  mediaType?: WatchMediaType;
+  targetRuntimeMin?: number;
   language?: string;
   useSearchGrounding?: boolean;
+  forceRefresh?: boolean;
   settings?: AppSettings;
-}): Promise<{ beatSheet: ReturnType<typeof buildFallbackMovieBeatSheet>; usedFallback: boolean; error?: string }> {
-  const fallback = buildFallbackMovieBeatSheet(params.title);
+}): Promise<{ beatSheet: ReturnType<typeof buildFallbackMovieBeatSheet>; usedFallback: boolean; fromCache?: boolean; error?: string }> {
+  const mediaType: WatchMediaType = params.mediaType || 'movie';
+  const cacheKey = buildWatchCacheKey({
+    title: params.title,
+    episode: params.episode,
+    mediaType,
+  });
+
+  if (!params.forceRefresh) {
+    const cached = readWatchCache(cacheKey);
+    if (cached) {
+      return { beatSheet: cached, usedFallback: false, fromCache: true };
+    }
+  }
+
+  const fallback = buildFallbackMovieBeatSheet(params.title, params.targetRuntimeMin, mediaType);
   const settings = params.settings;
   const provider = settings?.aiProvider || 'vertex';
   const wantGrounding = params.useSearchGrounding !== false;
@@ -3422,15 +3443,23 @@ export async function generateMovieBeatSheet(params: {
           action: 'movie-beatsheet',
           title: params.title,
           episode: params.episode,
+          mediaType,
+          targetRuntimeMin: params.targetRuntimeMin,
           language: params.language,
           forceSearchGrounding: wantGrounding,
         }),
-        timeoutMs: 26000,
+        timeoutMs: 30000,
       });
       const data = await res.json().catch(() => ({}));
       if (res.ok && data?.rawText) {
         const parsed = parseMovieBeatSheetJson(String(data.rawText), fallback, Boolean(data.grounded));
-        return { beatSheet: parsed, usedFallback: parsed === fallback };
+        const usedFallback = parsed === fallback;
+        if (!usedFallback) {
+          const stamped = { ...parsed, cacheKey, fetchedAt: new Date().toISOString(), fromCache: false };
+          writeWatchCache(cacheKey, stamped);
+          return { beatSheet: stamped, usedFallback: false, fromCache: false };
+        }
+        return { beatSheet: parsed, usedFallback: true, fromCache: false };
       }
       return { beatSheet: fallback, usedFallback: true, error: data?.error };
     } catch (err: any) {
@@ -3442,10 +3471,14 @@ export async function generateMovieBeatSheet(params: {
   if (!finalKey) return { beatSheet: fallback, usedFallback: true };
   try {
     const ai = createCustomGenAI(finalKey, settings);
+    const runtimeHint = params.targetRuntimeMin || (mediaType === 'anime' ? 24 : mediaType === 'web-series' ? 48 : 120);
+    const beatRange = mediaType === 'anime' ? '6 to 8' : mediaType === 'web-series' ? '6 to 9' : '7 to 11';
     const prompt = [
-      `Build an accurate, chronological, SPOILER-SAFE watch-along beat sheet for "${params.title}"${params.episode ? ` (${params.episode})` : ''}.`,
-      wantGrounding ? 'Use Google Search to confirm the real runtime and approximate scene/act timestamps.' : '',
-      `Include 6 to 10 beats spread across the runtime. Return ONLY strict JSON: {"runtimeSec":7200,"beats":[{"atSec":600,"label":"...","mood":"curious","spoilerSafeCue":"...","reactionHint":"...","importance":2}]}`,
+      `Build ONE complete, cached, chronological watch-along dossier for this ${mediaType}: "${params.title}"${params.episode ? ` (${params.episode})` : ''}.`,
+      wantGrounding ? 'Use Google Search ONCE right now to confirm real runtime, prior story context (if sequel/episode), chronological timestamp windows, and aftermath context.' : '',
+      `Target runtime around ${runtimeHint} min unless verified otherwise. Include ${beatRange} contiguous timestamp windows covering [atSec, endSec].`,
+      `Include seriesPriorSummary (prior seasons/episodes recap, empty if standalone) and aftermathSummary (full-arc significance for optional Rewatch/Discuss mode).`,
+      `Return ONLY strict JSON: {"runtimeSec":${runtimeHint * 60},"seriesPriorSummary":"...","aftermathSummary":"...","beats":[{"atSec":90,"endSec":300,"label":"...","mood":"curious","spoilerSafeCue":"...","details":"...","reactionHint":"...","importance":2}]}`,
     ]
       .filter(Boolean)
       .join('\n');
@@ -3454,8 +3487,8 @@ export async function generateMovieBeatSheet(params: {
       try {
         const config: any = {
           systemInstruction: `${personaLanguageInstruction(params.language)}\nOutput strictly valid JSON matching the requested schema.`,
-          temperature: 0.4,
-          maxOutputTokens: 2048,
+          temperature: 0.35,
+          maxOutputTokens: 3072,
         };
         if (grounded) config.tools = [{ googleSearch: {} }];
         else config.responseMimeType = 'application/json';
@@ -3473,7 +3506,13 @@ export async function generateMovieBeatSheet(params: {
                 (res as any)?.candidates?.[0]?.groundingMetadata?.groundingChunks?.length
             );
           const parsed = parseMovieBeatSheetJson(text, fallback, usedGrounding);
-          return { beatSheet: parsed, usedFallback: parsed === fallback };
+          const usedFallback = parsed === fallback;
+          if (!usedFallback) {
+            const stamped = { ...parsed, cacheKey, fetchedAt: new Date().toISOString(), fromCache: false };
+            writeWatchCache(cacheKey, stamped);
+            return { beatSheet: stamped, usedFallback: false, fromCache: false };
+          }
+          return { beatSheet: parsed, usedFallback: true, fromCache: false };
         }
       } catch {}
     }

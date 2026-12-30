@@ -16,12 +16,16 @@ import {
   Play,
   Pause,
   Maximize2,
+  SkipForward,
 } from 'lucide-react';
 import type { ActiveActivitySession, ActiveGameState, ActiveWatchSession } from '../types';
 import {
   formatWatchTimestamp,
+  getWatchBehaviorOption,
   getWatchElapsedSec,
+  getWatchMediaPreset,
   seekWatchSession,
+  skipNextWatchBeat,
   toggleWatchRunning,
 } from '../utils/movieWatch';
 import {
@@ -320,97 +324,131 @@ export const ActiveSessionStrip: React.FC<ActiveSessionStripProps> = ({
         </div>
       )}
 
-      {/* Compact Movie Watch Row */}
-      {watch && onUpdateWatch && onEndWatch && (
-        <div
-          className={`px-2.5 sm:px-3.5 py-1.5 flex items-center gap-1.5 min-w-0 ${
-            activity ? 'border-t app-border' : ''
-          } bg-purple-500/[0.07]`}
-        >
-          <span className="w-7 h-7 rounded-full bg-purple-500/20 text-purple-400 flex items-center justify-center shrink-0">
-            <Film size={14} />
-          </span>
-          <div className="min-w-0 flex-1">
-            <div className="text-[12px] font-semibold text-primary truncate">
-              {watch.title}{watch.episode ? ` · ${watch.episode}` : ''}
+      {/* Compact Movie / Series / Anime Watch Row */}
+      {watch && onUpdateWatch && onEndWatch && (() => {
+        const wPreset = getWatchMediaPreset(watch.mediaType);
+        const wBehavior = getWatchBehaviorOption(watch.behavior);
+        const stepSec = wPreset.skipStepSec;
+        const stepLabel = stepSec >= 60 ? `${Math.round(stepSec / 60)}m` : `${stepSec}s`;
+        return (
+          <div
+            className={`px-2.5 sm:px-3.5 py-1.5 flex items-center gap-1.5 min-w-0 ${
+              activity ? 'border-t app-border' : ''
+            } bg-purple-500/[0.07]`}
+          >
+            <span className="w-7 h-7 rounded-full bg-purple-500/20 text-purple-400 flex items-center justify-center shrink-0">
+              <Film size={14} />
+            </span>
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-1 min-w-0">
+                <span className="text-[12px] font-semibold text-primary truncate">
+                  {watch.title}{watch.episode ? ` · ${watch.episode}` : ''}
+                </span>
+                <span className="hidden sm:inline px-1.5 py-px rounded-full bg-purple-500/15 text-purple-300 text-[9px] font-medium shrink-0">
+                  {wBehavior.shortLabel}
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5 text-[10px] text-secondary tabular-nums">
+                <span className={`font-semibold ${watch.running ? 'text-[#008069] dark:text-[#21c063]' : 'text-amber-500'}`}>
+                  {formatWatchTimestamp(getWatchElapsedSec(watch, nowMs))}
+                </span>
+                <span className="opacity-50">/</span>
+                <span>{formatWatchTimestamp(watch.runtimeSec)}</span>
+                <span className="hidden sm:inline opacity-75">
+                  · {watch.autoNudgeDisabled ? 'timers off' : watch.pacing}
+                  {watch.fromCache ? ' · cached' : ''}
+                </span>
+              </div>
             </div>
-            <div className="flex items-center gap-1.5 text-[10px] text-secondary tabular-nums">
-              <span className={`font-semibold ${watch.running ? 'text-[#008069] dark:text-[#21c063]' : 'text-amber-500'}`}>
-                {formatWatchTimestamp(getWatchElapsedSec(watch, nowMs))}
-              </span>
-              <span className="opacity-50">/</span>
-              <span>{formatWatchTimestamp(watch.runtimeSec)}</span>
-              <span className="hidden sm:inline opacity-75">· {watch.pacing}</span>
-            </div>
+            <button
+              type="button"
+              onClick={() => onUpdateWatch(seekWatchSession(watch, getWatchElapsedSec(watch, nowMs) - stepSec))}
+              aria-label={`Rewind ${stepLabel}`}
+              className="hidden sm:flex px-1.5 py-0.5 rounded-md border app-border text-[10px] text-secondary hover:text-primary shrink-0 cursor-pointer"
+            >
+              -{stepLabel}
+            </button>
+            <button
+              type="button"
+              onClick={() => onUpdateWatch(toggleWatchRunning(watch))}
+              aria-label={watch.running ? 'Pause movie timer' : 'Resume movie timer'}
+              className="w-7 h-7 rounded-full bg-[#00a884] text-white flex items-center justify-center shrink-0 cursor-pointer"
+            >
+              {watch.running ? <Pause size={12} fill="currentColor" /> : <Play size={12} fill="currentColor" />}
+            </button>
+            <button
+              type="button"
+              onClick={() => onUpdateWatch(seekWatchSession(watch, getWatchElapsedSec(watch, nowMs) + stepSec))}
+              aria-label={`Skip forward ${stepLabel}`}
+              className="hidden sm:flex px-1.5 py-0.5 rounded-md border app-border text-[10px] text-secondary hover:text-primary shrink-0 cursor-pointer"
+            >
+              +{stepLabel}
+            </button>
+            {wPreset.introSkipSec && (
+              <button
+                type="button"
+                onClick={() => onUpdateWatch(seekWatchSession(watch, getWatchElapsedSec(watch, nowMs) + wPreset.introSkipSec!))}
+                aria-label="Skip intro"
+                title={`Skip ${wPreset.id === 'anime' ? 'OP/ED' : 'intro'} (+${formatWatchTimestamp(wPreset.introSkipSec)})`}
+                className="hidden md:flex px-1.5 py-0.5 rounded-md border border-purple-400/40 text-purple-300 text-[10px] hover:bg-purple-500/15 shrink-0 cursor-pointer"
+              >
+                {wPreset.id === 'anime' ? 'OP+' : 'Intro+'}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => onUpdateWatch(skipNextWatchBeat(watch, nowMs))}
+              aria-label="Skip next timer beat"
+              title="Skip next auto-timer beat"
+              className="hidden sm:flex w-7 h-7 rounded-full items-center justify-center text-secondary hover:text-amber-400 hover:bg-black/5 dark:hover:bg-white/10 shrink-0 cursor-pointer"
+            >
+              <SkipForward size={13} />
+            </button>
+            {onOpenTheater && (
+              <button
+                type="button"
+                onClick={onOpenTheater}
+                aria-label="Open Theater Mode"
+                title="Theater Mode"
+                className="w-7 h-7 rounded-full flex items-center justify-center text-secondary hover:text-purple-400 hover:bg-black/5 dark:hover:bg-white/10 shrink-0 cursor-pointer"
+              >
+                <Maximize2 size={13} />
+              </button>
+            )}
+            {onOpenWatchSetup && (
+              <button
+                type="button"
+                onClick={onOpenWatchSetup}
+                aria-label="Edit Movie Watch session"
+                className="w-7 h-7 rounded-full flex items-center justify-center text-secondary hover:text-primary hover:bg-black/5 dark:hover:bg-white/10 shrink-0 cursor-pointer"
+              >
+                <SlidersHorizontal size={13} />
+              </button>
+            )}
+            {confirmEndWatch ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setConfirmEndWatch(false);
+                  onEndWatch(watch);
+                }}
+                className="px-2 py-0.5 rounded-md bg-red-500 text-white text-[10px] font-medium shrink-0 cursor-pointer"
+              >
+                End
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setConfirmEndWatch(true)}
+                aria-label="End Movie Watch"
+                className="w-7 h-7 rounded-full flex items-center justify-center text-secondary hover:text-red-500 hover:bg-black/5 dark:hover:bg-white/10 shrink-0 cursor-pointer"
+              >
+                <X size={14} />
+              </button>
+            )}
           </div>
-          <button
-            type="button"
-            onClick={() => onUpdateWatch(seekWatchSession(watch, getWatchElapsedSec(watch, nowMs) - 60))}
-            aria-label="Rewind 1 minute"
-            className="hidden sm:flex px-1.5 py-0.5 rounded-md border app-border text-[10px] text-secondary hover:text-primary shrink-0 cursor-pointer"
-          >
-            -1m
-          </button>
-          <button
-            type="button"
-            onClick={() => onUpdateWatch(toggleWatchRunning(watch))}
-            aria-label={watch.running ? 'Pause movie timer' : 'Resume movie timer'}
-            className="w-7 h-7 rounded-full bg-[#00a884] text-white flex items-center justify-center shrink-0 cursor-pointer"
-          >
-            {watch.running ? <Pause size={12} fill="currentColor" /> : <Play size={12} fill="currentColor" />}
-          </button>
-          <button
-            type="button"
-            onClick={() => onUpdateWatch(seekWatchSession(watch, getWatchElapsedSec(watch, nowMs) + 60))}
-            aria-label="Skip forward 1 minute"
-            className="hidden sm:flex px-1.5 py-0.5 rounded-md border app-border text-[10px] text-secondary hover:text-primary shrink-0 cursor-pointer"
-          >
-            +1m
-          </button>
-          {onOpenTheater && (
-            <button
-              type="button"
-              onClick={onOpenTheater}
-              aria-label="Open Theater Mode"
-              title="Theater Mode"
-              className="w-7 h-7 rounded-full flex items-center justify-center text-secondary hover:text-purple-400 hover:bg-black/5 dark:hover:bg-white/10 shrink-0 cursor-pointer"
-            >
-              <Maximize2 size={13} />
-            </button>
-          )}
-          {onOpenWatchSetup && (
-            <button
-              type="button"
-              onClick={onOpenWatchSetup}
-              aria-label="Edit Movie Watch session"
-              className="w-7 h-7 rounded-full flex items-center justify-center text-secondary hover:text-primary hover:bg-black/5 dark:hover:bg-white/10 shrink-0 cursor-pointer"
-            >
-              <SlidersHorizontal size={13} />
-            </button>
-          )}
-          {confirmEndWatch ? (
-            <button
-              type="button"
-              onClick={() => {
-                setConfirmEndWatch(false);
-                onEndWatch(watch);
-              }}
-              className="px-2 py-0.5 rounded-md bg-red-500 text-white text-[10px] font-medium shrink-0 cursor-pointer"
-            >
-              End
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={() => setConfirmEndWatch(true)}
-              aria-label="End Movie Watch"
-              className="w-7 h-7 rounded-full flex items-center justify-center text-secondary hover:text-red-500 hover:bg-black/5 dark:hover:bg-white/10 shrink-0 cursor-pointer"
-            >
-              <X size={14} />
-            </button>
-          )}
-        </div>
-      )}
+        );
+      })()}
 
       {/* Compact Active Game Row */}
       {game && gameDef && (

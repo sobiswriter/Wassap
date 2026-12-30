@@ -10,14 +10,18 @@ import {
   Moon,
   RotateCcw,
   RotateCw,
+  SkipForward,
   Sparkles,
 } from 'lucide-react';
 import type { ActiveWatchSession, Chat } from '../types';
 import {
   formatWatchTimestamp,
   getUnlockedBeats,
+  getWatchBehaviorOption,
   getWatchElapsedSec,
+  getWatchMediaPreset,
   seekWatchSession,
+  skipNextWatchBeat,
   toggleWatchRunning,
 } from '../utils/movieWatch';
 import { isHardwareShutterKey } from '../utils/curatedCamera';
@@ -139,6 +143,10 @@ export const MovieTheaterOverlay: React.FC<MovieTheaterOverlayProps> = ({
   };
 
   const elapsedSec = getWatchElapsedSec(session, nowMs);
+  const wPreset = getWatchMediaPreset(session.mediaType);
+  const wBehavior = getWatchBehaviorOption(session.behavior);
+  const stepSec = wPreset.skipStepSec;
+  const stepLabel = stepSec >= 60 ? `${Math.round(stepSec / 60)}m` : `${stepSec}s`;
   const unlocked = getUnlockedBeats(session.beats, elapsedSec);
   const latestBeat = unlocked[unlocked.length - 1];
   const activeMood = latestBeat?.mood || session.lastMood || 'watching closely';
@@ -187,7 +195,7 @@ export const MovieTheaterOverlay: React.FC<MovieTheaterOverlayProps> = ({
             {session.title}{session.episode ? ` · ${session.episode}` : ''}
           </div>
           <div className="text-[11px] text-white/55 truncate">
-            {session.pacing} · {session.whisperMode ? 'whisper on' : 'voice ok'}
+            {wPreset.shortLabel} · {wBehavior.shortLabel} · {session.autoNudgeDisabled ? 'timers off' : session.pacing} · {session.whisperMode ? 'whisper on' : 'voice ok'}{session.fromCache ? ' · cached' : ''}
           </div>
         </div>
         <div className="flex items-center gap-1.5 shrink-0">
@@ -306,13 +314,13 @@ export const MovieTheaterOverlay: React.FC<MovieTheaterOverlayProps> = ({
           />
           <div className="flex items-center justify-between text-[11px] text-white/65 tabular-nums">
             <span>{formatWatchTimestamp(elapsedSec)}</span>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1.5 flex-wrap justify-center">
               <button
                 type="button"
-                onClick={() => onUpdateSession(seekWatchSession(session, elapsedSec - 60))}
+                onClick={() => onUpdateSession(seekWatchSession(session, elapsedSec - stepSec))}
                 className="px-2 py-1 rounded-lg bg-white/10 hover:bg-white/20 flex items-center gap-1 cursor-pointer"
               >
-                <RotateCcw size={12} /> 1m
+                <RotateCcw size={12} /> {stepLabel}
               </button>
               <button
                 type="button"
@@ -324,10 +332,28 @@ export const MovieTheaterOverlay: React.FC<MovieTheaterOverlayProps> = ({
               </button>
               <button
                 type="button"
-                onClick={() => onUpdateSession(seekWatchSession(session, elapsedSec + 60))}
+                onClick={() => onUpdateSession(seekWatchSession(session, elapsedSec + stepSec))}
                 className="px-2 py-1 rounded-lg bg-white/10 hover:bg-white/20 flex items-center gap-1 cursor-pointer"
               >
-                1m <RotateCw size={12} />
+                {stepLabel} <RotateCw size={12} />
+              </button>
+              {wPreset.introSkipSec && (
+                <button
+                  type="button"
+                  onClick={() => onUpdateSession(seekWatchSession(session, elapsedSec + wPreset.introSkipSec!))}
+                  className="px-2 py-1 rounded-lg bg-purple-500/25 hover:bg-purple-500/35 text-purple-200 text-[10px] font-medium cursor-pointer"
+                >
+                  {wPreset.id === 'anime' ? 'Skip OP' : 'Intro'} +{formatWatchTimestamp(wPreset.introSkipSec)}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => onUpdateSession(skipNextWatchBeat(session, nowMs))}
+                title="Skip next auto-timer beat"
+                aria-label="Skip next auto-timer beat"
+                className="px-2 py-1 rounded-lg bg-white/10 hover:bg-white/20 flex items-center gap-1 text-[10px] cursor-pointer"
+              >
+                <SkipForward size={11} /> Beat
               </button>
             </div>
             <span>{formatWatchTimestamp(session.runtimeSec)}</span>

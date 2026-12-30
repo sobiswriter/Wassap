@@ -1,4 +1,11 @@
-import type { ActiveWatchSession, MovieBeat, SrtCue, WatchPacing } from '../types';
+import type {
+  ActiveWatchSession,
+  MovieBeat,
+  SrtCue,
+  WatchBehavior,
+  WatchMediaType,
+  WatchPacing,
+} from '../types';
 
 export interface WatchPacingConfig {
   id: WatchPacing;
@@ -9,15 +16,239 @@ export interface WatchPacingConfig {
   cooldownSec: number;
 }
 
-export const WATCH_PACING_OPTIONS: WatchPacingConfig[] = [
-  { id: 'manual', label: 'Manual', desc: 'Only replies when you text or snap', idleSec: Infinity, majorBeatIdleSec: Infinity, cooldownSec: Infinity },
-  { id: 'quiet', label: 'Quiet', desc: '1–2 big nudges across a movie', idleSec: 35 * 60, majorBeatIdleSec: 15 * 60, cooldownSec: 28 * 60 },
-  { id: 'normal', label: 'Normal', desc: '3–4 natural reactions if quiet', idleSec: 20 * 60, majorBeatIdleSec: 10 * 60, cooldownSec: 15 * 60 },
-  { id: 'chatty', label: 'Chatty', desc: 'Lively watch-along pings on turns', idleSec: 12 * 60, majorBeatIdleSec: 5 * 60, cooldownSec: 8 * 60 },
+export interface WatchMediaPreset {
+  id: WatchMediaType;
+  label: string;
+  shortLabel: string;
+  defaultRuntimeMin: number;
+  skipStepSec: number;
+  introSkipSec?: number;
+  toleranceSec: number;
+  defaultIncludePrior: boolean;
+  placeholderTitle: string;
+  placeholderEpisode: string;
+  pacing: Record<WatchPacing, { idleSec: number; majorBeatIdleSec: number; cooldownSec: number }>;
+}
+
+export const WATCH_MEDIA_PRESETS: WatchMediaPreset[] = [
+  {
+    id: 'movie',
+    label: 'Movie',
+    shortLabel: 'Movie',
+    defaultRuntimeMin: 120,
+    skipStepSec: 60,
+    toleranceSec: 150,
+    defaultIncludePrior: false,
+    placeholderTitle: 'e.g. Interstellar, Dune, Your Name...',
+    placeholderEpisode: 'e.g. Director Cut',
+    pacing: {
+      manual: { idleSec: Infinity, majorBeatIdleSec: Infinity, cooldownSec: Infinity },
+      quiet: { idleSec: 35 * 60, majorBeatIdleSec: 15 * 60, cooldownSec: 28 * 60 },
+      normal: { idleSec: 20 * 60, majorBeatIdleSec: 10 * 60, cooldownSec: 15 * 60 },
+      chatty: { idleSec: 12 * 60, majorBeatIdleSec: 5 * 60, cooldownSec: 8 * 60 },
+    },
+  },
+  {
+    id: 'web-series',
+    label: 'Web Series',
+    shortLabel: 'Series',
+    defaultRuntimeMin: 48,
+    skipStepSec: 30,
+    introSkipSec: 60,
+    toleranceSec: 90,
+    defaultIncludePrior: true,
+    placeholderTitle: 'e.g. Severance, Dark, Breaking Bad...',
+    placeholderEpisode: 'e.g. S2E3',
+    pacing: {
+      manual: { idleSec: Infinity, majorBeatIdleSec: Infinity, cooldownSec: Infinity },
+      quiet: { idleSec: 16 * 60, majorBeatIdleSec: 8 * 60, cooldownSec: 14 * 60 },
+      normal: { idleSec: 10 * 60, majorBeatIdleSec: 5 * 60, cooldownSec: 8 * 60 },
+      chatty: { idleSec: 6 * 60, majorBeatIdleSec: 2.5 * 60, cooldownSec: 4.5 * 60 },
+    },
+  },
+  {
+    id: 'anime',
+    label: 'Anime Ep',
+    shortLabel: 'Anime',
+    defaultRuntimeMin: 24,
+    skipStepSec: 30,
+    introSkipSec: 90, // standard 1:30 OP/ED skip
+    toleranceSec: 60,
+    defaultIncludePrior: true,
+    placeholderTitle: 'e.g. Attack on Titan, Frieren, JJK...',
+    placeholderEpisode: 'e.g. S2E5',
+    pacing: {
+      manual: { idleSec: Infinity, majorBeatIdleSec: Infinity, cooldownSec: Infinity },
+      quiet: { idleSec: 10 * 60, majorBeatIdleSec: 5 * 60, cooldownSec: 8 * 60 },
+      normal: { idleSec: 6 * 60, majorBeatIdleSec: 3 * 60, cooldownSec: 5 * 60 },
+      chatty: { idleSec: 3.5 * 60, majorBeatIdleSec: 1.5 * 60, cooldownSec: 2.5 * 60 },
+    },
+  },
+  {
+    id: 'custom',
+    label: 'Custom',
+    shortLabel: 'Custom',
+    defaultRuntimeMin: 60,
+    skipStepSec: 30,
+    toleranceSec: 90,
+    defaultIncludePrior: false,
+    placeholderTitle: 'e.g. Documentary, OVA, Special...',
+    placeholderEpisode: 'e.g. Part 1',
+    pacing: {
+      manual: { idleSec: Infinity, majorBeatIdleSec: Infinity, cooldownSec: Infinity },
+      quiet: { idleSec: 20 * 60, majorBeatIdleSec: 10 * 60, cooldownSec: 16 * 60 },
+      normal: { idleSec: 12 * 60, majorBeatIdleSec: 6 * 60, cooldownSec: 9 * 60 },
+      chatty: { idleSec: 6 * 60, majorBeatIdleSec: 3 * 60, cooldownSec: 5 * 60 },
+    },
+  },
 ];
 
-export const getWatchPacingConfig = (pacing: WatchPacing): WatchPacingConfig =>
-  WATCH_PACING_OPTIONS.find((p) => p.id === pacing) || WATCH_PACING_OPTIONS[2];
+export const getWatchMediaPreset = (mediaType?: WatchMediaType): WatchMediaPreset =>
+  WATCH_MEDIA_PRESETS.find((m) => m.id === mediaType) || WATCH_MEDIA_PRESETS[0];
+
+export interface WatchBehaviorOption {
+  id: WatchBehavior;
+  label: string;
+  shortLabel: string;
+  desc: string;
+}
+
+export const WATCH_BEHAVIOR_OPTIONS: WatchBehaviorOption[] = [
+  {
+    id: 'blind',
+    label: 'Watching Blind',
+    shortLabel: 'Blind',
+    desc: 'Acts like a first-time watch too — zero spoilers beyond current timestamp',
+  },
+  {
+    id: 'rewatch',
+    label: 'Rewatching With You',
+    shortLabel: 'Rewatch',
+    desc: 'Already seen it — drops playful mini-teases, fixes misunderstandings & hypes moments',
+  },
+  {
+    id: 'analyst',
+    label: 'Deep Discussion',
+    shortLabel: 'Discuss',
+    desc: 'Ready for lore, themes, foreshadowing & full breakdowns whenever you ask',
+  },
+];
+
+export const getWatchBehaviorOption = (behavior?: WatchBehavior): WatchBehaviorOption =>
+  WATCH_BEHAVIOR_OPTIONS.find((b) => b.id === behavior) || WATCH_BEHAVIOR_OPTIONS[0];
+
+export const WATCH_PACING_OPTIONS: WatchPacingConfig[] = [
+  { id: 'manual', label: 'Manual', desc: 'Only replies when you text or snap', idleSec: Infinity, majorBeatIdleSec: Infinity, cooldownSec: Infinity },
+  { id: 'quiet', label: 'Quiet', desc: '1–2 big nudges across the watch', idleSec: 35 * 60, majorBeatIdleSec: 15 * 60, cooldownSec: 28 * 60 },
+  { id: 'normal', label: 'Normal', desc: 'Natural reactions when quiet', idleSec: 20 * 60, majorBeatIdleSec: 10 * 60, cooldownSec: 15 * 60 },
+  { id: 'chatty', label: 'Chatty', desc: 'Lively pings on key turns', idleSec: 12 * 60, majorBeatIdleSec: 5 * 60, cooldownSec: 8 * 60 },
+];
+
+export const getWatchPacingConfig = (
+  pacing: WatchPacing,
+  mediaType?: WatchMediaType,
+  overrides?: { customIdleMin?: number; customCooldownMin?: number }
+): WatchPacingConfig => {
+  const base = WATCH_PACING_OPTIONS.find((p) => p.id === pacing) || WATCH_PACING_OPTIONS[2];
+  const presetTiming = getWatchMediaPreset(mediaType).pacing[pacing] || base;
+  const idleOverride =
+    typeof overrides?.customIdleMin === 'number' && Number.isFinite(overrides.customIdleMin) && overrides.customIdleMin > 0
+      ? Math.max(30, Math.min(180 * 60, Math.round(overrides.customIdleMin * 60)))
+      : null;
+  const cooldownOverride =
+    typeof overrides?.customCooldownMin === 'number' && Number.isFinite(overrides.customCooldownMin) && overrides.customCooldownMin > 0
+      ? Math.max(30, Math.min(180 * 60, Math.round(overrides.customCooldownMin * 60)))
+      : null;
+  return {
+    ...base,
+    idleSec: idleOverride ?? presetTiming.idleSec,
+    majorBeatIdleSec: idleOverride ? Math.max(30, Math.round(idleOverride * 0.65)) : presetTiming.majorBeatIdleSec,
+    cooldownSec: cooldownOverride ?? presetTiming.cooldownSec,
+  };
+};
+
+// Temporary client-side watch dossier cache (prevents repeating grounded search during playback or replays)
+export const WATCH_CACHE_STORAGE_KEY = 'wassap_watch_cache_v1';
+export const WATCH_CACHE_TTL_MS = 14 * 24 * 60 * 60 * 1000; // 14 days
+export const WATCH_CACHE_MAX_ENTRIES = 25;
+
+export interface WatchBeatSheetResult {
+  runtimeSec: number;
+  mediaType?: WatchMediaType;
+  beats: MovieBeat[];
+  seriesPriorSummary?: string;
+  aftermathSummary?: string;
+  grounded: boolean;
+  fromCache?: boolean;
+  cacheKey?: string;
+  fetchedAt?: string;
+}
+
+interface WatchCacheRecord {
+  key: string;
+  savedAtMs: number;
+  data: WatchBeatSheetResult;
+}
+
+export function buildWatchCacheKey(input: {
+  title: string;
+  episode?: string;
+  mediaType?: WatchMediaType;
+}): string {
+  const norm = (s?: string) => String(s || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  return [
+    input.mediaType || 'movie',
+    norm(input.title),
+    norm(input.episode),
+  ].join('|');
+}
+
+function readAllWatchCache(nowMs = Date.now()): WatchCacheRecord[] {
+  if (typeof localStorage === 'undefined') return [];
+  try {
+    const raw = localStorage.getItem(WATCH_CACHE_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((r: any) => r && typeof r.key === 'string' && typeof r.savedAtMs === 'number' && r.data && Array.isArray(r.data.beats))
+      .filter((r: WatchCacheRecord) => nowMs - r.savedAtMs < WATCH_CACHE_TTL_MS);
+  } catch {
+    return [];
+  }
+}
+
+export function readWatchCache(key: string, nowMs = Date.now()): WatchBeatSheetResult | null {
+  if (!key) return null;
+  const records = readAllWatchCache(nowMs);
+  const hit = records.find((r) => r.key === key);
+  if (!hit) return null;
+  return { ...hit.data, fromCache: true, cacheKey: key };
+}
+
+export function writeWatchCache(key: string, data: WatchBeatSheetResult, nowMs = Date.now()): void {
+  if (!key || typeof localStorage === 'undefined') return;
+  try {
+    const others = readAllWatchCache(nowMs).filter((r) => r.key !== key);
+    const next: WatchCacheRecord[] = [
+      {
+        key,
+        savedAtMs: nowMs,
+        data: { ...data, fromCache: false, cacheKey: key, fetchedAt: data.fetchedAt || new Date(nowMs).toISOString() },
+      },
+      ...others,
+    ].slice(0, WATCH_CACHE_MAX_ENTRIES);
+    localStorage.setItem(WATCH_CACHE_STORAGE_KEY, JSON.stringify(next));
+  } catch {}
+}
+
+export function deleteWatchCacheEntry(key: string): void {
+  if (!key || typeof localStorage === 'undefined') return;
+  try {
+    const next = readAllWatchCache().filter((r) => r.key !== key);
+    localStorage.setItem(WATCH_CACHE_STORAGE_KEY, JSON.stringify(next));
+  } catch {}
+}
 
 export function formatWatchTimestamp(totalSec: number): string {
   const safe = Math.max(0, Math.floor(Number.isFinite(totalSec) ? totalSec : 0));
@@ -73,6 +304,29 @@ export function seekWatchSession(session: ActiveWatchSession, nextSec: number, n
   };
 }
 
+export function skipNextWatchBeat(session: ActiveWatchSession, nowMs = Date.now()): ActiveWatchSession {
+  const elapsed = getWatchElapsedSec(session, nowMs);
+  const next = (session.beats || [])
+    .filter((b) => !b.skipped && !b.triggered && b.atSec <= elapsed + 90)
+    .sort((a, b) => a.atSec - b.atSec)[0];
+  if (!next) {
+    const upcoming = (session.beats || [])
+      .filter((b) => !b.skipped && !b.triggered)
+      .sort((a, b) => a.atSec - b.atSec)[0];
+    if (!upcoming) return session;
+    return {
+      ...session,
+      beats: session.beats.map((b) => (b.id === upcoming.id ? { ...b, skipped: true } : b)),
+      updatedAt: new Date(nowMs).toISOString(),
+    };
+  }
+  return {
+    ...session,
+    beats: session.beats.map((b) => (b.id === next.id ? { ...b, skipped: true } : b)),
+    updatedAt: new Date(nowMs).toISOString(),
+  };
+}
+
 export function parseSrtTimestampSec(raw: string): number {
   const m = String(raw || '').trim().match(/^(\d{1,2}):(\d{2}):(\d{2})[,.](\d{1,3})$/);
   if (!m) return 0;
@@ -117,30 +371,70 @@ export function getUnlockedBeats(beats: MovieBeat[], currentSec: number): MovieB
   return (beats || []).filter((b) => b.atSec <= currentSec).sort((a, b) => a.atSec - b.atSec);
 }
 
-export function buildFallbackMovieBeatSheet(title: string, runtimeMin = 120): { runtimeSec: number; beats: MovieBeat[]; grounded: boolean } {
-  const safeMin = Math.max(20, Math.min(300, Math.round(runtimeMin)));
+/** Assigns contiguous endSec ranges so episode context is cleanly time-stacked. */
+export function stackBeatRanges(beats: MovieBeat[], runtimeSec: number): MovieBeat[] {
+  const sorted = [...(beats || [])].sort((a, b) => a.atSec - b.atSec);
+  return sorted.map((beat, idx) => {
+    const nextStart = sorted[idx + 1]?.atSec ?? runtimeSec;
+    const computedEnd = Math.max(beat.atSec + 30, Math.min(runtimeSec, nextStart));
+    return {
+      ...beat,
+      endSec: typeof beat.endSec === 'number' && Number.isFinite(beat.endSec) && beat.endSec > beat.atSec
+        ? Math.min(runtimeSec, Math.floor(beat.endSec))
+        : computedEnd,
+    };
+  });
+}
+
+export function buildFallbackMovieBeatSheet(
+  title: string,
+  runtimeMin?: number,
+  mediaType: WatchMediaType = 'movie'
+): WatchBeatSheetResult {
+  const preset = getWatchMediaPreset(mediaType);
+  const safeMin = Math.max(5, Math.min(360, Math.round(runtimeMin || preset.defaultRuntimeMin)));
   const runtimeSec = safeMin * 60;
-  const cleanTitle = title.trim().slice(0, 80) || 'this movie';
+  const cleanTitle = title.trim().slice(0, 80) || 'this watch';
   const at = (pct: number) => Math.round(runtimeSec * pct);
+
+  const rawBeats: MovieBeat[] = mediaType === 'anime'
+    ? [
+        { id: 'b1', atSec: at(0.06), label: 'Opening / Cold open', mood: 'curious', spoilerSafeCue: `Early setup & OP window for ${cleanTitle}.`, reactionHint: 'React softly to the OP or cold open tone.', importance: 1 },
+        { id: 'b2', atSec: at(0.24), label: 'First scene', mood: 'intrigued', spoilerSafeCue: 'Episode conflict and character setup are underway.', reactionHint: 'Comment on what this episode is setting up.', importance: 2 },
+        { id: 'b3', atSec: at(0.48), label: 'Mid-episode eyecatch', mood: 'surprised', spoilerSafeCue: `Around halfway through ${cleanTitle} — shifting into part B.`, reactionHint: 'React to how part A just wrapped up.', importance: 2 },
+        { id: 'b4', atSec: at(0.75), label: 'Climax peak', mood: 'gasped', spoilerSafeCue: 'High-stakes confrontation or reveal happening around now.', reactionHint: 'React with genuine hype or tension.', importance: 3 },
+        { id: 'b5', atSec: at(0.92), label: 'Ending / Post-ED', mood: 'smiling', spoilerSafeCue: `${cleanTitle} is wrapping up with ED or preview.`, reactionHint: 'Share a warm closing thought or tease the next episode.', importance: 2 },
+      ]
+    : mediaType === 'web-series'
+      ? [
+          { id: 'b1', atSec: at(0.06), label: 'Cold open', mood: 'curious', spoilerSafeCue: `Cold open and theme window of ${cleanTitle}.`, reactionHint: 'Comment on the opening tone.', importance: 1 },
+          { id: 'b2', atSec: at(0.25), label: 'Act one hook', mood: 'intrigued', spoilerSafeCue: 'Main episode thread is moving forward.', reactionHint: 'React naturally to the premise shift.', importance: 2 },
+          { id: 'b3', atSec: at(0.50), label: 'Mid-episode turn', mood: 'surprised', spoilerSafeCue: `Halfway through ${cleanTitle} — stakes just tilted.`, reactionHint: 'Ask casually if they caught that detail.', importance: 3 },
+          { id: 'b4', atSec: at(0.76), label: 'Escalation', mood: 'nervous', spoilerSafeCue: 'Heading into the big ending beat.', reactionHint: 'Drop a tense whisper.', importance: 2 },
+          { id: 'b5', atSec: at(0.94), label: 'Cliffhanger / Credits', mood: 'gasped', spoilerSafeCue: `${cleanTitle} is hitting its final beat.`, reactionHint: 'React to how the episode ends.', importance: 3 },
+        ]
+      : [
+          { id: 'b1', atSec: at(0.08), label: 'Opening vibe', mood: 'curious', spoilerSafeCue: `Early setup of ${cleanTitle} is underway.`, reactionHint: 'Comment softly on the opening tone or visuals.', importance: 1 },
+          { id: 'b2', atSec: at(0.24), label: 'First hook', mood: 'intrigued', spoilerSafeCue: 'The main conflict or premise has kicked in.', reactionHint: 'React naturally to how the plot just started moving.', importance: 2 },
+          { id: 'b3', atSec: at(0.48), label: 'Midpoint turn', mood: 'surprised', spoilerSafeCue: `Around halfway through ${cleanTitle} — stakes just shifted.`, reactionHint: 'Ask casually if they caught how the tone just changed.', importance: 3 },
+          { id: 'b4', atSec: at(0.72), label: 'Tension builds', mood: 'nervous', spoilerSafeCue: 'Heading into the tense final stretch.', reactionHint: 'Whisper a nervous or hyped reaction without guessing spoilers.', importance: 2 },
+          { id: 'b5', atSec: at(0.88), label: 'Big climax', mood: 'gasped', spoilerSafeCue: 'Major climax sequence happening around now.', reactionHint: 'React with genuine excitement or disbelief right beside them.', importance: 3 },
+          { id: 'b6', atSec: at(0.97), label: 'Ending credits', mood: 'smiling', spoilerSafeCue: `${cleanTitle} is wrapping up.`, reactionHint: 'Offer a warm debrief thought once credits hit.', importance: 2 },
+        ];
+
   return {
     runtimeSec,
+    mediaType,
     grounded: false,
-    beats: [
-      { id: 'b1', atSec: at(0.08), label: 'Opening vibe', mood: 'curious', spoilerSafeCue: `Early setup of ${cleanTitle} is underway.`, reactionHint: 'Comment softly on the opening tone or visuals.', importance: 1 },
-      { id: 'b2', atSec: at(0.24), label: 'First hook', mood: 'intrigued', spoilerSafeCue: 'The main conflict or premise has kicked in.', reactionHint: 'React naturally to how the plot just started moving.', importance: 2 },
-      { id: 'b3', atSec: at(0.48), label: 'Midpoint turn', mood: 'surprised', spoilerSafeCue: `Around halfway through ${cleanTitle} — stakes just shifted.`, reactionHint: 'Ask casually if they caught how the tone just changed.', importance: 3 },
-      { id: 'b4', atSec: at(0.72), label: 'Tension builds', mood: 'nervous', spoilerSafeCue: 'Heading into the tense final stretch.', reactionHint: 'Whisper a nervous or hyped reaction without guessing spoilers.', importance: 2 },
-      { id: 'b5', atSec: at(0.88), label: 'Big climax', mood: 'gasped', spoilerSafeCue: 'Major climax sequence happening around now.', reactionHint: 'React with genuine excitement or disbelief right beside them.', importance: 3 },
-      { id: 'b6', atSec: at(0.97), label: 'Ending credits', mood: 'smiling', spoilerSafeCue: `${cleanTitle} is wrapping up.`, reactionHint: 'Offer a warm debrief thought once credits hit.', importance: 2 },
-    ],
+    beats: stackBeatRanges(rawBeats, runtimeSec),
   };
 }
 
 export function parseMovieBeatSheetJson(
   rawText: string,
-  fallback: { runtimeSec: number; beats: MovieBeat[]; grounded: boolean },
+  fallback: WatchBeatSheetResult,
   grounded = false
-): { runtimeSec: number; beats: MovieBeat[]; grounded: boolean } {
+): WatchBeatSheetResult {
   const text = String(rawText || '').trim();
   if (!text) return fallback;
   const fenced = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
@@ -153,7 +447,7 @@ export function parseMovieBeatSheetJson(
     const parsed = JSON.parse(candidate.slice(first, last + 1));
     if (!parsed || typeof parsed !== 'object') return fallback;
     const rawRuntime = Number((parsed as any).runtimeSec || (Number((parsed as any).runtimeMin) || 0) * 60);
-    const runtimeSec = Number.isFinite(rawRuntime) && rawRuntime >= 600 && rawRuntime <= 18000
+    const runtimeSec = Number.isFinite(rawRuntime) && rawRuntime >= 300 && rawRuntime <= 21600
       ? Math.floor(rawRuntime)
       : fallback.runtimeSec;
     const rawBeats = Array.isArray((parsed as any).beats) ? (parsed as any).beats : [];
@@ -164,14 +458,21 @@ export function parseMovieBeatSheetJson(
         const label = clean(b?.label, 48);
         const cue = clean(b?.spoilerSafeCue, 180);
         if (atSec < 0 || !label || !cue) return null;
+        const endSecRaw = Number(b?.endSec);
+        const endSec = Number.isFinite(endSecRaw) && endSecRaw > atSec
+          ? Math.min(runtimeSec, Math.floor(endSecRaw))
+          : undefined;
+        const details = clean(b?.details, 260) || undefined;
         const imp = Number(b?.importance);
         const importance: 1 | 2 | 3 = imp >= 3 ? 3 : imp === 2 ? 2 : 1;
         return {
           id: `beat_${i}_${atSec}`,
           atSec,
+          ...(endSec ? { endSec } : {}),
           label,
           mood: clean(b?.mood, 24) || 'watching closely',
           spoilerSafeCue: cue,
+          ...(details ? { details } : {}),
           reactionHint: clean(b?.reactionHint, 160) || 'React warmly as if watching together.',
           importance,
         } satisfies MovieBeat;
@@ -180,7 +481,16 @@ export function parseMovieBeatSheetJson(
       .sort((a: MovieBeat, b: MovieBeat) => a.atSec - b.atSec)
       .slice(0, 14);
     if (beats.length < 2) return fallback;
-    return { runtimeSec, beats, grounded };
+    const seriesPriorSummary = clean((parsed as any).seriesPriorSummary, 460) || undefined;
+    const aftermathSummary = clean((parsed as any).aftermathSummary, 420) || undefined;
+    return {
+      runtimeSec,
+      mediaType: fallback.mediaType,
+      beats: stackBeatRanges(beats, runtimeSec),
+      ...(seriesPriorSummary ? { seriesPriorSummary } : {}),
+      ...(aftermathSummary ? { aftermathSummary } : {}),
+      grounded,
+    };
   } catch {
     return fallback;
   }
@@ -189,32 +499,72 @@ export function parseMovieBeatSheetJson(
 export function createWatchSession(input: {
   title: string;
   episode?: string;
+  mediaType?: WatchMediaType;
+  behavior?: WatchBehavior;
   startSec?: number;
+  runtimeMin?: number;
   pacing: WatchPacing;
+  autoNudgeDisabled?: boolean;
+  customIdleMin?: number;
+  customCooldownMin?: number;
   whisperMode: boolean;
-  beatSheet?: { runtimeSec: number; beats: MovieBeat[]; grounded: boolean };
+  includePriorContext?: boolean;
+  priorContextNote?: string;
+  includeAfterContext?: boolean;
+  afterContextNote?: string;
+  beatSheet?: WatchBeatSheetResult;
   srtCues?: SrtCue[];
 }): ActiveWatchSession {
   const nowMs = Date.now();
-  const sheet = input.beatSheet || buildFallbackMovieBeatSheet(input.title);
-  const startSec = Math.max(0, Math.min(sheet.runtimeSec, Math.floor(input.startSec || 0)));
+  const mediaType = input.mediaType || input.beatSheet?.mediaType || 'movie';
+  const preset = getWatchMediaPreset(mediaType);
+  const sheet = input.beatSheet || buildFallbackMovieBeatSheet(input.title, input.runtimeMin, mediaType);
+  const effectiveRuntimeSec =
+    typeof input.runtimeMin === 'number' && Number.isFinite(input.runtimeMin) && input.runtimeMin >= 5
+      ? Math.min(21600, Math.round(input.runtimeMin * 60))
+      : sheet.runtimeSec;
+  const startSec = Math.max(0, Math.min(effectiveRuntimeSec, Math.floor(input.startSec || 0)));
   // Any beat already far behind the chosen resume timestamp starts marked triggered so we don't spam immediately.
-  const beats = sheet.beats.map((b) => ({
+  const beats = stackBeatRanges(sheet.beats, effectiveRuntimeSec).map((b) => ({
     ...b,
-    triggered: b.atSec < startSec - 60 ? true : false,
+    triggered: b.atSec < startSec - Math.min(60, preset.skipStepSec) ? true : Boolean(b.triggered),
   }));
+  const behavior: WatchBehavior = input.behavior || 'blind';
+  const includePriorContext = input.includePriorContext ?? preset.defaultIncludePrior;
+  const includeAfterContext = input.includeAfterContext ?? (behavior === 'rewatch');
+
   return {
     id: `watch_${nowMs.toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
     title: input.title.trim().slice(0, 90),
     episode: input.episode?.trim().slice(0, 50) || undefined,
+    mediaType,
+    behavior,
     startedAt: new Date(nowMs).toISOString(),
     baseElapsedSec: startSec,
     running: true,
     lastResumedAtMs: nowMs,
-    runtimeSec: sheet.runtimeSec,
+    runtimeSec: effectiveRuntimeSec,
     pacing: input.pacing,
+    autoNudgeDisabled: Boolean(input.autoNudgeDisabled),
+    customIdleMin:
+      typeof input.customIdleMin === 'number' && Number.isFinite(input.customIdleMin) && input.customIdleMin > 0
+        ? Math.min(180, Math.max(0.5, Math.round(input.customIdleMin * 10) / 10))
+        : undefined,
+    customCooldownMin:
+      typeof input.customCooldownMin === 'number' && Number.isFinite(input.customCooldownMin) && input.customCooldownMin > 0
+        ? Math.min(180, Math.max(0.5, Math.round(input.customCooldownMin * 10) / 10))
+        : undefined,
     whisperMode: input.whisperMode,
+    includePriorContext,
+    priorContextNote: input.priorContextNote?.trim().slice(0, 320) || undefined,
+    seriesPriorSummary: sheet.seriesPriorSummary,
+    includeAfterContext,
+    afterContextNote: input.afterContextNote?.trim().slice(0, 320) || undefined,
+    aftermathSummary: sheet.aftermathSummary,
     grounded: Boolean(sheet.grounded),
+    fromCache: Boolean(sheet.fromCache),
+    cacheKey: sheet.cacheKey,
+    fetchedAt: sheet.fetchedAt,
     beats,
     srtCues: input.srtCues && input.srtCues.length > 0 ? input.srtCues.slice(0, 3000) : undefined,
     lastMood: 'watching closely',
@@ -227,28 +577,69 @@ export function buildWatchContextPrompt(
   nowMs = Date.now()
 ): string | undefined {
   if (!session) return undefined;
+  const mediaType = session.mediaType || 'movie';
+  const preset = getWatchMediaPreset(mediaType);
+  const behavior: WatchBehavior = session.behavior || 'blind';
   const elapsed = getWatchElapsedSec(session, nowMs);
   const unlocked = getUnlockedBeats(session.beats, elapsed);
   const latestBeat = unlocked[unlocked.length - 1];
+  const earlierBeats = unlocked.slice(0, -1).slice(-5);
   const recentSrt = getRecentSrtWindow(session.srtCues, elapsed, 45);
   const titleLabel = session.episode ? `${session.title} (${session.episode})` : session.title;
+  const allowAfterContext = Boolean(session.includeAfterContext) && behavior !== 'blind';
 
   const lines: string[] = [
-    `[MOVIE WATCH MODE — SHARED VIEWING]`,
+    `[${preset.label.toUpperCase()} WATCH MODE — SHARED VIEWING | ${getWatchBehaviorOption(behavior).label.toUpperCase()}]`,
     `Watching together: ${titleLabel} | Timestamp: ${formatWatchTimestamp(elapsed)} / ${formatWatchTimestamp(session.runtimeSec)} (${session.running ? 'playing' : 'paused'})`,
   ];
-  if (latestBeat) {
-    lines.push(`Current unlocked moment (${formatWatchTimestamp(latestBeat.atSec)} — ${latestBeat.label}): ${latestBeat.spoilerSafeCue}`);
+
+  if (session.includePriorContext && (session.seriesPriorSummary || session.priorContextNote)) {
+    const parts = [session.seriesPriorSummary, session.priorContextNote].filter(Boolean).join(' ');
+    lines.push(`Prior context (before this episode/movie): ${parts.slice(0, 480)}`);
   }
+
+  if (earlierBeats.length > 0) {
+    const digest = earlierBeats
+      .map((b) => `${formatWatchTimestamp(b.atSec)} ${b.label}: ${b.spoilerSafeCue}`)
+      .join(' | ');
+    lines.push(`Happened earlier in this watch (stacked so we stay on the same page): ${digest.slice(0, 520)}`);
+  }
+
+  if (latestBeat) {
+    const endLabel = latestBeat.endSec ? `–${formatWatchTimestamp(latestBeat.endSec)}` : '';
+    const detail = latestBeat.details ? ` (${latestBeat.details})` : '';
+    lines.push(
+      `Current time window (${formatWatchTimestamp(latestBeat.atSec)}${endLabel} — ${latestBeat.label}): ${latestBeat.spoilerSafeCue}${detail}`
+    );
+  }
+
   if (recentSrt.length > 0) {
     lines.push(`Recent dialogue (last ~45s): ${recentSrt.map((c) => c.text).join(' ')}`);
   }
-  if (session.whisperMode) {
-    lines.push(`Whisper mode ON: keep replies short, quiet, cozy, like whispering on the couch.`);
+
+  if (allowAfterContext && (session.aftermathSummary || session.afterContextNote)) {
+    const parts = [session.aftermathSummary, session.afterContextNote].filter(Boolean).join(' ');
+    lines.push(`Rewatch/After-hand arc knowledge (for teasing hooks, clearing confusion & deep talk ONLY): ${parts.slice(0, 450)}`);
   }
-  lines.push(
-    `CRITICAL SPOILER-FREE RULE: NEVER reveal, hint at, or reference anything occurring AFTER ${formatWatchTimestamp(elapsed)}. React naturally as if sitting right beside the user watching in real time.`
-  );
+
+  if (session.whisperMode) {
+    lines.push(`Whisper mode ON: keep replies short, quiet, cozy, like whispering together.`);
+  }
+
+  if (behavior === 'blind') {
+    lines.push(
+      `BEHAVIOR — WATCHING BLIND: Act like this is your first time watching too — react with genuine curiosity, guesses, and surprise. CRITICAL SPOILER-FREE RULE: NEVER reveal, hint at, or reference anything occurring AFTER ${formatWatchTimestamp(elapsed)}.`
+    );
+  } else if (behavior === 'rewatch') {
+    lines.push(
+      `BEHAVIOR — REWATCHING WITH FAVORITE PERSON: You have already watched this and love watching them experience it. Stay anchored at ${formatWatchTimestamp(elapsed)}! Keep them hooked with playful, vague mini-teases when something big is coming without bluntly dumping major twists unless they ask. Gently clarify details if they misunderstand something, and happily dive into a full discussion if they ask.`
+    );
+  } else {
+    lines.push(
+      `BEHAVIOR — DEEP DISCUSSION: Be ready to unpack themes, foreshadowing, lore, character arcs, and sequel callbacks whenever they ask, while keeping casual check-ins natural.${allowAfterContext ? ' Full-arc context is allowed when invited.' : ` Do NOT spoil events past ${formatWatchTimestamp(elapsed)}.`}`
+    );
+  }
+
   return lines.join('\n');
 }
 
@@ -259,11 +650,17 @@ export function evaluateWatchNudgeEligibility(input: {
 }): { beat: MovieBeat; promptContext: string } | null {
   const { session, lastUserMessageAtMs } = input;
   const nowMs = input.nowMs ?? Date.now();
-  if (!session || !session.running || session.pacing === 'manual') return null;
+  if (!session || !session.running || session.autoNudgeDisabled || session.pacing === 'manual') return null;
 
-  const cfg = getWatchPacingConfig(session.pacing);
+  const mediaType = session.mediaType || 'movie';
+  const preset = getWatchMediaPreset(mediaType);
+  const cfg = getWatchPacingConfig(session.pacing, mediaType, {
+    customIdleMin: session.customIdleMin,
+    customCooldownMin: session.customCooldownMin,
+  });
   const elapsed = getWatchElapsedSec(session, nowMs);
-  if (elapsed < 120 || elapsed > session.runtimeSec + 300) return null;
+  const minElapsed = mediaType === 'anime' ? 60 : 120;
+  if (elapsed < minElapsed || elapsed > session.runtimeSec + 300) return null;
 
   const idleSec = Math.max(0, (nowMs - (lastUserMessageAtMs || 0)) / 1000);
   if (session.lastNudgeAtMs) {
@@ -271,10 +668,11 @@ export function evaluateWatchNudgeEligibility(input: {
     if (sinceLast < cfg.cooldownSec) return null;
   }
 
-  // Pick the highest-importance untriggered beat already passed
+  // Pick the highest-importance untriggered, unskipped beat already passed
+  const maxStaleSec = mediaType === 'anime' ? 8 * 60 : mediaType === 'web-series' ? 14 * 60 : 25 * 60;
   const candidates = (session.beats || [])
-    .filter((b) => !b.triggered && b.atSec <= elapsed)
-    .filter((b) => (session.pacing === 'quiet' ? true : elapsed - b.atSec <= 25 * 60))
+    .filter((b) => !b.triggered && !b.skipped && b.atSec <= elapsed)
+    .filter((b) => (session.pacing === 'quiet' ? true : elapsed - b.atSec <= maxStaleSec))
     .sort((a, b) => (b.importance - a.importance) || (b.atSec - a.atSec));
 
   const best = candidates[0];
@@ -283,13 +681,21 @@ export function evaluateWatchNudgeEligibility(input: {
   const requiredIdle = best.importance >= 2 ? cfg.majorBeatIdleSec : cfg.idleSec;
   if (idleSec < requiredIdle) return null;
 
+  const behavior: WatchBehavior = session.behavior || 'blind';
   const titleLabel = session.episode ? `${session.title} (${session.episode})` : session.title;
+  const toneLine =
+    behavior === 'rewatch'
+      ? `You already watched this — drop a playful, hook-y 1-line mini-tease or check if they caught that moment (don't dump full twists).`
+      : behavior === 'analyst'
+        ? `Drop one crisp, intriguing observation or question about that moment (1–2 short lines).`
+        : `Act blind / first-time too — send ONE super short natural reaction (1 line, like "wait did you just see that??"). NEVER spoil anything after ${formatWatchTimestamp(elapsed)}.`;
+
   const promptContext = [
-    `[MOVIE WATCH NUDGE]`,
-    `You and the user are watching "${titleLabel}" right beside each other (currently at ${formatWatchTimestamp(elapsed)}). The user has been quietly absorbed in the movie for ~${Math.max(1, Math.round(idleSec / 60))} minutes.`,
+    `[${preset.label.toUpperCase()} WATCH NUDGE | ${getWatchBehaviorOption(behavior).label.toUpperCase()}]`,
+    `You and the user are watching "${titleLabel}" right beside each other (currently at ${formatWatchTimestamp(elapsed)}). The user has been quiet for ~${Math.max(1, Math.round(idleSec / 60))} minutes.`,
     `Moment that just happened (${best.label}): ${best.spoilerSafeCue}`,
     `Hint: ${best.reactionHint}`,
-    `Send ONE super short, natural spontaneous nudge (1 line, WhatsApp-style, like "wait did you just see that??" or "okay no way..."). NEVER spoil anything after ${formatWatchTimestamp(elapsed)}.`,
+    toneLine,
   ].join('\n');
 
   return { beat: best, promptContext };
