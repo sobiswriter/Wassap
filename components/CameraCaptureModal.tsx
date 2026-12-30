@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Camera,
   Check,
@@ -839,7 +840,7 @@ export const CameraCaptureModal: React.FC<CameraCaptureModalProps> = ({
   const activeLookFilter = getCameraLookFilter(prefs.lookId);
   const cssDigitalZoom = hardwareZoomSupported ? 1 : zoom;
 
-  return (
+  const modalContent = (
     <div
       data-modal="curated-camera"
       role="dialog"
@@ -1514,4 +1515,7 @@ export const CameraCaptureModal: React.FC<CameraCaptureModalProps> = ({
       </div>
     </div>
   );
+
+  // Portal to document.body so parent stacking contexts (z-30/z-40 headers, overflow-hidden modals) never clip the camera.
+  return typeof document !== 'undefined' ? createPortal(modalContent, document.body) : modalContent;
 };

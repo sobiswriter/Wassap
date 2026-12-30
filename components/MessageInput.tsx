@@ -8,8 +8,6 @@ import { createVoiceNoteRecorder, formatAudioDuration, supportsSystemAudioCaptur
 import { MAX_UPLOAD_AUDIO_BYTES } from '../utils/longAudio';
 import { triggerHaptic } from '../utils/haptics';
 import { EmojiPickerTray } from './EmojiPickerTray';
-import { CameraCaptureModal } from './CameraCaptureModal';
-import { loadCameraPrefs } from '../utils/curatedCamera';
 
 interface MessageInputProps {
   onSendMessage: (
@@ -70,7 +68,6 @@ export const MessageInput: React.FC<MessageInputProps> = ({ onSendMessage, activ
   const [isRecording, setIsRecording] = useState(false);
   const [recordingDuration, setRecordingDuration] = useState(0);
   const [showEventModal, setShowEventModal] = useState(false);
-  const [showCameraModal, setShowCameraModal] = useState(false);
   const [eventTitle, setEventTitle] = useState('');
   const [eventText, setEventText] = useState('');
   const [eventImage, setEventImage] = useState<FileAttachment | null>(null);
@@ -124,7 +121,6 @@ export const MessageInput: React.FC<MessageInputProps> = ({ onSendMessage, activ
     setStagedAttachment(null);
     setStagedVoiceNote(null);
     setShowEventModal(false);
-    setShowCameraModal(false);
     setEventTitle('');
     setEventText('');
     setEventImage(null);
@@ -1281,29 +1277,6 @@ export const MessageInput: React.FC<MessageInputProps> = ({ onSendMessage, activ
         </div>
       )}
 
-      {/* In-Chat Live Camera Capture Modal */}
-      {showCameraModal && (
-        <CameraCaptureModal
-          chatName={chatName}
-          onAttachPhoto={(attachment) => {
-            setStagedAttachment(attachment);
-            inputRef.current?.focus();
-          }}
-          onSendPhotoNow={(attachment) => {
-            triggerHaptic('send');
-            onSendMessage(text.trim(), attachment, replyingTo || undefined);
-            setText('');
-            setStagedAttachment(null);
-            if (onCancelReply) onCancelReply();
-            if (inputRef.current) {
-              inputRef.current.style.height = 'auto';
-            }
-          }}
-          onFallbackNativeCamera={() => cameraInputRef.current?.click()}
-          onClose={() => setShowCameraModal(false)}
-        />
-      )}
-
       {/* Main Input Bar */}
       <div className="composer-bar bg-transparent px-2 py-2 flex items-end gap-2 relative w-full z-40">
         <input type="file" ref={cameraInputRef} className="hidden" accept="image/*" capture="environment" onChange={(e) => handleFileSelection(e, 'image')} />
@@ -1414,8 +1387,7 @@ export const MessageInput: React.FC<MessageInputProps> = ({ onSendMessage, activ
                     setShowAttachmentMenu(false);
                     setShowEmojiPicker(false);
                     inputRef.current?.blur();
-                    if (loadCameraPrefs().preferNativeCamera) cameraInputRef.current?.click();
-                    else setShowCameraModal(true);
+                    cameraInputRef.current?.click();
                   }}
                   className="icon-button composer-camera transition-colors active:scale-95"
                   title="Camera"
@@ -1480,7 +1452,7 @@ export const MessageInput: React.FC<MessageInputProps> = ({ onSendMessage, activ
               </button>
 
               {/* Camera */}
-              <button type="button" className="flex flex-col items-center gap-1.5 cursor-pointer group rounded-xl py-1 touch-card" onClick={() => { setShowAttachmentMenu(false); if (loadCameraPrefs().preferNativeCamera) cameraInputRef.current?.click(); else setShowCameraModal(true); }}>
+              <button type="button" className="flex flex-col items-center gap-1.5 cursor-pointer group rounded-xl py-1 touch-card" onClick={() => { setShowAttachmentMenu(false); cameraInputRef.current?.click(); }}>
                 <div className="attachment-icon flex items-center justify-center">
                   <Camera size={26} strokeWidth={2} />
                 </div>

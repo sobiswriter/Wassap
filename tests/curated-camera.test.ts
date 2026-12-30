@@ -74,15 +74,20 @@ test('camera prefs handle missing localStorage safely and round-trip valid value
   }
 });
 
-test('CameraCaptureModal preserves audio:false video open and is wired into every photo curation surface', () => {
+test('CameraCaptureModal portals full-screen, preserves audio:false, opens from Home & studios, while chat uses device camera', () => {
   const camSrc = fs.readFileSync('components/CameraCaptureModal.tsx', 'utf8');
   assert.match(camSrc, /audio:\s*false/);
+  assert.match(camSrc, /createPortal\(/);
   assert.match(camSrc, /preferNativeCamera/);
   assert.match(camSrc, /Voice|clap/i);
   assert.match(camSrc, /CAMERA_SHORTCUT_LIST/);
 
+  const msgInputSrc = fs.readFileSync('components/MessageInput.tsx', 'utf8');
+  assert.equal(msgInputSrc.includes('CameraCaptureModal'), false, 'Chats (MessageInput) should open native device camera directly');
+  assert.match(msgInputSrc, /cameraInputRef\.current\?\.click\(\)/);
+
   const targets = [
-    'components/MessageInput.tsx',
+    'components/ChatList.tsx',
     'components/OurHomeModal.tsx',
     'components/PhotoCuratorModal.tsx',
     'components/ProfilePictureModal.tsx',

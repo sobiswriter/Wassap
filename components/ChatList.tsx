@@ -5,6 +5,7 @@ import { Chat, FilterType } from '../types';
 import { compressImage } from '../utils/imageCompressor';
 import { triggerHaptic } from '../utils/haptics';
 import { MemorySyncDot } from './MemorySyncDot';
+import { CameraCaptureModal } from './CameraCaptureModal';
 
 interface ChatListProps {
   chats: Chat[];
@@ -137,6 +138,7 @@ export const ChatList: React.FC<ChatListProps> = ({
   const [showMenu, setShowMenu] = useState(false);
   const [showMobileMenu, setShowMobileMenu] = useState(false);
   const [showScannerModal, setShowScannerModal] = useState(false);
+  const [showCameraModal, setShowCameraModal] = useState(false);
   const [photoToShare, setPhotoToShare] = useState<string | null>(null);
   const [selectedRecipientId, setSelectedRecipientId] = useState<string>(activeChatId || chats[0]?.id || '');
   const [photoCaption, setPhotoCaption] = useState('');
@@ -255,9 +257,10 @@ export const ChatList: React.FC<ChatListProps> = ({
                <ScanLine className="w-6 h-6 stroke-[1.5px]" />
              </button>
              <button
-               onClick={() => cameraInputRef.current?.click()}
+               onClick={() => setShowCameraModal(true)}
                className="icon-button text-primary transition-colors cursor-pointer"
-               title="Camera / Gallery"
+               title="Camera Studio"
+               aria-label="Open Camera Studio"
              >
                <Camera className="w-6 h-6 stroke-[1.5px]" />
              </button>
@@ -516,6 +519,19 @@ export const ChatList: React.FC<ChatListProps> = ({
             </div>
           </div>
         </div>
+      )}
+
+      {showCameraModal && (
+        <CameraCaptureModal
+          title="Camera Studio"
+          onCapture={(dataUrl) => {
+            setPhotoToShare(dataUrl);
+            setSelectedRecipientId(activeChatId || chats[0]?.id || '');
+            setPhotoCaption('');
+          }}
+          onFallbackNativeCamera={() => cameraInputRef.current?.click()}
+          onClose={() => setShowCameraModal(false)}
+        />
       )}
 
     </div>
