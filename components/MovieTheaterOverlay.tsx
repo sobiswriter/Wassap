@@ -20,6 +20,7 @@ import {
   seekWatchSession,
   toggleWatchRunning,
 } from '../utils/movieWatch';
+import { isHardwareShutterKey } from '../utils/curatedCamera';
 
 interface MovieTheaterOverlayProps {
   chat: Chat;
@@ -146,6 +147,23 @@ export const MovieTheaterOverlay: React.FC<MovieTheaterOverlayProps> = ({
     const frame = includeSnap ? captureCurrentFrame() : undefined;
     onSendMessage(text, frame);
   };
+
+  // Volume / hardware camera button snaps the active camera or screen frame in Theater Mode
+  useEffect(() => {
+    if (streamMode === 'none') return;
+    const onShutter = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return;
+      if (!isHardwareShutterKey(event)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.repeat) return;
+      const frame = captureCurrentFrame();
+      if (frame) onSendMessage('Look at this part!', frame);
+    };
+    window.addEventListener('keydown', onShutter, { capture: true });
+    return () => window.removeEventListener('keydown', onShutter, { capture: true });
+  }, [streamMode, onSendMessage]);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();

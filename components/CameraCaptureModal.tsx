@@ -34,6 +34,7 @@ import {
   dataUrlToFile,
   getCameraAspectRatio,
   getCameraLookFilter,
+  isHardwareShutterKey,
   loadCameraPrefs,
   matchesVoiceShutterCue,
   saveCameraPrefs,
@@ -696,8 +697,10 @@ export const CameraCaptureModal: React.FC<CameraCaptureModalProps> = ({
       if (reviewing) return;
 
       const lower = event.key.toLowerCase();
-      if (event.key === ' ' || event.key === 'Enter') {
+      if (isHardwareShutterKey(event) || event.key === ' ' || event.key === 'Enter') {
         event.preventDefault();
+        event.stopPropagation();
+        if (event.repeat) return;
         triggerCapture();
       } else if (lower === 'f') {
         event.preventDefault();
@@ -735,10 +738,10 @@ export const CameraCaptureModal: React.FC<CameraCaptureModalProps> = ({
       else if (showOptions) setShowOptions(false);
       else handleCloseAll();
     };
-    window.addEventListener('keydown', onKey);
+    window.addEventListener('keydown', onKey, { capture: true });
     window.addEventListener('wassap:back', onBack);
     return () => {
-      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('keydown', onKey, { capture: true });
       window.removeEventListener('wassap:back', onBack);
     };
   }, [
@@ -1151,7 +1154,7 @@ export const CameraCaptureModal: React.FC<CameraCaptureModalProps> = ({
               ))}
             </div>
             <p className="text-[10px] text-white/50">
-              Voice cues: say &ldquo;cheese&rdquo;, &ldquo;snap&rdquo;, &ldquo;capture&rdquo;, &ldquo;shoot&rdquo;, &ldquo;click&rdquo;, or &ldquo;photo&rdquo;.
+              Voice cues: say &ldquo;cheese&rdquo;, &ldquo;snap&rdquo;, &ldquo;capture&rdquo;, &ldquo;shoot&rdquo;, &ldquo;click&rdquo;, or &ldquo;photo&rdquo;. Note: mobile browsers may reserve volume keys for system audio; Bluetooth shutter remotes, supported WebViews &amp; the native app trigger capture directly.
             </p>
           </div>
         </div>

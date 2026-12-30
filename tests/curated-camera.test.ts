@@ -6,6 +6,7 @@ import {
   DEFAULT_CAMERA_PREFS,
   computeCenteredCropRect,
   cycleValue,
+  isHardwareShutterKey,
   loadCameraPrefs,
   matchesVoiceShutterCue,
   saveCameraPrefs,
@@ -94,6 +95,19 @@ test('CameraCaptureModal preserves audio:false video open and is wired into ever
   for (const file of targets) {
     const src = fs.readFileSync(file, 'utf8');
     assert.ok(src.includes('CameraCaptureModal'), `Missing CameraCaptureModal wiring in ${file}`);
+  }
+});
+
+test('isHardwareShutterKey recognizes volume and hardware camera keys safely', () => {
+  for (const key of ['AudioVolumeUp', 'AudioVolumeDown', 'VolumeUp', 'VolumeDown', 'Camera']) {
+    assert.equal(isHardwareShutterKey({ key, code: '', keyCode: 0 }), true, `Expected ${key} to trigger shutter`);
+    assert.equal(isHardwareShutterKey({ key: '', code: key, keyCode: 0 }), true, `Expected code ${key} to trigger shutter`);
+  }
+  for (const keyCode of [24, 25, 27, 174, 175]) {
+    assert.equal(isHardwareShutterKey({ key: 'Unidentified', code: '', keyCode }), true, `Expected keyCode ${keyCode} to trigger shutter`);
+  }
+  for (const key of ['a', 'Escape', 'Enter', 'ArrowUp', 'Shift']) {
+    assert.equal(isHardwareShutterKey({ key, code: key, keyCode: 0 }), false, `Did not expect ${key} to trigger shutter`);
   }
 });
 

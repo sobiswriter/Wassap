@@ -174,8 +174,29 @@ export function dataUrlToFile(dataUrl: string, filename = `camera_${Date.now()}.
   return new File([bytes], filename, { type: mimeType });
 }
 
+const HARDWARE_SHUTTER_KEYS = new Set([
+  'AudioVolumeUp',
+  'AudioVolumeDown',
+  'VolumeUp',
+  'VolumeDown',
+  'Camera',
+]);
+
+// Covers standard browsers (174/175) and Android WebView key codes (24=VolUp, 25=VolDown, 27=Camera).
+const HARDWARE_SHUTTER_KEY_CODES = new Set([24, 25, 27, 174, 175]);
+
+export function isHardwareShutterKey(
+  event: Pick<KeyboardEvent, 'key' | 'code' | 'keyCode'>
+): boolean {
+  if (HARDWARE_SHUTTER_KEYS.has(event.key) || HARDWARE_SHUTTER_KEYS.has(event.code)) {
+    return true;
+  }
+  return typeof event.keyCode === 'number' && HARDWARE_SHUTTER_KEY_CODES.has(event.keyCode);
+}
+
 export const CAMERA_SHORTCUT_LIST: Array<{ keys: string; action: string }> = [
   { keys: 'Space / Enter', action: 'Take photo' },
+  { keys: 'Volume Up / Down', action: 'Shutter (where OS allows)' },
   { keys: 'V', action: 'Toggle voice / clap shutter' },
   { keys: 'F / Double-tap', action: 'Flip front & rear camera' },
   { keys: 'T', action: 'Cycle timer (Off / 3 / 5 / 10s)' },
