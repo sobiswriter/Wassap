@@ -2,8 +2,8 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { X, Sparkles, Image as ImageIcon, Compass, Sliders } from 'lucide-react';
 import type { AppSettings, Chat, MemoryBubble, StudioMoment, TripRecord, UserProfile } from '../../types';
 import { getMedia } from '../../utils/storage';
-import { getMessageDateKey } from '../../utils/dates';
-import { MomentsTab, type UnifiedMomentItem } from './MomentsTab';
+import { buildUnifiedMomentsList, type UnifiedMomentItem } from '../../utils/momentsGallery';
+import { MomentsTab } from './MomentsTab';
 import { TripsTab } from './TripsTab';
 import { PhotoEditorCanvas } from './PhotoEditorCanvas';
 import { TripWrapUpModal } from './TripWrapUpModal';
@@ -76,7 +76,7 @@ export const MemoryStudioModal: React.FC<MemoryStudioModalProps> = ({
   const [editorMomentId, setEditorMomentId] = useState<string | undefined>(initialEditorMomentId);
   const [editorChatId, setEditorChatId] = useState<string | undefined>(initialEditorChatId);
   const [showStudioPicker, setShowStudioPicker] = useState(false);
-  const [pickerUrls, setPickerUrls] = useState<Record<string, string>>({});
+  const [sharedResolvedUrls, setSharedResolvedUrls] = useState<Record<string, string>>({});
 
   // Sync editor props even when MemoryStudioModal was already mounted (e.g. clicking Edit from Photo Curator!)
   useEffect(() => {
@@ -99,55 +99,17 @@ export const MemoryStudioModal: React.FC<MemoryStudioModalProps> = ({
     initialEditorChatId,
   ]);
 
-  const pickerItems = useMemo<UnifiedMomentItem[]>(() => {
-    if (!showStudioPicker) return [];
-    const out: UnifiedMomentItem[] = [];
-    for (const m of studioMoments || []) {
-      const chat = m.chatId ? chats.find((c) => c.id === m.chatId) : undefined;
-      out.push({
-        id: `studio_${m.id}`,
-        kind: m.kind,
-        chatId: m.chatId,
-        chatName: chat?.name,
-        mediaId: m.mediaId,
-        caption: m.caption,
-        location: m.location,
-        dateKey: m.dateKey,
-        createdAtMs: Date.parse(m.createdAt) || 0,
-        studioMomentId: m.id,
-      });
-    }
-    for (const chat of chats || []) {
-      for (const msg of chat.messages || []) {
-        if (msg.isDeleted || msg.isEvent || msg.sender !== 'other') continue;
-        const isPhoto = msg.attachment?.type === 'image' || Boolean(msg.image);
-        if (!isPhoto) continue;
-        const mediaId = msg.mediaId || msg.attachment?.mediaId;
-        const inlineUrl =
-          msg.image && (msg.image.startsWith('data:') || msg.image.startsWith('http')) ? msg.image
-          : msg.attachment?.data && msg.attachment.data.startsWith('data:') ? msg.attachment.data
-          : undefined;
-        if (!mediaId && !inlineUrl) continue;
-        out.push({
-          id: `msg_${chat.id}_${msg.id}`,
-          kind: 'generated',
-          chatId: chat.id,
-          chatName: chat.name,
-          mediaId,
-          inlineUrl,
-          caption: msg.text,
-          dateKey: getMessageDateKey(msg) || '',
-          createdAtMs: msg.timestampEpoch || 0,
-        });
-      }
-    }
-    return out.sort((a, b) => b.createdAtMs - a.createdAtMs).slice(0, 60);
-  }, [showStudioPicker, studioMoments, chats]);
+  const allMoments = useMemo<UnifiedMomentItem[]>(
+    () => buildUnifiedMomentsList(chats, studioMoments, trips),
+    [chats, studioMoments, trips]
+  );
 
+  // One shared thumbnail cache across Moments Gallery, Editor Gallery, and Studio Picker (zero duplicate fetches!)
   useEffect(() => {
-    if (!showStudioPicker) return;
     let cancelled = false;
-    const missing = pickerItems.filter((it) => it.mediaId && !pickerUrls[it.mediaId] && !it.inlineUrl);
+    const missing = allMoments
+      .filter((it) => it.mediaId && !sharedResolvedUrls[it.mediaId] && !it.inlineUrl)
+      .slice(0, 120);
     if (!missing.length) return;
     void (async () => {
       const updates: Record<string, string> = {};
@@ -159,11 +121,19 @@ export const MemoryStudioModal: React.FC<MemoryStudioModalProps> = ({
         })
       );
       if (!cancelled && Object.keys(updates).length) {
-        setPickerUrls((prev) => ({ ...prev, ...updates }));
+        setSharedResolvedUrls((prev) => ({ ...prev, ...updates }));
       }
     })();
-    return () => { cancelled = true; };
-  }, [showStudioPicker, pickerItems, pickerUrls]);
+    return () => {
+      cancelled = true;
+    };
+  }, [allMoments]);
+
+  const mergeResolvedUrls = (updates: Record<string, string>) => {
+    setSharedResolvedUrls((prev) => ({ ...prev, ...updates }));
+  };
+
+  const pickerItems = allMoments.slice(0, 80);
 
   const defaultChatId =
     editorChatId || chats.find((c) => !c.isGroup)?.id || chats[0]?.id || '';
@@ -244,6 +214,10 @@ export const MemoryStudioModal: React.FC<MemoryStudioModalProps> = ({
           <MomentsTab
             chats={chats}
             studioMoments={studioMoments}
+            trips={trips}
+            allMoments={allMoments}
+            resolvedUrls={sharedResolvedUrls}
+            onResolvedUrls={mergeResolvedUrls}
             onEditPhoto={openItemInEditor}
             onCuratePhoto={(item, url) =>
               onOpenCurator({
@@ -290,6 +264,9 @@ export const MemoryStudioModal: React.FC<MemoryStudioModalProps> = ({
             initialLocation={editorLocation}
             initialCaption={editorCaption}
             canReplace={Boolean(editorMomentId)}
+            galleryItems={allMoments}
+            galleryUrls={sharedResolvedUrls}
+            onSelectGalleryItem={openItemInEditor}
             onOpenStudioPicker={() => setShowStudioPicker(true)}
             onPickLocalFile={(url) => {
               setEditorUrl(url);
@@ -359,7 +336,7 @@ export const MemoryStudioModal: React.FC<MemoryStudioModalProps> = ({
               ) : (
                 <div className="grid grid-cols-3 sm:grid-cols-4 gap-2">
                   {pickerItems.map((it) => {
-                    const src = it.inlineUrl || (it.mediaId ? pickerUrls[it.mediaId] : undefined);
+                    const src = it.inlineUrl || (it.mediaId ? sharedResolvedUrls[it.mediaId] : undefined);
                     return (
                       <button
                         key={it.id}

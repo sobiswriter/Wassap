@@ -1,27 +1,46 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { Camera, Sliders, Sparkles, Send, Download, Trash2, X, Image as ImageIcon, Plus } from 'lucide-react';
-import type { Chat, StudioMoment } from '../../types';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import {
+  Camera,
+  Sliders,
+  Sparkles,
+  Send,
+  Download,
+  Trash2,
+  X,
+  Image as ImageIcon,
+  Plus,
+  LayoutGrid,
+  Rows3,
+  ChevronLeft,
+  ChevronRight,
+  MapPin,
+  Compass,
+} from 'lucide-react';
+import type { Chat, StudioMoment, TripRecord } from '../../types';
 import { getMedia } from '../../utils/storage';
-import { getMessageDateKey } from '../../utils/dates';
+import { dataUrlToFile } from '../../utils/curatedCamera';
 import { CameraCaptureModal } from '../CameraCaptureModal';
+import {
+  MOMENT_KIND_LABELS,
+  buildUnifiedMomentsList,
+  formatGalleryDateHeading,
+  groupMoments,
+  type MomentGroupMode,
+  type MomentKindFilter,
+  type MomentLayoutMode,
+  type UnifiedMomentItem,
+} from '../../utils/momentsGallery';
 
-export interface UnifiedMomentItem {
-  id: string;
-  kind: 'generated' | 'curated' | 'raw' | 'edited';
-  chatId?: string;
-  chatName?: string;
-  mediaId?: string;
-  inlineUrl?: string;
-  caption?: string;
-  location?: string;
-  dateKey: string;
-  createdAtMs: number;
-  studioMomentId?: string;
-}
+export type { UnifiedMomentItem };
 
 interface MomentsTabProps {
   chats: Chat[];
   studioMoments: StudioMoment[];
+  trips?: TripRecord[];
+  allMoments?: UnifiedMomentItem[];
+  resolvedUrls?: Record<string, string>;
+  onResolvedUrls?: (updates: Record<string, string>) => void;
   initialFilterChatId?: string;
   onEditPhoto: (item: UnifiedMomentItem, dataUrl: string) => void;
   onCuratePhoto: (item: UnifiedMomentItem, dataUrl: string) => void;
@@ -33,6 +52,10 @@ interface MomentsTabProps {
 export const MomentsTab: React.FC<MomentsTabProps> = ({
   chats,
   studioMoments,
+  trips = [],
+  allMoments,
+  resolvedUrls: externalResolvedUrls,
+  onResolvedUrls,
   initialFilterChatId,
   onEditPhoto,
   onCuratePhoto,
@@ -40,69 +63,75 @@ export const MomentsTab: React.FC<MomentsTabProps> = ({
   onDeleteStudioMoment,
   onAddRawPhotos,
 }) => {
-  const [kindFilter, setKindFilter] = useState<'all' | 'generated' | 'curated' | 'raw' | 'edited'>('all');
+  const [kindFilter, setKindFilter] = useState<MomentKindFilter>('all');
   const [chatFilter, setChatFilter] = useState<string>(initialFilterChatId || 'all');
-  const [resolvedUrls, setResolvedUrls] = useState<Record<string, string>>({});
-  const [selected, setSelected] = useState<UnifiedMomentItem | null>(null);
+  const [groupMode, setGroupMode] = useState<MomentGroupMode>('date');
+  const [layoutMode, setLayoutMode] = useState<MomentLayoutMode>('grid');
+  const [localResolvedUrls, setLocalResolvedUrls] = useState<Record<string, string>>({});
+  const [viewerIndex, setViewerIndex] = useState<number | null>(null);
+  const [chromeVisible, setChromeVisible] = useState(true);
+  const [dragOffsetX, setDragOffsetX] = useState(0);
   const [showCamera, setShowCamera] = useState(false);
 
-  const items = useMemo<UnifiedMomentItem[]>(() => {
-    const out: UnifiedMomentItem[] = [];
+  const touchStartRef = useRef<{
+    x: number;
+    y: number;
+    time: number;
+    locked?: 'h' | 'v';
+    lastDx: number;
+  } | null>(null);
+  const swipedRef = useRef(false);
+  const filmstripRef = useRef<HTMLDivElement>(null);
 
-    // 1. Studio moments (curated / raw / edited)
-    for (const m of studioMoments || []) {
-      const chat = m.chatId ? chats.find((c) => c.id === m.chatId) : undefined;
-      out.push({
-        id: `studio_${m.id}`,
-        kind: m.kind,
-        chatId: m.chatId,
-        chatName: chat?.name,
-        mediaId: m.mediaId,
-        caption: m.caption,
-        location: m.location,
-        dateKey: m.dateKey,
-        createdAtMs: Date.parse(m.createdAt) || 0,
-        studioMomentId: m.id,
-      });
+  const resolvedUrls = externalResolvedUrls ?? localResolvedUrls;
+
+  const baseItems = useMemo<UnifiedMomentItem[]>(
+    () => allMoments ?? buildUnifiedMomentsList(chats, studioMoments, trips),
+    [allMoments, chats, studioMoments, trips]
+  );
+
+  const kindCounts = useMemo(() => {
+    const counts: Record<MomentKindFilter, number> = {
+      all: 0,
+      generated: 0,
+      curated: 0,
+      edited: 0,
+      raw: 0,
+    };
+    for (const it of baseItems) {
+      if (chatFilter !== 'all' && it.chatId !== chatFilter) continue;
+      counts.all++;
+      counts[it.kind]++;
     }
+    return counts;
+  }, [baseItems, chatFilter]);
 
-    // 2. Existing AI-generated images from ALL persona chats (zero duplicate storage!)
-    for (const chat of chats || []) {
-      for (const msg of chat.messages || []) {
-        if (msg.isDeleted || msg.isEvent) continue;
-        const isPhoto = msg.attachment?.type === 'image' || Boolean(msg.image);
-        if (!isPhoto) continue;
-        // Include all generated persona photos directly without duplicating blobs
-        if (msg.sender !== 'other') continue;
-        const mediaId = msg.mediaId || msg.attachment?.mediaId;
-        const inlineUrl =
-          (msg.image && (msg.image.startsWith('data:') || msg.image.startsWith('http'))) ? msg.image
-          : (msg.attachment?.data && msg.attachment.data.startsWith('data:')) ? msg.attachment.data
-          : undefined;
-        if (!mediaId && !inlineUrl) continue;
-        out.push({
-          id: `msg_${chat.id}_${msg.id}`,
-          kind: 'generated',
-          chatId: chat.id,
-          chatName: chat.name,
-          mediaId,
-          inlineUrl,
-          caption: msg.text,
-          dateKey: getMessageDateKey(msg) || '',
-          createdAtMs: msg.timestampEpoch || 0,
-        });
-      }
-    }
+  const filteredItems = useMemo(
+    () =>
+      baseItems
+        .filter((it) => (kindFilter === 'all' ? true : it.kind === kindFilter))
+        .filter((it) => (chatFilter === 'all' ? true : it.chatId === chatFilter)),
+    [baseItems, kindFilter, chatFilter]
+  );
 
-    return out
-      .filter((it) => (kindFilter === 'all' ? true : it.kind === kindFilter))
-      .filter((it) => (chatFilter === 'all' ? true : it.chatId === chatFilter))
-      .sort((a, b) => b.createdAtMs - a.createdAtMs);
-  }, [chats, studioMoments, kindFilter, chatFilter]);
+  const groups = useMemo(
+    () => groupMoments(filteredItems, groupMode),
+    [filteredItems, groupMode]
+  );
 
+  // Flat gallery order matches exact visual reading order across active groups
+  const flatItems = useMemo(
+    () => groups.flatMap((g) => g.items),
+    [groups]
+  );
+
+  // Resolve visible thumbnails cleanly without duplicating IndexedDB work
   useEffect(() => {
+    if (externalResolvedUrls && onResolvedUrls) return;
     let cancelled = false;
-    const missing = items.filter((it) => it.mediaId && !resolvedUrls[it.mediaId] && !it.inlineUrl).slice(0, 60);
+    const missing = flatItems
+      .filter((it) => it.mediaId && !resolvedUrls[it.mediaId] && !it.inlineUrl)
+      .slice(0, 120);
     if (missing.length === 0) return;
 
     void (async () => {
@@ -117,13 +146,89 @@ export const MomentsTab: React.FC<MomentsTabProps> = ({
         })
       );
       if (!cancelled && Object.keys(updates).length > 0) {
-        setResolvedUrls((prev) => ({ ...prev, ...updates }));
+        if (onResolvedUrls) onResolvedUrls(updates);
+        else setLocalResolvedUrls((prev) => ({ ...prev, ...updates }));
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, [items]);
+  }, [flatItems, externalResolvedUrls, onResolvedUrls, resolvedUrls]);
+
+  // Preload active lightbox item + neighbors instantly
+  useEffect(() => {
+    if (viewerIndex === null) return;
+    let cancelled = false;
+    const targets = [viewerIndex, viewerIndex - 1, viewerIndex + 1]
+      .filter((i) => i >= 0 && i < flatItems.length)
+      .map((i) => flatItems[i])
+      .filter((it) => it && it.mediaId && !resolvedUrls[it.mediaId] && !it.inlineUrl);
+    if (targets.length === 0) return;
+    void (async () => {
+      const updates: Record<string, string> = {};
+      await Promise.all(
+        targets.map(async (it) => {
+          if (!it.mediaId) return;
+          try {
+            const data = await getMedia(it.mediaId);
+            if (data) updates[it.mediaId] = data;
+          } catch {}
+        })
+      );
+      if (!cancelled && Object.keys(updates).length > 0) {
+        if (onResolvedUrls) onResolvedUrls(updates);
+        else setLocalResolvedUrls((prev) => ({ ...prev, ...updates }));
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [viewerIndex, flatItems, resolvedUrls, onResolvedUrls]);
+
+  // Auto-center active thumbnail inside viewer filmstrip
+  useEffect(() => {
+    if (viewerIndex === null) return;
+    const strip = filmstripRef.current;
+    if (!strip) return;
+    const active = strip.children[viewerIndex] as HTMLElement | undefined;
+    active?.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+  }, [viewerIndex]);
+
+  // Clamp viewer index if filters or deletion shorten the list
+  useEffect(() => {
+    if (viewerIndex === null) return;
+    if (flatItems.length === 0) setViewerIndex(null);
+    else if (viewerIndex >= flatItems.length) setViewerIndex(flatItems.length - 1);
+  }, [viewerIndex, flatItems.length]);
+
+  const canGoPrev = viewerIndex !== null && viewerIndex > 0;
+  const canGoNext = viewerIndex !== null && viewerIndex < flatItems.length - 1;
+
+  const goPrev = () => {
+    if (canGoPrev) setViewerIndex((i) => (i === null ? null : Math.max(0, i - 1)));
+  };
+  const goNext = () => {
+    if (canGoNext) setViewerIndex((i) => (i === null ? null : Math.min(flatItems.length - 1, i + 1)));
+  };
+
+  useEffect(() => {
+    if (viewerIndex === null) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        setViewerIndex(null);
+      } else if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        goPrev();
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        goNext();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown, { capture: true });
+    return () => window.removeEventListener('keydown', handleKeyDown, { capture: true });
+  }, [viewerIndex, flatItems.length]);
 
   const getUrl = (item: UnifiedMomentItem): string | undefined =>
     item.inlineUrl || (item.mediaId ? resolvedUrls[item.mediaId] : undefined);
@@ -131,47 +236,415 @@ export const MomentsTab: React.FC<MomentsTabProps> = ({
   const handleDownload = (item: UnifiedMomentItem) => {
     const url = getUrl(item);
     if (!url) return;
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `wassap-${item.kind}-${item.dateKey || Date.now()}.jpg`;
-    a.click();
+    const filename = `wassap-${item.kind}-${item.dateKey || Date.now()}.jpg`;
+    try {
+      const file = dataUrlToFile(url, filename);
+      const blobUrl = URL.createObjectURL(file);
+      const a = document.createElement('a');
+      a.href = blobUrl;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      window.setTimeout(() => URL.revokeObjectURL(blobUrl), 2500);
+    } catch {
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+    }
   };
+
+  const handleTouchStart = (e: React.TouchEvent) => {
+    if (flatItems.length <= 1 || e.touches.length !== 1) return;
+    const t = e.touches[0];
+    touchStartRef.current = { x: t.clientX, y: t.clientY, time: Date.now(), lastDx: 0 };
+    swipedRef.current = false;
+  };
+
+  const handleTouchMove = (e: React.TouchEvent) => {
+    const start = touchStartRef.current;
+    if (!start || e.touches.length !== 1 || flatItems.length <= 1) return;
+    const t = e.touches[0];
+    const dx = t.clientX - start.x;
+    const dy = t.clientY - start.y;
+    if (!start.locked) {
+      if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+      start.locked = Math.abs(dx) > Math.abs(dy) * 1.1 ? 'h' : 'v';
+    }
+    if (start.locked !== 'h') return;
+    start.lastDx = dx;
+    swipedRef.current = true;
+    const atBoundary = (dx > 0 && !canGoPrev) || (dx < 0 && !canGoNext);
+    setDragOffsetX(atBoundary ? dx * 0.28 : dx);
+  };
+
+  const handleTouchEnd = (e: React.TouchEvent) => {
+    const start = touchStartRef.current;
+    touchStartRef.current = null;
+    if (!start) {
+      setDragOffsetX(0);
+      return;
+    }
+    const endTouch = e.changedTouches?.[0];
+    const dx = endTouch ? endTouch.clientX - start.x : start.lastDx;
+    const dy = endTouch ? endTouch.clientY - start.y : 0;
+    const isHorizontal =
+      start.locked === 'h' || (!start.locked && Math.abs(dx) > 22 && Math.abs(dx) > Math.abs(dy) * 1.1);
+    if (!isHorizontal) {
+      setDragOffsetX(0);
+      return;
+    }
+    const elapsed = Math.max(1, Date.now() - start.time);
+    const shouldAdvance = Math.abs(dx) > 48 || (Math.abs(dx) > 22 && elapsed < 220);
+    if (shouldAdvance) {
+      if (dx < 0 && canGoNext) goNext();
+      else if (dx > 0 && canGoPrev) goPrev();
+    }
+    setDragOffsetX(0);
+  };
+
+  const openViewerForItem = (item: UnifiedMomentItem) => {
+    const idx = flatItems.findIndex((x) => x.id === item.id);
+    if (idx >= 0) {
+      setChromeVisible(true);
+      setViewerIndex(idx);
+    }
+  };
+
+  const activeItem = viewerIndex !== null ? flatItems[viewerIndex] : null;
+  const activeUrl = activeItem ? getUrl(activeItem) : undefined;
+
+  const lightboxNode = activeItem && (
+    <div
+      data-modal="moments-lightbox"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Moments gallery viewer"
+      className="fixed inset-0 h-[100dvh] z-[4800] bg-[#06090c] text-white flex flex-col justify-between overflow-hidden select-none animate-in fade-in duration-150"
+    >
+      {/* Top Frosted Chrome */}
+      <div
+        className={`px-2.5 sm:px-4 pt-[max(env(safe-area-inset-top),10px)] pb-2.5 flex items-center justify-between gap-2 bg-gradient-to-b from-black/80 via-black/45 to-transparent z-20 transition-opacity duration-200 ${
+          chromeVisible ? 'opacity-100' : 'opacity-0 pointer-events-none'
+        }`}
+      >
+        <div className="min-w-0 flex-1 pr-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="text-[14px] font-semibold truncate">
+              {activeItem.chatName || 'Uploaded moment'}
+            </span>
+            {flatItems.length > 1 && (
+              <span
+                data-testid="moments-lightbox-counter"
+                className="text-[10.5px] font-semibold px-2 py-0.5 rounded-full bg-white/15 text-white/95 tabular-nums shrink-0"
+              >
+                {(viewerIndex ?? 0) + 1} / {flatItems.length}
+              </span>
+            )}
+            <span className="hidden sm:inline-flex uppercase text-[9.5px] font-bold tracking-wider px-1.5 py-0.5 rounded bg-[#00a884]/25 text-[#4ade80] shrink-0">
+              {MOMENT_KIND_LABELS[activeItem.kind]}
+            </span>
+          </div>
+          <div className="flex items-center gap-2 text-[11px] text-white/70 truncate mt-0.5">
+            {activeItem.dateKey && (
+              <span>{formatGalleryDateHeading(activeItem.dateKey)}</span>
+            )}
+            {activeItem.location && (
+              <span className="inline-flex items-center gap-0.5 truncate">
+                <MapPin size={10} /> {activeItem.location}
+              </span>
+            )}
+            {activeItem.tripTitle && (
+              <span className="inline-flex items-center gap-0.5 truncate text-[#4ade80]">
+                <Compass size={10} /> {activeItem.tripTitle}
+              </span>
+            )}
+          </div>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => setViewerIndex(null)}
+          aria-label="Close moment preview"
+          className="w-10 h-10 rounded-full bg-white/10 hover:bg-white/20 text-white flex items-center justify-center shrink-0 cursor-pointer"
+        >
+          <X size={20} />
+        </button>
+      </div>
+
+      {/* Main Swipeable Stage */}
+      <div
+        data-testid="moments-lightbox-stage"
+        className="relative flex-1 min-h-0 w-full flex items-center justify-center px-1 sm:px-14 overflow-hidden touch-pan-y"
+        onTouchStart={handleTouchStart}
+        onTouchMove={handleTouchMove}
+        onTouchEnd={handleTouchEnd}
+        onTouchCancel={handleTouchEnd}
+        onClick={() => {
+          if (swipedRef.current) {
+            swipedRef.current = false;
+            return;
+          }
+          setChromeVisible((v) => !v);
+        }}
+      >
+        {canGoPrev && (
+          <button
+            type="button"
+            aria-label="Previous moment"
+            onClick={(e) => {
+              e.stopPropagation();
+              goPrev();
+            }}
+            className={`hidden sm:flex absolute left-3 z-20 w-11 h-11 rounded-full bg-white/12 hover:bg-white/25 text-white items-center justify-center backdrop-blur-md transition-opacity cursor-pointer ${
+              chromeVisible ? 'opacity-100' : 'opacity-0 pointer-events-none'
+            }`}
+          >
+            <ChevronLeft size={24} />
+          </button>
+        )}
+
+        <div
+          className="flex items-center justify-center max-w-full max-h-full"
+          style={{
+            transform: dragOffsetX ? `translate3d(${dragOffsetX}px, 0, 0)` : undefined,
+            transition: dragOffsetX ? 'none' : 'transform 190ms cubic-bezier(0.22, 1, 0.36, 1)',
+          }}
+        >
+          {activeUrl ? (
+            <img
+              key={activeItem.id}
+              src={activeUrl}
+              alt={activeItem.caption || activeItem.kind}
+              draggable={false}
+              className="max-w-full max-h-[68dvh] sm:max-h-[72dvh] w-auto h-auto object-contain rounded-lg sm:rounded-2xl shadow-2xl"
+            />
+          ) : (
+            <div className="text-white/60 text-sm py-12">Loading photo...</div>
+          )}
+        </div>
+
+        {canGoNext && (
+          <button
+            type="button"
+            aria-label="Next moment"
+            onClick={(e) => {
+              e.stopPropagation();
+              goNext();
+            }}
+            className={`hidden sm:flex absolute right-3 z-20 w-11 h-11 rounded-full bg-white/12 hover:bg-white/25 text-white items-center justify-center backdrop-blur-md transition-opacity cursor-pointer ${
+              chromeVisible ? 'opacity-100' : 'opacity-0 pointer-events-none'
+            }`}
+          >
+            <ChevronRight size={24} />
+          </button>
+        )}
+      </div>
+
+      {/* Bottom Caption + Filmstrip + Action Dock */}
+      <div
+        className={`px-2.5 sm:px-4 pt-2 pb-[max(env(safe-area-inset-bottom),12px)] bg-gradient-to-t from-black/90 via-black/70 to-transparent space-y-2.5 z-20 transition-opacity duration-200 ${
+          chromeVisible ? 'opacity-100' : 'opacity-0 pointer-events-none'
+        }`}
+      >
+        {activeItem.caption && (
+          <p className="max-w-xl mx-auto text-center text-[12.5px] sm:text-[13px] text-white/90 leading-snug line-clamp-2 px-2">
+            {activeItem.caption}
+          </p>
+        )}
+
+        {flatItems.length > 1 && (
+          <div
+            ref={filmstripRef}
+            className="flex items-center gap-1.5 overflow-x-auto no-scrollbar max-w-2xl mx-auto px-1 py-0.5 justify-start sm:justify-center"
+          >
+            {flatItems.map((it, idx) => {
+              const tUrl = getUrl(it);
+              const current = idx === viewerIndex;
+              return (
+                <button
+                  key={it.id}
+                  type="button"
+                  aria-label={`View moment ${idx + 1}`}
+                  onClick={() => setViewerIndex(idx)}
+                  className={`w-10 h-12 rounded-lg overflow-hidden shrink-0 border-2 transition-all cursor-pointer bg-white/10 ${
+                    current
+                      ? 'border-[#21c063] scale-105 opacity-100'
+                      : 'border-transparent opacity-50 hover:opacity-85'
+                  }`}
+                >
+                  {tUrl && (
+                    <img src={tUrl} alt="" draggable={false} className="w-full h-full object-cover" />
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        <div className="max-w-xl mx-auto flex items-center justify-center gap-1.5 sm:gap-2">
+          <button
+            type="button"
+            disabled={!activeUrl}
+            onClick={() => {
+              if (!activeUrl) return;
+              onEditPhoto(activeItem, activeUrl);
+              setViewerIndex(null);
+            }}
+            className="flex-1 max-w-[130px] py-2 px-2.5 rounded-xl bg-[#00a884] hover:bg-[#009475] text-white text-[12px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-40"
+          >
+            <Sliders size={14} /> Edit
+          </button>
+          <button
+            type="button"
+            disabled={!activeUrl}
+            onClick={() => {
+              if (!activeUrl) return;
+              onCuratePhoto(activeItem, activeUrl);
+              setViewerIndex(null);
+            }}
+            className="flex-1 max-w-[130px] py-2 px-2.5 rounded-xl bg-white/12 hover:bg-white/20 text-white text-[12px] font-medium flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-40"
+          >
+            <Sparkles size={14} /> Curate
+          </button>
+          <button
+            type="button"
+            disabled={!activeUrl}
+            aria-label="Send moment to chat"
+            title="Send to chat"
+            onClick={() => {
+              if (!activeUrl) return;
+              onSendToChat(activeItem, activeUrl);
+              setViewerIndex(null);
+            }}
+            className="w-9 h-9 rounded-xl bg-white/12 hover:bg-white/20 text-white flex items-center justify-center shrink-0 cursor-pointer disabled:opacity-40"
+          >
+            <Send size={14} />
+          </button>
+          <button
+            type="button"
+            disabled={!activeUrl}
+            aria-label="Save file"
+            title="Save file"
+            onClick={() => handleDownload(activeItem)}
+            className="w-9 h-9 rounded-xl bg-white/12 hover:bg-white/20 text-white flex items-center justify-center shrink-0 cursor-pointer disabled:opacity-40"
+          >
+            <Download size={14} />
+          </button>
+          {activeItem.studioMomentId && (
+            <button
+              type="button"
+              aria-label="Delete from Studio"
+              title="Delete from Studio"
+              onClick={() => {
+                onDeleteStudioMoment(activeItem.studioMomentId!);
+                if (flatItems.length <= 1) setViewerIndex(null);
+              }}
+              className="w-9 h-9 rounded-xl bg-red-500/20 hover:bg-red-500/35 text-red-300 flex items-center justify-center shrink-0 cursor-pointer"
+            >
+              <Trash2 size={14} />
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
 
   return (
     <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
-      {/* Compact Filter Bar */}
-      <div className="px-3 py-2 border-b app-border space-y-2 shrink-0">
-        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
-          {([
-            ['all', 'All'],
-            ['generated', 'Generated'],
-            ['curated', 'Curated'],
-            ['edited', 'Edited'],
-            ['raw', 'Raw'],
-          ] as const).map(([id, label]) => (
+      {/* Compact Delicate Gallery Toolbar */}
+      <div className="px-3 py-2 border-b app-border space-y-2 shrink-0 bg-white/60 dark:bg-[#0b141a]/80 backdrop-blur-sm">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar min-w-0">
+            {([
+              ['all', 'All'],
+              ['generated', 'AI'],
+              ['curated', 'Curated'],
+              ['edited', 'Edited'],
+              ['raw', 'Raw'],
+            ] as const).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setKindFilter(id)}
+                className={`px-2.5 py-1 rounded-full text-[11px] font-medium whitespace-nowrap shrink-0 cursor-pointer border inline-flex items-center gap-1 transition-colors ${
+                  kindFilter === id
+                    ? 'bg-[#00a884] border-[#00a884] text-white'
+                    : 'app-border text-primary hover:bg-black/5 dark:hover:bg-white/5'
+                }`}
+              >
+                <span>{label}</span>
+                {kindCounts[id] > 0 && (
+                  <span
+                    className={`text-[9.5px] tabular-nums ${
+                      kindFilter === id ? 'text-white/85' : 'text-secondary'
+                    }`}
+                  >
+                    {kindCounts[id]}
+                  </span>
+                )}
+              </button>
+            ))}
+          </div>
+
+          <div
+            role="group"
+            aria-label="Gallery layout"
+            className="flex items-center rounded-lg border app-border p-0.5 shrink-0"
+          >
             <button
-              key={id}
               type="button"
-              onClick={() => setKindFilter(id)}
-              className={`px-2.5 py-1 rounded-full text-[11px] font-medium whitespace-nowrap shrink-0 cursor-pointer border ${
-                kindFilter === id
-                  ? 'bg-[#00a884] border-[#00a884] text-white'
-                  : 'app-border text-primary hover:bg-black/5 dark:hover:bg-white/5'
+              aria-label="Compact grid view"
+              aria-pressed={layoutMode === 'grid'}
+              onClick={() => setLayoutMode('grid')}
+              className={`p-1 rounded-md cursor-pointer transition-colors ${
+                layoutMode === 'grid'
+                  ? 'bg-[#00a884]/15 text-[#008069] dark:text-[#21c063]'
+                  : 'text-secondary hover:text-primary'
               }`}
             >
-              {label}
+              <LayoutGrid size={14} />
             </button>
-          ))}
+            <button
+              type="button"
+              aria-label="Editorial cozy view"
+              aria-pressed={layoutMode === 'cozy'}
+              onClick={() => setLayoutMode('cozy')}
+              className={`p-1 rounded-md cursor-pointer transition-colors ${
+                layoutMode === 'cozy'
+                  ? 'bg-[#00a884]/15 text-[#008069] dark:text-[#21c063]'
+                  : 'text-secondary hover:text-primary'
+              }`}
+            >
+              <Rows3 size={14} />
+            </button>
+          </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5 sm:gap-2">
+          <select
+            aria-label="Group moments by"
+            value={groupMode}
+            onChange={(e) => setGroupMode(e.target.value as MomentGroupMode)}
+            className="px-2 py-1.5 rounded-lg border app-border bg-transparent text-[11px] font-medium text-primary outline-none focus:border-[#00a884] shrink-0"
+          >
+            <option value="date" className="bg-white text-[#111b21] dark:bg-[#182229] dark:text-white">By date</option>
+            <option value="all" className="bg-white text-[#111b21] dark:bg-[#182229] dark:text-white">All at once</option>
+            <option value="trip" className="bg-white text-[#111b21] dark:bg-[#182229] dark:text-white">By trip</option>
+            <option value="companion" className="bg-white text-[#111b21] dark:bg-[#182229] dark:text-white">By person</option>
+            <option value="kind" className="bg-white text-[#111b21] dark:bg-[#182229] dark:text-white">By type</option>
+          </select>
+
           <select
             aria-label="Filter moments by companion"
             value={chatFilter}
             onChange={(e) => setChatFilter(e.target.value)}
-            className="flex-1 min-w-0 sm:flex-initial sm:min-w-[210px] px-2.5 py-1.5 rounded-lg border app-border bg-transparent text-[12px] text-primary outline-none focus:border-[#00a884]"
+            className="flex-1 min-w-0 sm:flex-initial sm:min-w-[165px] px-2 py-1.5 rounded-lg border app-border bg-transparent text-[11px] text-primary outline-none focus:border-[#00a884]"
           >
-            <option value="all" className="bg-white text-[#111b21] dark:bg-[#182229] dark:text-white">All companions & uploads</option>
+            <option value="all" className="bg-white text-[#111b21] dark:bg-[#182229] dark:text-white">All companions</option>
             {chats.filter((c) => !c.isGroup).map((c) => (
               <option key={c.id} value={c.id} className="bg-white text-[#111b21] dark:bg-[#182229] dark:text-white">
                 {c.name}
@@ -184,13 +657,16 @@ export const MomentsTab: React.FC<MomentsTabProps> = ({
             onClick={() => setShowCamera(true)}
             aria-label="Open Camera Studio"
             title="Capture moment with Camera Studio"
-            className="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border app-border text-primary flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer hover:bg-black/5 dark:hover:bg-white/10"
+            className="px-2 py-1.5 rounded-lg text-[11px] font-semibold border app-border text-primary flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer hover:bg-black/5 dark:hover:bg-white/10"
           >
-            <Camera size={13} /> Camera
+            <Camera size={13} />
+            <span className="hidden sm:inline">Camera</span>
           </button>
 
-          <label className="px-3 py-1.5 rounded-lg text-[11px] font-semibold bg-[#00a884]/15 text-[#008069] dark:text-[#21c063] flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer hover:bg-[#00a884]/25">
-            <Plus size={13} /> Add photos
+          <label className="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-[#00a884]/15 text-[#008069] dark:text-[#21c063] flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer hover:bg-[#00a884]/25">
+            <Plus size={13} />
+            <span className="sm:hidden">Add</span>
+            <span className="hidden sm:inline">Add photos</span>
             <input
               type="file"
               accept="image/*"
@@ -205,137 +681,123 @@ export const MomentsTab: React.FC<MomentsTabProps> = ({
         </div>
       </div>
 
-      {/* Grid */}
-      <div className="flex-1 overflow-y-auto p-2.5 sm:p-3">
-        {items.length === 0 ? (
-          <div className="h-full flex flex-col items-center justify-center text-center p-6 gap-2.5">
-            <div className="w-12 h-12 rounded-2xl bg-[#00a884]/12 text-[#00a884] flex items-center justify-center">
-              <ImageIcon size={24} />
+      {/* Delicate Grouped / Unified Gallery Stream */}
+      <div className="flex-1 overflow-y-auto overscroll-contain px-2.5 sm:px-4 py-3 pb-[max(env(safe-area-inset-bottom),24px)] space-y-5">
+        {flatItems.length === 0 ? (
+          <div className="h-full min-h-[260px] flex flex-col items-center justify-center text-center p-6 gap-2.5">
+            <div className="w-14 h-14 rounded-2xl bg-[#00a884]/12 text-[#00a884] flex items-center justify-center">
+              <ImageIcon size={26} />
             </div>
             <p className="text-[14px] font-semibold text-primary">No moments here yet</p>
             <p className="text-[12px] text-secondary max-w-[260px]">
-              AI photos from your chats appear here automatically. You can also drop phone photos to edit or curate.
+              AI photos from your chats appear here automatically. Drop phone photos or snap one to start your gallery.
             </p>
           </div>
         ) : (
-          <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 gap-1.5 sm:gap-2">
-            {items.map((item) => {
-              const url = getUrl(item);
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => url && setSelected(item)}
-                  className="relative aspect-[3/4] rounded-xl overflow-hidden bg-black/20 border app-border group cursor-pointer"
-                >
-                  {url ? (
-                    <img src={url} alt={item.caption || item.kind} className="w-full h-full object-cover" loading="lazy" />
-                  ) : (
-                    <div className="w-full h-full flex items-center justify-center text-secondary text-[10px]">
-                      ...
-                    </div>
+          groups.map((group) => (
+            <section key={group.key} className="space-y-2.5">
+              {/* Delicate Editorial Section Header */}
+              <div className="flex items-end justify-between gap-2 pb-1 border-b border-black/[0.06] dark:border-white/[0.07]">
+                <div className="min-w-0">
+                  <h3 className="text-[13px] sm:text-[14px] font-semibold tracking-tight text-primary truncate">
+                    {group.title}
+                  </h3>
+                  {group.subtitle && group.subtitle !== group.title && (
+                    <p className="text-[10.5px] text-secondary truncate">{group.subtitle}</p>
                   )}
-                  <span className="absolute top-1 left-1 px-1.5 py-0.5 rounded bg-black/65 text-white text-[9px] font-medium uppercase tracking-wide">
-                    {item.kind === 'generated' ? 'AI' : item.kind}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
+                </div>
+                <span className="text-[10.5px] font-medium text-secondary tabular-nums shrink-0 pb-0.5">
+                  {group.items.length} {group.items.length === 1 ? 'photo' : 'photos'}
+                </span>
+              </div>
+
+              {layoutMode === 'grid' ? (
+                <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 gap-1.5 sm:gap-2.5">
+                  {group.items.map((item) => {
+                    const url = getUrl(item);
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => openViewerForItem(item)}
+                        className="relative aspect-[3/4] rounded-xl overflow-hidden bg-black/10 dark:bg-white/[0.04] ring-1 ring-black/[0.06] dark:ring-white/[0.08] group cursor-pointer active:scale-[0.97] transition-all"
+                        title={item.caption || item.location || item.chatName || item.kind}
+                      >
+                        {url ? (
+                          <img
+                            src={url}
+                            alt={item.caption || item.kind}
+                            className="w-full h-full object-cover group-hover:scale-[1.04] transition-transform duration-300"
+                            loading="lazy"
+                          />
+                        ) : (
+                          <div className="w-full h-full animate-pulse bg-black/10 dark:bg-white/[0.06]" />
+                        )}
+                        <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded-md bg-black/55 backdrop-blur-xs text-white text-[8.5px] font-semibold uppercase tracking-wider">
+                          {MOMENT_KIND_LABELS[item.kind]}
+                        </span>
+                        {(item.caption || item.tripTitle) && (
+                          <span className="hidden sm:block absolute bottom-0 inset-x-0 bg-gradient-to-t from-black/75 via-black/30 to-transparent px-2 pt-4 pb-1.5 text-[10px] text-white/95 truncate text-left opacity-0 group-hover:opacity-100 transition-opacity">
+                            {item.tripTitle ? `✦ ${item.tripTitle}` : item.caption}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5 sm:gap-3.5">
+                  {group.items.map((item) => {
+                    const url = getUrl(item);
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => openViewerForItem(item)}
+                        className="rounded-2xl overflow-hidden bg-white dark:bg-[#111b21] border app-border shadow-xs hover:shadow-md transition-all text-left flex flex-col group cursor-pointer active:scale-[0.98]"
+                      >
+                        <div className="relative aspect-[4/5] w-full bg-black/10 dark:bg-white/[0.04] overflow-hidden">
+                          {url ? (
+                            <img
+                              src={url}
+                              alt={item.caption || item.kind}
+                              className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-300"
+                              loading="lazy"
+                            />
+                          ) : (
+                            <div className="w-full h-full animate-pulse bg-black/10 dark:bg-white/[0.06]" />
+                          )}
+                          <span className="absolute top-2 left-2 px-1.5 py-0.5 rounded-md bg-black/55 backdrop-blur-xs text-white text-[9px] font-semibold uppercase tracking-wider">
+                            {MOMENT_KIND_LABELS[item.kind]}
+                          </span>
+                        </div>
+                        <div className="px-2.5 py-2 space-y-0.5">
+                          <p className="text-[11.5px] font-medium text-primary truncate">
+                            {item.caption || item.chatName || 'Saved moment'}
+                          </p>
+                          <div className="flex items-center justify-between gap-1 text-[10px] text-secondary">
+                            <span className="truncate">
+                              {item.location || item.tripTitle || item.chatName || 'Gallery'}
+                            </span>
+                            {item.dateKey && (
+                              <span className="shrink-0 tabular-nums">
+                                {formatGalleryDateHeading(item.dateKey)}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+          ))
         )}
       </div>
 
-      {/* Action Sheet */}
-      {selected && (() => {
-        const url = getUrl(selected);
-        if (!url) return null;
-        return (
-          <div
-            className="fixed inset-0 z-[4800] bg-black/75 flex items-end sm:items-center justify-center p-0 sm:p-4"
-            onClick={(e) => {
-              if (e.target === e.currentTarget) setSelected(null);
-            }}
-          >
-            <div className="w-full max-w-[400px] app-panel rounded-t-2xl sm:rounded-2xl border app-border overflow-hidden">
-              <div className="relative bg-black flex items-center justify-center max-h-[52dvh]">
-                <img src={url} alt={selected.caption || 'Moment'} className="max-h-[52dvh] w-auto object-contain" />
-                <button
-                  type="button"
-                  onClick={() => setSelected(null)}
-                  aria-label="Close moment preview"
-                  className="absolute top-2.5 right-2.5 w-8 h-8 rounded-full bg-black/65 text-white flex items-center justify-center cursor-pointer"
-                >
-                  <X size={16} />
-                </button>
-              </div>
-              <div className="p-3.5 space-y-2.5">
-                <div className="flex items-center justify-between gap-2 text-[11px] text-secondary">
-                  <span className="truncate font-medium text-primary">
-                    {selected.chatName || 'Uploaded'} {selected.dateKey ? `· ${selected.dateKey}` : ''}
-                  </span>
-                  <span className="uppercase px-1.5 py-0.5 rounded bg-[#00a884]/12 text-[#00a884] text-[10px] font-semibold">
-                    {selected.kind}
-                  </span>
-                </div>
-                {selected.caption && (
-                  <p className="text-[12px] text-secondary line-clamp-2">{selected.caption}</p>
-                )}
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onEditPhoto(selected, url);
-                      setSelected(null);
-                    }}
-                    className="py-2 rounded-xl bg-[#00a884] text-white text-[12px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
-                  >
-                    <Sliders size={14} /> Edit
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onCuratePhoto(selected, url);
-                      setSelected(null);
-                    }}
-                    className="py-2 rounded-xl border app-border text-primary text-[12px] font-medium flex items-center justify-center gap-1.5 cursor-pointer hover:bg-black/5 dark:hover:bg-white/5"
-                  >
-                    <Sparkles size={14} /> Curate
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onSendToChat(selected, url);
-                      setSelected(null);
-                    }}
-                    className="py-2 rounded-xl border app-border text-primary text-[12px] font-medium flex items-center justify-center gap-1.5 cursor-pointer hover:bg-black/5 dark:hover:bg-white/5"
-                  >
-                    <Send size={14} /> Send
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleDownload(selected)}
-                    className="py-2 rounded-xl border app-border text-primary text-[12px] font-medium flex items-center justify-center gap-1.5 cursor-pointer hover:bg-black/5 dark:hover:bg-white/5"
-                  >
-                    <Download size={14} /> Save file
-                  </button>
-                </div>
-                {selected.studioMomentId && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onDeleteStudioMoment(selected.studioMomentId!);
-                      setSelected(null);
-                    }}
-                    className="w-full py-2 rounded-xl border border-red-500/35 text-red-500 text-[12px] font-medium flex items-center justify-center gap-1.5 cursor-pointer hover:bg-red-500/10"
-                  >
-                    <Trash2 size={13} /> Delete from Studio
-                  </button>
-                )}
-              </div>
-            </div>
-          </div>
-        );
-      })()}
+      {lightboxNode && (typeof document !== 'undefined' ? createPortal(lightboxNode, document.body) : lightboxNode)}
+
       {showCamera && (
         <CameraCaptureModal
           title="Capture Studio Moment"

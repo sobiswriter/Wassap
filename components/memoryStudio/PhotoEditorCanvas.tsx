@@ -29,6 +29,11 @@ import {
   renderEditorToDataUrl,
   renderPhotoEditorCanvas,
 } from '../../utils/photoEditor';
+import {
+  MOMENT_KIND_LABELS,
+  type MomentKindFilter,
+  type UnifiedMomentItem,
+} from '../../utils/momentsGallery';
 
 interface PhotoEditorCanvasProps {
   sourceDataUrl?: string | null;
@@ -37,6 +42,9 @@ interface PhotoEditorCanvasProps {
   initialDate?: string;
   initialCaption?: string;
   canReplace?: boolean;
+  galleryItems?: UnifiedMomentItem[];
+  galleryUrls?: Record<string, string>;
+  onSelectGalleryItem?: (item: UnifiedMomentItem, dataUrl: string) => void;
   onSaveCopy?: (dataUrl: string, caption?: string) => void;
   onReplace?: (dataUrl: string, caption?: string) => void;
   onSendToChat?: (dataUrl: string, caption?: string) => void;
@@ -83,6 +91,9 @@ export const PhotoEditorCanvas: React.FC<PhotoEditorCanvasProps> = ({
   initialDate = '',
   initialCaption = '',
   canReplace = false,
+  galleryItems = [],
+  galleryUrls = {},
+  onSelectGalleryItem,
   onSaveCopy,
   onReplace,
   onSendToChat,
@@ -103,6 +114,7 @@ export const PhotoEditorCanvas: React.FC<PhotoEditorCanvasProps> = ({
   const [comparing, setComparing] = useState(false);
   const [loadedImg, setLoadedImg] = useState<HTMLImageElement | null>(null);
   const [activeAdjustKey, setActiveAdjustKey] = useState<keyof PhotoEditorState>('warmth');
+  const [pickerFilter, setPickerFilter] = useState<MomentKindFilter>('all');
   const [statusNote, setStatusNote] = useState('');
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -200,6 +212,121 @@ export const PhotoEditorCanvas: React.FC<PhotoEditorCanvasProps> = ({
   };
 
   if (!sourceDataUrl) {
+    if (galleryItems.length > 0 && onSelectGalleryItem) {
+      const visible = pickerFilter === 'all'
+        ? galleryItems
+        : galleryItems.filter((it) => it.kind === pickerFilter);
+      return (
+        <div data-editor-gallery="true" className="flex-1 min-h-0 flex flex-col overflow-hidden">
+          <div className="px-3 py-2.5 border-b app-border space-y-2 shrink-0 bg-white/60 dark:bg-[#0b141a]/80 backdrop-blur-sm">
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <h3 className="text-[13.5px] font-semibold text-primary truncate">
+                  Tap any photo to edit
+                </h3>
+                <p className="text-[10.5px] text-secondary truncate">
+                  {galleryItems.length} moments ready · 100% local &amp; free
+                </p>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setShowCamera(true)}
+                  aria-label="Open Camera"
+                  className="px-2.5 py-1.5 rounded-lg border app-border text-[11px] font-semibold text-primary inline-flex items-center gap-1 hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+                >
+                  <Camera size={13} />
+                  <span className="hidden sm:inline">Camera</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="px-2.5 py-1.5 rounded-lg bg-[#00a884] hover:bg-[#009475] text-white text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <Upload size={13} /> Upload
+                </button>
+              </div>
+            </div>
+            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+              {([
+                ['all', 'All'],
+                ['curated', 'Curated'],
+                ['generated', 'AI'],
+                ['edited', 'Edited'],
+                ['raw', 'Raw'],
+              ] as const).map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setPickerFilter(id)}
+                  className={`px-2.5 py-1 rounded-full text-[11px] font-medium whitespace-nowrap shrink-0 cursor-pointer border ${
+                    pickerFilter === id
+                      ? 'bg-[#00a884] border-[#00a884] text-white'
+                      : 'app-border text-primary hover:bg-black/5 dark:hover:bg-white/5'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="flex-1 overflow-y-auto overscroll-contain p-2.5 sm:p-4 pb-[max(env(safe-area-inset-bottom),24px)]">
+            {visible.length === 0 ? (
+              <div className="py-14 text-center space-y-1.5">
+                <p className="text-[13px] font-medium text-primary">No photos in this filter</p>
+                <p className="text-[11.5px] text-secondary">Switch filter or upload one from your device.</p>
+              </div>
+            ) : (
+              <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 gap-1.5 sm:gap-2.5">
+                {visible.map((it) => {
+                  const src = it.inlineUrl || (it.mediaId ? galleryUrls[it.mediaId] : undefined);
+                  return (
+                    <button
+                      key={it.id}
+                      type="button"
+                      disabled={!src}
+                      onClick={() => src && onSelectGalleryItem(it, src)}
+                      className="relative aspect-[3/4] rounded-xl overflow-hidden bg-black/10 dark:bg-white/[0.04] ring-1 ring-black/[0.06] dark:ring-white/[0.08] hover:ring-2 hover:ring-[#00a884] active:scale-[0.97] transition-all cursor-pointer disabled:opacity-40 group"
+                      title={it.caption || it.chatName || it.kind}
+                    >
+                      {src ? (
+                        <img
+                          src={src}
+                          alt={it.caption || it.kind}
+                          className="w-full h-full object-cover group-hover:scale-[1.04] transition-transform duration-300"
+                          loading="lazy"
+                        />
+                      ) : (
+                        <div className="w-full h-full animate-pulse bg-black/10 dark:bg-white/[0.06]" />
+                      )}
+                      <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded-md bg-black/55 backdrop-blur-xs text-white text-[8.5px] font-semibold uppercase tracking-wider">
+                        {MOMENT_KIND_LABELS[it.kind]}
+                      </span>
+                      {(it.caption || it.chatName) && (
+                        <span className="absolute bottom-0 inset-x-0 bg-gradient-to-t from-black/75 via-black/30 to-transparent px-1.5 pt-3 pb-1 text-[9.5px] text-white/95 truncate text-left">
+                          {it.caption || it.chatName}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+          <input ref={fileInputRef} type="file" accept="image/*" className="hidden" onChange={handleUpload} />
+          {showCamera && (
+            <CameraCaptureModal
+              title="Capture photo to edit"
+              primaryActionLabel="Open in editor"
+              onCapture={(dataUrl) => onPickLocalFile?.(dataUrl)}
+              onClose={() => setShowCamera(false)}
+            />
+          )}
+        </div>
+      );
+    }
+
     return (
       <div className="flex-1 flex flex-col items-center justify-center p-6 text-center gap-3">
         <div className="w-14 h-14 rounded-2xl bg-[#00a884]/12 text-[#00a884] dark:text-[#21c063] flex items-center justify-center">
