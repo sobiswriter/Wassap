@@ -1,7 +1,9 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   ArrowLeft,
+  Check,
+  CheckSquare,
   ChevronRight,
   Download,
   FileText,
@@ -9,8 +11,11 @@ import {
   Image as ImageIcon,
   Play,
   Smile,
+  Sparkles,
+  X,
 } from 'lucide-react';
 import { getMedia } from '../utils/storage';
+import type { MomentDraftPhoto } from '../utils/momentArticles';
 import {
   formatFileSizeLabel,
   type SharedMediaItem,
@@ -192,18 +197,75 @@ export const SharedMediaStripCard: React.FC<SharedMediaStripCardProps> = ({
 interface GalleryTileProps {
   item: SharedMediaItem;
   showChatBadge?: boolean;
+  selecting?: boolean;
+  selectedOrder?: number;
+  allowLongPress?: boolean;
+  onLongPress?: (item: SharedMediaItem) => void;
   onSelect: (src: string, item: SharedMediaItem) => void;
 }
 
-const GalleryVisualTile: React.FC<GalleryTileProps> = ({ item, showChatBadge, onSelect }) => {
+const GalleryVisualTile: React.FC<GalleryTileProps> = ({
+  item,
+  showChatBadge,
+  selecting = false,
+  selectedOrder = 0,
+  allowLongPress = false,
+  onLongPress,
+  onSelect,
+}) => {
   const resolved = useResolvedMediaSrc(item);
+  const timerRef = useRef<number | null>(null);
+  const startRef = useRef<{ x: number; y: number } | null>(null);
+  const suppressRef = useRef(false);
+  const isSelected = selectedOrder > 0;
+
+  const cancel = () => {
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    startRef.current = null;
+  };
 
   return (
     <button
       type="button"
-      onClick={() => resolved && onSelect(resolved, item)}
-      disabled={!resolved}
-      className="relative aspect-square rounded-lg overflow-hidden bg-black/5 dark:bg-white/5 border app-border group cursor-pointer flex items-center justify-center"
+      onPointerDown={(e) => {
+        if (!allowLongPress || item.isVideo || !onLongPress) return;
+        if (e.button !== 0 && e.pointerType === 'mouse') return;
+        cancel();
+        startRef.current = { x: e.clientX, y: e.clientY };
+        timerRef.current = window.setTimeout(() => {
+          suppressRef.current = true;
+          onLongPress(item);
+          try { navigator.vibrate?.(18); } catch {}
+        }, 420);
+      }}
+      onPointerMove={(e) => {
+        if (!startRef.current) return;
+        if (Math.hypot(e.clientX - startRef.current.x, e.clientY - startRef.current.y) > 10) cancel();
+      }}
+      onPointerUp={cancel}
+      onPointerCancel={cancel}
+      onPointerLeave={cancel}
+      onContextMenu={(e) => {
+        if (allowLongPress && !item.isVideo) e.preventDefault();
+      }}
+      onClick={() => {
+        if (suppressRef.current) {
+          suppressRef.current = false;
+          return;
+        }
+        if (selecting) {
+          if (!item.isVideo) onSelect(resolved || '', item);
+          return;
+        }
+        if (resolved) onSelect(resolved, item);
+      }}
+      disabled={!selecting && !resolved}
+      className={`relative aspect-square rounded-lg overflow-hidden bg-black/5 dark:bg-white/5 group cursor-pointer flex items-center justify-center select-none transition-all ${
+        isSelected ? 'ring-2 ring-[#00a884] scale-[0.96]' : 'border app-border'
+      }`}
       title={item.textSnippet || item.fileName || item.senderName}
     >
       {resolved ? (
@@ -220,12 +282,25 @@ const GalleryVisualTile: React.FC<GalleryTileProps> = ({ item, showChatBadge, on
           <img
             src={resolved}
             alt={item.fileName || item.category}
-            className={`w-full h-full ${item.category === 'stickers' ? 'object-contain p-2 bg-black/[0.02] dark:bg-white/[0.03]' : 'object-cover group-hover:scale-[1.03] transition-transform duration-200'}`}
+            draggable={false}
+            className={`w-full h-full ${item.category === 'stickers' ? 'object-contain p-2 bg-black/[0.02] dark:bg-white/[0.03]' : isSelected ? 'object-cover opacity-85' : 'object-cover group-hover:scale-[1.03] transition-transform duration-200'}`}
             loading="lazy"
           />
         )
       ) : (
         <ImageIcon size={24} className="text-secondary opacity-40" />
+      )}
+
+      {selecting && !item.isVideo && (
+        <span
+          className={`absolute top-1.5 right-1.5 min-w-[20px] h-5 px-1 rounded-full text-[10px] font-bold flex items-center justify-center shadow z-10 ${
+            isSelected
+              ? 'bg-[#00a884] text-white'
+              : 'bg-black/45 border border-white/75 text-transparent'
+          }`}
+        >
+          {isSelected ? selectedOrder : <Check size={10} />}
+        </span>
       )}
 
       {(item.isGif || item.isSticker) && (
@@ -249,6 +324,7 @@ interface SharedMediaGalleryModalProps {
   summary: SharedMediaSummary;
   initialTab?: SharedMediaTab;
   showChatBadge?: boolean;
+  onCreateMomentFromMedia?: (photos: MomentDraftPhoto[]) => void;
   onClose: () => void;
 }
 
@@ -258,13 +334,63 @@ export const SharedMediaGalleryModal: React.FC<SharedMediaGalleryModalProps> = (
   summary,
   initialTab = 'media',
   showChatBadge = false,
+  onCreateMomentFromMedia,
   onClose,
 }) => {
   const [activeTab, setActiveTab] = useState<SharedMediaTab>(initialTab);
+  const [selecting, setSelecting] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [packingMoment, setPackingMoment] = useState(false);
   const [lightboxState, setLightboxState] = useState<{
     items: LightboxGalleryItem[];
     initialIndex: number;
   } | null>(null);
+
+  const toggleSelect = (id: string) => {
+    setSelectedIds((prev) => {
+      if (prev.includes(id)) {
+        const next = prev.filter((x) => x !== id);
+        if (next.length === 0) setSelecting(false);
+        return next;
+      }
+      return [...prev, id];
+    });
+  };
+
+  const clearSelection = () => {
+    setSelectedIds([]);
+    setSelecting(false);
+  };
+
+  const handleMakeMoment = async () => {
+    if (!onCreateMomentFromMedia || selectedIds.length === 0 || packingMoment) return;
+    setPackingMoment(true);
+    try {
+      const drafts: MomentDraftPhoto[] = [];
+      for (const id of selectedIds) {
+        const it = summary.media.find((x) => x.id === id);
+        if (!it || it.isVideo) continue;
+        let dataUrl = it.inlineSrc;
+        if (!dataUrl && it.mediaId) {
+          dataUrl = (await getMedia(it.mediaId).catch(() => null)) || undefined;
+        }
+        if (!dataUrl) continue;
+        drafts.push({
+          id: it.id,
+          mediaId: it.mediaId,
+          dataUrl,
+          caption: it.textSnippet,
+          dateKey: it.date,
+        });
+      }
+      if (drafts.length > 0) {
+        clearSelection();
+        onCreateMomentFromMedia(drafts);
+      }
+    } finally {
+      setPackingMoment(false);
+    }
+  };
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -333,7 +459,7 @@ export const SharedMediaGalleryModal: React.FC<SharedMediaGalleryModalProps> = (
         >
           <ArrowLeft size={21} />
         </button>
-        <div className="min-w-0">
+        <div className="min-w-0 flex-1">
           <h2 className="text-[calc(var(--msg-font-size)+2px)] font-medium text-primary truncate">
             {title}
           </h2>
@@ -341,6 +467,20 @@ export const SharedMediaGalleryModal: React.FC<SharedMediaGalleryModalProps> = (
             <p className="text-xs text-secondary truncate">{subtitle}</p>
           )}
         </div>
+        {onCreateMomentFromMedia && activeTab === 'media' && summary.media.some((m) => !m.isVideo) && (
+          <button
+            type="button"
+            onClick={() => (selecting ? clearSelection() : setSelecting(true))}
+            className={`px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border inline-flex items-center gap-1 shrink-0 cursor-pointer ${
+              selecting
+                ? 'border-[#00a884] bg-[#00a884] text-white'
+                : 'app-border text-primary hover:bg-black/5 dark:hover:bg-white/10'
+            }`}
+          >
+            <CheckSquare size={13} />
+            <span>{selecting ? 'Done' : 'Select'}</span>
+          </button>
+        )}
       </div>
 
       {/* Category Tabs */}
@@ -384,9 +524,20 @@ export const SharedMediaGalleryModal: React.FC<SharedMediaGalleryModalProps> = (
                     key={item.id}
                     item={item}
                     showChatBadge={showChatBadge}
-                    onSelect={(src, picked) =>
-                      setLightboxState(toLightboxItems(summary.media, picked.id, src))
-                    }
+                    selecting={selecting}
+                    selectedOrder={selectedIds.indexOf(item.id) + 1}
+                    allowLongPress={Boolean(onCreateMomentFromMedia)}
+                    onLongPress={(picked) => {
+                      setSelecting(true);
+                      setSelectedIds((prev) => (prev.includes(picked.id) ? prev : [...prev, picked.id]));
+                    }}
+                    onSelect={(src, picked) => {
+                      if (selecting) {
+                        toggleSelect(picked.id);
+                        return;
+                      }
+                      setLightboxState(toLightboxItems(summary.media, picked.id, src));
+                    }}
                   />
                 ))}
               </div>
@@ -461,6 +612,36 @@ export const SharedMediaGalleryModal: React.FC<SharedMediaGalleryModalProps> = (
           )}
         </div>
       </div>
+
+      {selecting && (
+        <div
+          data-testid="shared-media-selection-bar"
+          className="px-3 py-2.5 border-t app-border app-header flex items-center justify-between gap-2 shrink-0 pb-[max(env(safe-area-inset-bottom),10px)] shadow-lg"
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <button
+              type="button"
+              aria-label="Clear selected media"
+              onClick={clearSelection}
+              className="w-8 h-8 rounded-full flex items-center justify-center text-secondary hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer shrink-0"
+            >
+              <X size={16} />
+            </button>
+            <span className="text-[12.5px] font-semibold text-primary tabular-nums truncate">
+              {selectedIds.length} selected
+            </span>
+          </div>
+          <button
+            type="button"
+            disabled={selectedIds.length === 0 || packingMoment}
+            onClick={() => void handleMakeMoment()}
+            className="px-3.5 py-2 rounded-xl bg-[#00a884] hover:bg-[#009475] text-white text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45 shrink-0"
+          >
+            <Sparkles size={13} />
+            <span>{packingMoment ? 'Loading...' : 'Make Moment'}</span>
+          </button>
+        </div>
+      )}
     </div>
   );
 

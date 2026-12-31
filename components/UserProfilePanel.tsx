@@ -43,6 +43,7 @@ import { triggerHaptic } from '../utils/haptics';
 import { ProfilePictureModal } from './ProfilePictureModal';
 import { SharedMediaGalleryModal, SharedMediaStripCard } from './SharedMediaGalleryModal';
 import { collectChatSharedMedia, isSafeMediaOrLinkUrl, readAndCompressAvatarFile, type SharedMediaTab } from '../utils/chatMedia';
+import type { MomentDraftPhoto } from '../utils/momentArticles';
 
 interface UserProfilePanelProps {
   user: UserProfile;
@@ -51,6 +52,7 @@ interface UserProfilePanelProps {
   onClose: () => void;
   onUpdate: (user: UserProfile) => void;
   onRestoreState?: (restoredChats: Chat[], restoredSettings?: AppSettings, restoredUser?: UserProfile) => void;
+  onCreateMomentFromGallery?: (photos: MomentDraftPhoto[], defaultChatId?: string) => void;
 }
 
 type ConfirmAction =
@@ -84,6 +86,7 @@ export const UserProfilePanel: React.FC<UserProfilePanelProps> = ({
   onClose,
   onUpdate,
   onRestoreState,
+  onCreateMomentFromGallery,
 }) => {
   const [formData, setFormData] = useState<UserProfile>({ ...user });
   const [showUrlInput, setShowUrlInput] = useState(false);
@@ -937,6 +940,14 @@ export const UserProfilePanel: React.FC<UserProfilePanelProps> = ({
           summary={sharedMediaSummary}
           initialTab={sharedGalleryTab}
           showChatBadge
+          onCreateMomentFromMedia={
+            onCreateMomentFromGallery
+              ? (photos) => {
+                  setSharedGalleryTab(null);
+                  onCreateMomentFromGallery(photos);
+                }
+              : undefined
+          }
           onClose={() => setSharedGalleryTab(null)}
         />
       )}

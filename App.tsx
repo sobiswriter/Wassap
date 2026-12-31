@@ -20,6 +20,8 @@ const UpdatesAndGuidePanel = React.lazy(() => import('./components/UpdatesAndGui
 const DiaryStudioModal = React.lazy(() => import('./components/diary/DiaryStudioModal').then(m => ({ default: m.DiaryStudioModal })));
 const DiarySaveFromChatModal = React.lazy(() => import('./components/diary/DiarySaveFromChatModal').then(m => ({ default: m.DiarySaveFromChatModal })));
 const MemoryStudioModal = React.lazy(() => import('./components/memoryStudio/MemoryStudioModal').then(m => ({ default: m.MemoryStudioModal })));
+const MomentArticleComposerModal = React.lazy(() => import('./components/memoryStudio/MomentArticleComposerModal').then(m => ({ default: m.MomentArticleComposerModal })));
+const MomentArticleViewerModal = React.lazy(() => import('./components/memoryStudio/MomentArticleViewerModal').then(m => ({ default: m.MomentArticleViewerModal })));
 const PhotoCuratorModal = React.lazy(() => import('./components/PhotoCuratorModal').then(m => ({ default: m.PhotoCuratorModal })));
 const MovieTheaterOverlay = React.lazy(() => import('./components/MovieTheaterOverlay').then(m => ({ default: m.MovieTheaterOverlay })));
 const NewChatPanel = React.lazy(() => import('./components/NewChatPanel').then(m => ({ default: m.NewChatPanel })));
@@ -33,7 +35,8 @@ const PanelLoadingFallback: React.FC = () => (
   </div>
 );
 import { INITIAL_CHATS, normalizeTextModel, normalizeImageModel, normalizeLiveModel, DEFAULT_LIVE_MODEL, DEFAULT_IMAGE_MODEL, DEFAULT_VOICE_MODEL, GEMINI_TTS_VOICE_DETAILS } from './constants';
-import { Chat, Message, UserProfile, AppSettings, FileAttachment, MemoryBubble, PermaMemoryItem, ClearChatMemoryOptions, MessageStatus, PersonaVoiceSettings, SessionMemoryState, LastGeneratedImageContext, PendingAtcReference, ActiveActivitySession, ActiveGameState, ActiveWatchSession, HomeLifeConfig, StudioMoment, TripRecord, WardrobePreset } from './types';
+import { Chat, Message, UserProfile, AppSettings, FileAttachment, MemoryBubble, PermaMemoryItem, ClearChatMemoryOptions, MessageStatus, PersonaVoiceSettings, SessionMemoryState, LastGeneratedImageContext, PendingAtcReference, ActiveActivitySession, ActiveGameState, ActiveWatchSession, HomeLifeConfig, StudioMoment, MomentArticle, TripRecord, WardrobePreset } from './types';
+import { buildMomentArticleMemoryTile, type MomentDraftPhoto } from './utils/momentArticles';
 import { compressImage } from './utils/imageCompressor';
 import { WithMeSetupModal } from './components/WithMeSetupModal';
 import { GamesPickerModal } from './components/GamesPickerModal';
@@ -960,6 +963,17 @@ const App: React.FC = () => {
       return Array.isArray(parsed) ? parsed : [];
     } catch { return []; }
   });
+  const [momentArticles, setMomentArticles] = useState<MomentArticle[]>(() => {
+    try {
+      const parsed = JSON.parse(localStorage.getItem('wassap_moment_articles') || '[]');
+      return Array.isArray(parsed) ? parsed : [];
+    } catch { return []; }
+  });
+  const [momentDraftRequest, setMomentDraftRequest] = useState<{
+    photos: MomentDraftPhoto[];
+    defaultChatId?: string;
+  } | null>(null);
+  const [activeMomentArticle, setActiveMomentArticle] = useState<MomentArticle | null>(null);
   const [dismissedTripKeys, setDismissedTripKeys] = useState<string[]>(() => {
     try {
       const parsed = JSON.parse(localStorage.getItem('wassap_dismissed_trips') || '[]');
@@ -973,8 +987,40 @@ const App: React.FC = () => {
     try { localStorage.setItem('wassap_trips', JSON.stringify(trips)); } catch {}
   }, [trips]);
   useEffect(() => {
+    try { localStorage.setItem('wassap_moment_articles', JSON.stringify(momentArticles)); } catch {}
+  }, [momentArticles]);
+  useEffect(() => {
     try { localStorage.setItem('wassap_dismissed_trips', JSON.stringify(dismissedTripKeys)); } catch {}
   }, [dismissedTripKeys]);
+
+  const handleSaveMomentArticle = (article: MomentArticle) => {
+    setMomentArticles(prev => [article, ...prev.filter(a => a.id !== article.id)]);
+    const todayKey = getAppDateKey(settingsRef.current);
+    const tile = buildMomentArticleMemoryTile(article);
+    commitChatUpdate(prev => prev.map(c => {
+      if (c.id !== article.chatId) return c;
+      const existingSm = c.sessionMemory || { todayDate: todayKey, currentLocation: '', currentCompany: '', todayTimeline: [] };
+      const baseTimeline = Array.isArray(existingSm.todayTimeline) ? existingSm.todayTimeline : [];
+      return {
+        ...c,
+        sessionMemory: {
+          ...existingSm,
+          todayDate: existingSm.todayDate || todayKey,
+          todayTimeline: [...baseTimeline, tile].slice(-25),
+          updatedAt: new Date().toISOString(),
+        },
+      };
+    }));
+  };
+  const handleUpdateMomentArticleTitle = (articleId: string, nextTitle: string) => {
+    const nowIso = new Date().toISOString();
+    setMomentArticles(prev => prev.map(a => a.id === articleId ? { ...a, title: nextTitle, updatedAt: nowIso } : a));
+    setActiveMomentArticle(prev => (prev && prev.id === articleId ? { ...prev, title: nextTitle, updatedAt: nowIso } : prev));
+  };
+  const handleDeleteMomentArticle = (articleId: string) => {
+    setMomentArticles(prev => prev.filter(a => a.id !== articleId));
+    setActiveMomentArticle(prev => (prev && prev.id === articleId ? null : prev));
+  };
 
   const handleSaveStudioMoment = async (moment: StudioMoment, dataUrl: string) => {
     await saveMedia(moment.mediaId, dataUrl);
@@ -5985,6 +6031,9 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
               onMemorySyncStateChange={markChatMemorySyncing}
               onOpenDiaryNotebook={(chatId, intent) => setDiaryStudio({ origin: 'profile', chatId, intent })}
               onOpenOurHome={(chatId) => setOurHomeChatId(chatId)}
+              onCreateMomentFromGallery={(photos, defaultChatId) => {
+                setMomentDraftRequest({ photos, defaultChatId });
+              }}
               onTestAutomation={(chatId, type, contextOverride) => {
                 setShowProfilePanel(false);
                 const customContext = type === 'inactivity'
@@ -6014,6 +6063,9 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
               settings={settings}
               onClose={() => setShowUserProfilePanel(false)}
               onUpdate={setUser}
+              onCreateMomentFromGallery={(photos, defaultChatId) => {
+                setMomentDraftRequest({ photos, defaultChatId });
+              }}
               onRestoreState={(restoredChats, restoredSettings, restoredUser) => {
                 if (Array.isArray(restoredChats)) {
                   const normalizedChats = restoredChats.map(chat => ({
@@ -6068,6 +6120,7 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
               settings={settings}
               studioMoments={studioMoments}
               trips={trips}
+              momentArticles={momentArticles}
               dismissedTripKeys={dismissedTripKeys}
               initialTab={memoryStudioState.tab}
               initialEditorUrl={memoryStudioState.editorUrl}
@@ -6118,6 +6171,36 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
                 setMemoryStudioState(null);
                 setDiaryStudio({ origin: 'profile', chatId, intent: { type: 'read', bubbleId: entryId } });
               }}
+              onOpenMomentArticle={(article) => setActiveMomentArticle(article)}
+              onCreateMomentFromSelection={(photos, defaultChatId) => {
+                setMomentDraftRequest({ photos, defaultChatId });
+              }}
+            />
+          )}
+          {momentDraftRequest && (
+            <MomentArticleComposerModal
+              chats={chats}
+              user={user}
+              settings={settings}
+              initialPhotos={momentDraftRequest.photos}
+              defaultChatId={momentDraftRequest.defaultChatId || activeChat?.id}
+              onSaveArticle={handleSaveMomentArticle}
+              onOpenArticle={(article) => {
+                setMomentDraftRequest(null);
+                setShowProfilePanel(false);
+                setShowUserProfilePanel(false);
+                setActiveMomentArticle(article);
+              }}
+              onClose={() => setMomentDraftRequest(null)}
+            />
+          )}
+          {activeMomentArticle && (
+            <MomentArticleViewerModal
+              article={activeMomentArticle}
+              personaName={chats.find(c => c.id === activeMomentArticle.chatId)?.name}
+              onUpdateTitle={handleUpdateMomentArticleTitle}
+              onDelete={handleDeleteMomentArticle}
+              onClose={() => setActiveMomentArticle(null)}
             />
           )}
           {curatorRequest && (() => {

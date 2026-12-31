@@ -1,8 +1,9 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { X, Sparkles, Image as ImageIcon, Compass, Sliders } from 'lucide-react';
-import type { AppSettings, Chat, MemoryBubble, StudioMoment, TripRecord, UserProfile } from '../../types';
+import type { AppSettings, Chat, MemoryBubble, MomentArticle, StudioMoment, TripRecord, UserProfile } from '../../types';
 import { getMedia } from '../../utils/storage';
 import { buildUnifiedMomentsList, type UnifiedMomentItem } from '../../utils/momentsGallery';
+import type { MomentDraftPhoto } from '../../utils/momentArticles';
 import { MomentsTab } from './MomentsTab';
 import { TripsTab } from './TripsTab';
 import { PhotoEditorCanvas } from './PhotoEditorCanvas';
@@ -16,6 +17,7 @@ interface MemoryStudioModalProps {
   settings: AppSettings;
   studioMoments: StudioMoment[];
   trips: TripRecord[];
+  momentArticles?: MomentArticle[];
   dismissedTripKeys: string[];
   initialTab?: MemoryStudioTab;
   initialEditorUrl?: string;
@@ -37,6 +39,8 @@ interface MemoryStudioModalProps {
   onAddRawFiles: (files: FileList) => Promise<void>;
   onSaveTripDiary: (chatId: string, entry: MemoryBubble, trip: TripRecord) => void;
   onOpenDiaryEntry: (chatId: string, entryId: string) => void;
+  onOpenMomentArticle?: (article: MomentArticle) => void;
+  onCreateMomentFromSelection?: (photos: MomentDraftPhoto[], defaultChatId?: string) => void;
 }
 
 export const MemoryStudioModal: React.FC<MemoryStudioModalProps> = ({
@@ -45,6 +49,7 @@ export const MemoryStudioModal: React.FC<MemoryStudioModalProps> = ({
   settings,
   studioMoments,
   trips,
+  momentArticles = [],
   dismissedTripKeys,
   initialTab = 'moments',
   initialEditorUrl,
@@ -66,6 +71,8 @@ export const MemoryStudioModal: React.FC<MemoryStudioModalProps> = ({
   onAddRawFiles,
   onSaveTripDiary,
   onOpenDiaryEntry,
+  onOpenMomentArticle,
+  onCreateMomentFromSelection,
 }) => {
   const [tab, setTab] = useState<MemoryStudioTab>(initialTab);
   const [wrapUpTrip, setWrapUpTrip] = useState<TripRecord | null>(null);
@@ -215,10 +222,13 @@ export const MemoryStudioModal: React.FC<MemoryStudioModalProps> = ({
             chats={chats}
             studioMoments={studioMoments}
             trips={trips}
+            momentArticles={momentArticles}
             allMoments={allMoments}
             resolvedUrls={sharedResolvedUrls}
             onResolvedUrls={mergeResolvedUrls}
             onEditPhoto={openItemInEditor}
+            onOpenMomentArticle={onOpenMomentArticle}
+            onCreateMomentFromSelection={onCreateMomentFromSelection}
             onCuratePhoto={(item, url) =>
               onOpenCurator({
                 chatId: item.chatId || defaultChatId,

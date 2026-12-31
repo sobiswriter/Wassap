@@ -26,6 +26,7 @@ import type { DiaryStudioIntent } from './diary/diaryStudioTypes';
 import { HOME_PROXIMITY_OPTIONS } from '../utils/homeLife';
 import { getMedia } from '../utils/storage';
 import { buildPersonaBackupZip, type PersonaRoomPhotoAsset } from '../utils/personaBackupZip';
+import type { MomentDraftPhoto } from '../utils/momentArticles';
 
 interface ProfilePanelProps {
   closing?: boolean;
@@ -45,6 +46,8 @@ interface ProfilePanelProps {
   onOpenDiaryNotebook?: (chatId: string, intent?: DiaryStudioIntent) => void;
   /** Opens the quiet Living Together ("Our Home") settings sheet. */
   onOpenOurHome?: (chatId: string) => void;
+  /** Opens Moment Article creator from long-press selected gallery images. */
+  onCreateMomentFromGallery?: (photos: MomentDraftPhoto[], defaultChatId?: string) => void;
 }
 
 const createDefaultSchedule = (): PersonaSchedule => ({
@@ -63,7 +66,7 @@ const createDefaultSchedule = (): PersonaSchedule => ({
 });
 
 export const ProfilePanel: React.FC<ProfilePanelProps> = ({ 
-  chat, allChats, onClose, onUpdate, onDeleteChat, onClearChat, onRefreshPersona, onTestAutomation, settings, userProfile, closing, isMemorySyncing = false, onMemorySyncStateChange, onOpenDiaryNotebook, onOpenOurHome
+  chat, allChats, onClose, onUpdate, onDeleteChat, onClearChat, onRefreshPersona, onTestAutomation, settings, userProfile, closing, isMemorySyncing = false, onMemorySyncStateChange, onOpenDiaryNotebook, onOpenOurHome, onCreateMomentFromGallery
 }) => {
   const [formData, setFormData] = useState({
     name: chat.name,
@@ -3385,6 +3388,14 @@ export const ProfilePanel: React.FC<ProfilePanelProps> = ({
           subtitle="Media, docs, stickers & GIFs"
           summary={sharedMediaSummary}
           initialTab={sharedGalleryTab}
+          onCreateMomentFromMedia={
+            onCreateMomentFromGallery
+              ? (photos) => {
+                  setSharedGalleryTab(null);
+                  onCreateMomentFromGallery(photos, chat.isGroup ? undefined : chat.id);
+                }
+              : undefined
+          }
           onClose={() => setSharedGalleryTab(null)}
         />
       )}

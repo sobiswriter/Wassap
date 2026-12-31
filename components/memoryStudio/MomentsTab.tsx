@@ -16,11 +16,15 @@ import {
   ChevronRight,
   MapPin,
   Compass,
+  Check,
+  CheckSquare,
+  BookOpen,
 } from 'lucide-react';
-import type { Chat, StudioMoment, TripRecord } from '../../types';
+import type { Chat, MomentArticle, StudioMoment, TripRecord } from '../../types';
 import { getMedia } from '../../utils/storage';
 import { dataUrlToFile } from '../../utils/curatedCamera';
 import { CameraCaptureModal } from '../CameraCaptureModal';
+import type { MomentDraftPhoto } from '../../utils/momentArticles';
 import {
   MOMENT_KIND_LABELS,
   buildUnifiedMomentsList,
@@ -38,6 +42,7 @@ interface MomentsTabProps {
   chats: Chat[];
   studioMoments: StudioMoment[];
   trips?: TripRecord[];
+  momentArticles?: MomentArticle[];
   allMoments?: UnifiedMomentItem[];
   resolvedUrls?: Record<string, string>;
   onResolvedUrls?: (updates: Record<string, string>) => void;
@@ -47,12 +52,15 @@ interface MomentsTabProps {
   onSendToChat: (item: UnifiedMomentItem, dataUrl: string) => void;
   onDeleteStudioMoment: (id: string) => void;
   onAddRawPhotos: (files: FileList) => void;
+  onOpenMomentArticle?: (article: MomentArticle) => void;
+  onCreateMomentFromSelection?: (photos: MomentDraftPhoto[], defaultChatId?: string) => void;
 }
 
 export const MomentsTab: React.FC<MomentsTabProps> = ({
   chats,
   studioMoments,
   trips = [],
+  momentArticles = [],
   allMoments,
   resolvedUrls: externalResolvedUrls,
   onResolvedUrls,
@@ -62,6 +70,8 @@ export const MomentsTab: React.FC<MomentsTabProps> = ({
   onSendToChat,
   onDeleteStudioMoment,
   onAddRawPhotos,
+  onOpenMomentArticle,
+  onCreateMomentFromSelection,
 }) => {
   const [kindFilter, setKindFilter] = useState<MomentKindFilter>('all');
   const [chatFilter, setChatFilter] = useState<string>(initialFilterChatId || 'all');
@@ -72,6 +82,13 @@ export const MomentsTab: React.FC<MomentsTabProps> = ({
   const [chromeVisible, setChromeVisible] = useState(true);
   const [dragOffsetX, setDragOffsetX] = useState(0);
   const [showCamera, setShowCamera] = useState(false);
+  const [selecting, setSelecting] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [creatingLoading, setCreatingLoading] = useState(false);
+
+  const longPressTimerRef = useRef<number | null>(null);
+  const longPressStartRef = useRef<{ x: number; y: number } | null>(null);
+  const suppressNextTileClickRef = useRef(false);
 
   const touchStartRef = useRef<{
     x: number;
@@ -313,6 +330,127 @@ export const MomentsTab: React.FC<MomentsTabProps> = ({
       setViewerIndex(idx);
     }
   };
+
+  const toggleSelectId = (id: string) => {
+    setSelectedIds((prev) => {
+      if (prev.includes(id)) {
+        const next = prev.filter((x) => x !== id);
+        if (next.length === 0) setSelecting(false);
+        return next;
+      }
+      return [...prev, id];
+    });
+  };
+
+  const clearSelection = () => {
+    setSelectedIds([]);
+    setSelecting(false);
+  };
+
+  const cancelLongPress = () => {
+    if (longPressTimerRef.current !== null) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+    longPressStartRef.current = null;
+  };
+
+  const handleTilePointerDown = (e: React.PointerEvent, itemId: string) => {
+    if (!onCreateMomentFromSelection) return;
+    if (e.button !== 0 && e.pointerType === 'mouse') return;
+    cancelLongPress();
+    longPressStartRef.current = { x: e.clientX, y: e.clientY };
+    longPressTimerRef.current = window.setTimeout(() => {
+      suppressNextTileClickRef.current = true;
+      setSelecting(true);
+      setSelectedIds((prev) => (prev.includes(itemId) ? prev : [...prev, itemId]));
+      try { navigator.vibrate?.(18); } catch {}
+    }, 420);
+  };
+
+  const handleTilePointerMove = (e: React.PointerEvent) => {
+    const start = longPressStartRef.current;
+    if (!start) return;
+    if (Math.hypot(e.clientX - start.x, e.clientY - start.y) > 10) {
+      cancelLongPress();
+    }
+  };
+
+  const handleTileClick = (item: UnifiedMomentItem) => {
+    if (suppressNextTileClickRef.current) {
+      suppressNextTileClickRef.current = false;
+      return;
+    }
+    if (selecting) {
+      toggleSelectId(item.id);
+      return;
+    }
+    openViewerForItem(item);
+  };
+
+  const handleBuildMomentFromSelection = async () => {
+    if (!onCreateMomentFromSelection || selectedIds.length === 0 || creatingLoading) return;
+    setCreatingLoading(true);
+    try {
+      const drafts: MomentDraftPhoto[] = [];
+      for (const id of selectedIds) {
+        const it = baseItems.find((x) => x.id === id);
+        if (!it) continue;
+        let dataUrl = getUrl(it);
+        if (!dataUrl && it.mediaId) {
+          dataUrl = (await getMedia(it.mediaId).catch(() => null)) || undefined;
+        }
+        if (!dataUrl) continue;
+        drafts.push({
+          id: it.id,
+          mediaId: it.mediaId,
+          dataUrl,
+          caption: it.caption,
+          dateKey: it.dateKey || undefined,
+          location: it.location,
+        });
+      }
+      if (drafts.length > 0) {
+        const firstChatId = baseItems.find((x) => x.id === selectedIds[0])?.chatId;
+        clearSelection();
+        onCreateMomentFromSelection(drafts, firstChatId || (chatFilter !== 'all' ? chatFilter : undefined));
+      }
+    } finally {
+      setCreatingLoading(false);
+    }
+  };
+
+  // Resolve cover thumbnails for any saved Moment Articles displayed in the showcase strip
+  useEffect(() => {
+    if (!momentArticles.length) return;
+    const missing = momentArticles
+      .map((a) => a.coverMediaId)
+      .filter((id): id is string => Boolean(id && !resolvedUrls[id]));
+    if (!missing.length) return;
+    let cancelled = false;
+    void (async () => {
+      const updates: Record<string, string> = {};
+      await Promise.all(
+        Array.from(new Set(missing)).map(async (id) => {
+          const data = await getMedia(id).catch(() => null);
+          if (data) updates[id] = data;
+        })
+      );
+      if (!cancelled && Object.keys(updates).length) {
+        if (onResolvedUrls) onResolvedUrls(updates);
+        else setLocalResolvedUrls((prev) => ({ ...prev, ...updates }));
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [momentArticles, resolvedUrls, onResolvedUrls]);
+
+  const filteredArticles = useMemo(
+    () =>
+      momentArticles
+        .filter((a) => (chatFilter === 'all' ? true : a.chatId === chatFilter))
+        .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)),
+    [momentArticles, chatFilter]
+  );
 
   const activeItem = viewerIndex !== null ? flatItems[viewerIndex] : null;
   const activeUrl = activeItem ? getUrl(activeItem) : undefined;
@@ -652,6 +790,26 @@ export const MomentsTab: React.FC<MomentsTabProps> = ({
             ))}
           </select>
 
+          {onCreateMomentFromSelection && flatItems.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                if (selecting) clearSelection();
+                else setSelecting(true);
+              }}
+              aria-label={selecting ? 'Cancel selection' : 'Select photos for Moment'}
+              title="Select photos to create a Moment"
+              className={`px-2 py-1.5 rounded-lg text-[11px] font-semibold border flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                selecting
+                  ? 'border-[#00a884] bg-[#00a884] text-white'
+                  : 'app-border text-primary hover:bg-black/5 dark:hover:bg-white/10'
+              }`}
+            >
+              <CheckSquare size={13} />
+              <span className="hidden sm:inline">{selecting ? 'Done' : 'Select'}</span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => setShowCamera(true)}
@@ -682,7 +840,63 @@ export const MomentsTab: React.FC<MomentsTabProps> = ({
       </div>
 
       {/* Delicate Grouped / Unified Gallery Stream */}
-      <div className="flex-1 overflow-y-auto overscroll-contain px-2.5 sm:px-4 py-3 pb-[max(env(safe-area-inset-bottom),24px)] space-y-5">
+      <div className="flex-1 overflow-y-auto overscroll-contain px-2.5 sm:px-4 py-3 pb-[max(env(safe-area-inset-bottom),84px)] space-y-5">
+        {/* Saved Moments Showcase (magazine/diary visual story cards) */}
+        {filteredArticles.length > 0 && !selecting && (
+          <section data-section="saved-moments" className="space-y-2.5">
+            <div className="flex items-end justify-between gap-2 pb-1 border-b border-black/[0.06] dark:border-white/[0.07]">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <BookOpen size={14} className="text-[#00a884] shrink-0" />
+                <h3 className="text-[13px] sm:text-[14px] font-semibold tracking-tight text-primary truncate">
+                  Saved Moments
+                </h3>
+              </div>
+              <span className="text-[10.5px] font-medium text-secondary tabular-nums shrink-0 pb-0.5">
+                {filteredArticles.length} {filteredArticles.length === 1 ? 'story' : 'stories'}
+              </span>
+            </div>
+            <div className="flex gap-2.5 overflow-x-auto no-scrollbar pb-1 snap-x snap-mandatory">
+              {filteredArticles.map((art) => {
+                const cover = art.coverInlineUrl || (art.coverMediaId ? resolvedUrls[art.coverMediaId] : undefined);
+                const author = chats.find((c) => c.id === art.chatId)?.name;
+                return (
+                  <button
+                    key={art.id}
+                    type="button"
+                    onClick={() => onOpenMomentArticle?.(art)}
+                    className="relative w-[190px] sm:w-[225px] aspect-[16/11] rounded-2xl overflow-hidden shrink-0 snap-start border app-border bg-[#191614] shadow-sm hover:shadow-md active:scale-[0.98] transition-all text-left group cursor-pointer"
+                  >
+                    {cover ? (
+                      <img
+                        src={cover}
+                        alt={art.title}
+                        className="w-full h-full object-cover group-hover:scale-[1.04] transition-transform duration-500"
+                      />
+                    ) : (
+                      <div className="w-full h-full bg-gradient-to-br from-[#0f766e]/60 to-[#111b21]" />
+                    )}
+                    <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/30 to-transparent" />
+                    <div className="absolute top-2 left-2 px-1.5 py-0.5 rounded-full bg-black/50 backdrop-blur-sm text-[9px] font-semibold uppercase tracking-wider text-white/95">
+                      {art.photoCount} photos
+                    </div>
+                    <div className="absolute bottom-0 inset-x-0 p-2.5 space-y-0.5">
+                      <p
+                        className="text-[13.5px] leading-tight font-semibold text-white line-clamp-2 drop-shadow"
+                        style={{ fontFamily: "Georgia, 'Times New Roman', serif" }}
+                      >
+                        {art.title}
+                      </p>
+                      <p className="text-[10px] text-white/80 truncate">
+                        {[author, art.dateRangeLabel].filter(Boolean).join(' · ')}
+                      </p>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+        )}
+
         {flatItems.length === 0 ? (
           <div className="h-full min-h-[260px] flex flex-col items-center justify-center text-center p-6 gap-2.5">
             <div className="w-14 h-14 rounded-2xl bg-[#00a884]/12 text-[#00a884] flex items-center justify-center">
@@ -715,19 +929,36 @@ export const MomentsTab: React.FC<MomentsTabProps> = ({
                 <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 gap-1.5 sm:gap-2.5">
                   {group.items.map((item) => {
                     const url = getUrl(item);
+                    const selIdx = selectedIds.indexOf(item.id);
+                    const isSelected = selIdx >= 0;
                     return (
                       <button
                         key={item.id}
                         type="button"
-                        onClick={() => openViewerForItem(item)}
-                        className="relative aspect-[3/4] rounded-xl overflow-hidden bg-black/10 dark:bg-white/[0.04] ring-1 ring-black/[0.06] dark:ring-white/[0.08] group cursor-pointer active:scale-[0.97] transition-all"
+                        onPointerDown={(e) => handleTilePointerDown(e, item.id)}
+                        onPointerMove={handleTilePointerMove}
+                        onPointerUp={cancelLongPress}
+                        onPointerCancel={cancelLongPress}
+                        onPointerLeave={cancelLongPress}
+                        onContextMenu={(e) => {
+                          if (onCreateMomentFromSelection) e.preventDefault();
+                        }}
+                        onClick={() => handleTileClick(item)}
+                        className={`relative aspect-[3/4] rounded-xl overflow-hidden bg-black/10 dark:bg-white/[0.04] group cursor-pointer active:scale-[0.97] transition-all select-none ${
+                          isSelected
+                            ? 'ring-2 ring-[#00a884] scale-[0.96]'
+                            : 'ring-1 ring-black/[0.06] dark:ring-white/[0.08]'
+                        }`}
                         title={item.caption || item.location || item.chatName || item.kind}
                       >
                         {url ? (
                           <img
                             src={url}
                             alt={item.caption || item.kind}
-                            className="w-full h-full object-cover group-hover:scale-[1.04] transition-transform duration-300"
+                            draggable={false}
+                            className={`w-full h-full object-cover transition-transform duration-300 ${
+                              isSelected ? 'opacity-85' : 'group-hover:scale-[1.04]'
+                            }`}
                             loading="lazy"
                           />
                         ) : (
@@ -736,7 +967,18 @@ export const MomentsTab: React.FC<MomentsTabProps> = ({
                         <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded-md bg-black/55 backdrop-blur-xs text-white text-[8.5px] font-semibold uppercase tracking-wider">
                           {MOMENT_KIND_LABELS[item.kind]}
                         </span>
-                        {(item.caption || item.tripTitle) && (
+                        {selecting && (
+                          <span
+                            className={`absolute top-1.5 right-1.5 min-w-[20px] h-5 px-1 rounded-full text-[10px] font-bold flex items-center justify-center shadow ${
+                              isSelected
+                                ? 'bg-[#00a884] text-white'
+                                : 'bg-black/45 border border-white/70 text-transparent'
+                            }`}
+                          >
+                            {isSelected ? selIdx + 1 : <Check size={10} />}
+                          </span>
+                        )}
+                        {(item.caption || item.tripTitle) && !selecting && (
                           <span className="hidden sm:block absolute bottom-0 inset-x-0 bg-gradient-to-t from-black/75 via-black/30 to-transparent px-2 pt-4 pb-1.5 text-[10px] text-white/95 truncate text-left opacity-0 group-hover:opacity-100 transition-opacity">
                             {item.tripTitle ? `✦ ${item.tripTitle}` : item.caption}
                           </span>
@@ -749,18 +991,31 @@ export const MomentsTab: React.FC<MomentsTabProps> = ({
                 <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5 sm:gap-3.5">
                   {group.items.map((item) => {
                     const url = getUrl(item);
+                    const selIdx = selectedIds.indexOf(item.id);
+                    const isSelected = selIdx >= 0;
                     return (
                       <button
                         key={item.id}
                         type="button"
-                        onClick={() => openViewerForItem(item)}
-                        className="rounded-2xl overflow-hidden bg-white dark:bg-[#111b21] border app-border shadow-xs hover:shadow-md transition-all text-left flex flex-col group cursor-pointer active:scale-[0.98]"
+                        onPointerDown={(e) => handleTilePointerDown(e, item.id)}
+                        onPointerMove={handleTilePointerMove}
+                        onPointerUp={cancelLongPress}
+                        onPointerCancel={cancelLongPress}
+                        onPointerLeave={cancelLongPress}
+                        onContextMenu={(e) => {
+                          if (onCreateMomentFromSelection) e.preventDefault();
+                        }}
+                        onClick={() => handleTileClick(item)}
+                        className={`rounded-2xl overflow-hidden bg-white dark:bg-[#111b21] border shadow-xs hover:shadow-md transition-all text-left flex flex-col group cursor-pointer active:scale-[0.98] select-none ${
+                          isSelected ? 'border-[#00a884] ring-2 ring-[#00a884]/50' : 'app-border'
+                        }`}
                       >
                         <div className="relative aspect-[4/5] w-full bg-black/10 dark:bg-white/[0.04] overflow-hidden">
                           {url ? (
                             <img
                               src={url}
                               alt={item.caption || item.kind}
+                              draggable={false}
                               className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-300"
                               loading="lazy"
                             />
@@ -770,6 +1025,17 @@ export const MomentsTab: React.FC<MomentsTabProps> = ({
                           <span className="absolute top-2 left-2 px-1.5 py-0.5 rounded-md bg-black/55 backdrop-blur-xs text-white text-[9px] font-semibold uppercase tracking-wider">
                             {MOMENT_KIND_LABELS[item.kind]}
                           </span>
+                          {selecting && (
+                            <span
+                              className={`absolute top-2 right-2 min-w-[22px] h-[22px] px-1 rounded-full text-[10.5px] font-bold flex items-center justify-center shadow ${
+                                isSelected
+                                  ? 'bg-[#00a884] text-white'
+                                  : 'bg-black/45 border border-white/70 text-transparent'
+                              }`}
+                            >
+                              {isSelected ? selIdx + 1 : <Check size={11} />}
+                            </span>
+                          )}
                         </div>
                         <div className="px-2.5 py-2 space-y-0.5">
                           <p className="text-[11.5px] font-medium text-primary truncate">
@@ -795,6 +1061,43 @@ export const MomentsTab: React.FC<MomentsTabProps> = ({
           ))
         )}
       </div>
+
+      {selecting && (
+        <div
+          data-testid="moments-selection-bar"
+          className="px-3 py-2.5 border-t app-border app-header flex items-center justify-between gap-2 shrink-0 pb-[max(env(safe-area-inset-bottom),10px)] shadow-lg"
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <button
+              type="button"
+              aria-label="Clear selection"
+              onClick={clearSelection}
+              className="w-8 h-8 rounded-full flex items-center justify-center text-secondary hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer shrink-0"
+            >
+              <X size={16} />
+            </button>
+            <span className="text-[12.5px] font-semibold text-primary tabular-nums truncate">
+              {selectedIds.length} selected
+            </span>
+            <button
+              type="button"
+              onClick={() => setSelectedIds(flatItems.map((it) => it.id))}
+              className="text-[11px] font-medium text-[#008069] dark:text-[#21c063] hover:underline cursor-pointer shrink-0"
+            >
+              All
+            </button>
+          </div>
+          <button
+            type="button"
+            disabled={selectedIds.length === 0 || creatingLoading}
+            onClick={() => void handleBuildMomentFromSelection()}
+            className="px-3.5 py-2 rounded-xl bg-[#00a884] hover:bg-[#009475] text-white text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45 shrink-0"
+          >
+            <Sparkles size={13} />
+            <span>{creatingLoading ? 'Loading...' : 'Make Moment'}</span>
+          </button>
+        </div>
+      )}
 
       {lightboxNode && (typeof document !== 'undefined' ? createPortal(lightboxNode, document.body) : lightboxNode)}
 

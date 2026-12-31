@@ -619,6 +619,39 @@ export interface StudioMoment {
   updatedAt?: string;
 }
 
+export interface MomentArticlePhoto {
+  photoId: string;
+  mediaId?: string;
+  inlineUrl?: string;
+  caption: string;
+  dateKey?: string;
+  location?: string;
+}
+
+export interface MomentArticleSection {
+  id: string;
+  heading: string;
+  body: string;
+  photos: MomentArticlePhoto[];
+}
+
+export interface MomentArticle {
+  id: string;
+  chatId: string;
+  title: string;
+  subtitle?: string;
+  description?: string;
+  coverMediaId?: string;
+  coverInlineUrl?: string;
+  dateRangeLabel?: string;
+  photoCount: number;
+  sections: MomentArticleSection[];
+  closingNote?: string;
+  mood?: string;
+  createdAt: string;
+  updatedAt?: string;
+}
+
 export interface TripRecord {
   id: string;
   title: string;

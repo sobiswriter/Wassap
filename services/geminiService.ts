@@ -20,6 +20,15 @@ import {
 } from '../utils/movieWatch';
 import type { WatchMediaType } from '../types';
 import {
+  MOMENT_ARTICLE_MAX_PHOTOS_PER_CALL,
+  MOMENT_ARTICLE_THUMB_MAX_DIM,
+  MOMENT_ARTICLE_THUMB_QUALITY,
+  buildMomentArticlePrompt,
+  parseMomentArticleJson,
+  type MomentDraftPhoto,
+  type ParsedMomentArticleBatch,
+} from '../utils/momentArticles';
+import {
   TRIP_WRAPUP_MAX_PHOTOS_PER_CALL,
   TRIP_WRAPUP_THUMB_MAX_DIM,
   TRIP_WRAPUP_THUMB_QUALITY,
@@ -3661,6 +3670,170 @@ export async function generateTripDiaryEntry(params: {
     ok: true,
     text: segments.join('\n\n'),
     chunksProcessed: batches.length,
+  };
+}
+
+export async function generateMomentArticleBatches(params: {
+  persona: {
+    name: string;
+    role?: string;
+    language?: string;
+    speechStyle?: string;
+    about?: string;
+    systemInstruction?: string;
+    humaneSettings?: HumaneSettings;
+  };
+  companionName?: string;
+  title?: string;
+  description?: string;
+  photos: MomentDraftPhoto[];
+  settings?: AppSettings;
+  onProgress?: (currentBatch: number, totalBatches: number) => void;
+}): Promise<{
+  ok: boolean;
+  title?: string;
+  subtitle?: string;
+  mood?: string;
+  closingNote?: string;
+  mergedBatches: Array<{ batchPhotos: MomentDraftPhoto[]; parsed: ParsedMomentArticleBatch }>;
+  error?: string;
+}> {
+  const settings = params.settings;
+  const provider = settings?.aiProvider || 'vertex';
+  const chunkSize = provider === 'vertex' ? MOMENT_ARTICLE_MAX_PHOTOS_PER_CALL : 14;
+  const batches = chunkTripPhotos(params.photos, chunkSize);
+  const fallbackTitle = params.title?.trim() || `Moments with ${params.persona.name}`;
+  const mergedBatches: Array<{ batchPhotos: MomentDraftPhoto[]; parsed: ParsedMomentArticleBatch }> = [];
+  const priorHeadings: string[] = [];
+  let chosenTitle = params.title?.trim() || '';
+  let chosenSubtitle = '';
+  let chosenMood = 'warm';
+  let chosenClosing = '';
+
+  const compressOne = async (photo: MomentDraftPhoto) => {
+    const scaled =
+      provider === 'vertex'
+        ? await downscaleReferenceImageDataUrl(photo.dataUrl, MOMENT_ARTICLE_THUMB_MAX_DIM, MOMENT_ARTICLE_THUMB_QUALITY)
+        : await downscaleReferenceImageDataUrl(photo.dataUrl, 960, 0.8);
+    const m = scaled.match(/^data:(image\/[^;]+);base64,(.+)$/is);
+    if (!m) return null;
+    return { mimeType: m[1], base64: m[2], caption: photo.caption };
+  };
+
+  for (let i = 0; i < batches.length; i++) {
+    params.onProgress?.(i + 1, batches.length);
+    const batchPhotos = batches[i];
+    const packedPhotos = (await Promise.all(batchPhotos.map(compressOne))).filter(
+      (x): x is { mimeType: string; base64: string; caption: string | undefined } => Boolean(x)
+    );
+    const prompt = buildMomentArticlePrompt({
+      personaName: params.persona.name,
+      companionName: params.companionName,
+      title: chosenTitle || params.title,
+      description: params.description,
+      photoHints: batchPhotos.map((p) => ({
+        caption: p.caption,
+        dateKey: p.dateKey,
+        location: p.location,
+      })),
+      segmentIndex: i,
+      totalSegments: batches.length,
+      priorHeadings: priorHeadings.slice(-8),
+    });
+
+    let rawText = '';
+    if (provider === 'vertex') {
+      if (!settings?.isVertexUnlocked) {
+        return {
+          ok: false,
+          mergedBatches: [],
+          error: 'Unlock Built-in Cloud or add an API key in Settings.',
+        };
+      }
+      try {
+        const res = await fetchWithTimeout('/api/gemini/diary', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            kind: 'trip',
+            tripPrompt: prompt,
+            tripPhotos: packedPhotos,
+            temperature: 0.78,
+            persona: params.persona,
+            messageHistory: [],
+            startDate: batchPhotos[0]?.dateKey || new Date().toISOString().slice(0, 10),
+            endDate: batchPhotos[batchPhotos.length - 1]?.dateKey || new Date().toISOString().slice(0, 10),
+          }),
+          timeoutMs: 56000,
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data?.text) {
+          return {
+            ok: false,
+            mergedBatches: [],
+            error: data?.error || 'Could not create Moment article.',
+          };
+        }
+        rawText = String(data.text).trim();
+      } catch (err: any) {
+        return {
+          ok: false,
+          mergedBatches: [],
+          error: err?.message || 'Moment article request failed.',
+        };
+      }
+    } else {
+      const finalKey = settings?.apiKey?.trim() || (import.meta as any).env?.VITE_GEMINI_API_KEY;
+      if (!finalKey) {
+        return { ok: false, mergedBatches: [], error: 'Missing API key in Settings.' };
+      }
+      try {
+        const ai = createCustomGenAI(finalKey, settings);
+        const parts: any[] = packedPhotos.map((p) => ({
+          inlineData: { mimeType: p.mimeType, data: p.base64 },
+        }));
+        parts.push({ text: prompt });
+        const response = await ai.models.generateContent({
+          model: 'gemini-4-hydrogen',
+          contents: [{ role: 'user', parts }],
+          config: {
+            systemInstruction: `${personaLanguageInstruction(params.persona.language)}\nReturn ONLY strict JSON matching the requested Moment article schema.`,
+            maxOutputTokens: 8192,
+            temperature: 0.78,
+            responseMimeType: 'application/json',
+          },
+        });
+        rawText = response?.text?.trim() || '';
+        if (!rawText) {
+          return { ok: false, mergedBatches: [], error: 'Empty response from model.' };
+        }
+      } catch (err: any) {
+        return {
+          ok: false,
+          mergedBatches: [],
+          error: describeCustomKeyError(err, isVertexPlatformApiKey(finalKey)),
+        };
+      }
+    }
+
+    const parsed = parseMomentArticleJson(rawText, batchPhotos.length, fallbackTitle);
+    if (!chosenTitle && parsed.title) chosenTitle = parsed.title;
+    if (!chosenSubtitle && parsed.subtitle) chosenSubtitle = parsed.subtitle;
+    if (i === 0 && parsed.mood) chosenMood = parsed.mood;
+    if (parsed.closingNote) chosenClosing = parsed.closingNote;
+    for (const s of parsed.sections) {
+      if (s.heading) priorHeadings.push(s.heading);
+    }
+    mergedBatches.push({ batchPhotos, parsed });
+  }
+
+  return {
+    ok: true,
+    title: chosenTitle || fallbackTitle,
+    subtitle: chosenSubtitle || undefined,
+    mood: chosenMood || 'warm',
+    closingNote: chosenClosing || undefined,
+    mergedBatches,
   };
 }
 
