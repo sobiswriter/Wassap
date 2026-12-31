@@ -109,3 +109,12 @@ test('candid background framing mode places only persona in background without a
   assert.match(modalSrc, /CURATOR_CANDID_POSES/);
   assert.match(modalSrc, /framingMode/);
 });
+
+test('PhotoCuratorModal keeps OG photo beside generated takes by default and supports Undo', () => {
+  const modalSrc = fs.readFileSync('components/PhotoCuratorModal.tsx', 'utf8');
+  assert.match(modalSrc, /keepOriginalCopy/);
+  assert.match(modalSrc, /handleUndoShot/);
+  assert.match(modalSrc, /isGeneratedCopy/);
+  assert.match(modalSrc, /Keep OG beside generated takes/);
+  assert.match(modalSrc, /aria-label="Undo generation"/);
+});

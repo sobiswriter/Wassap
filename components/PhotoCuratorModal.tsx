@@ -22,6 +22,7 @@ import {
   Download,
   RotateCcw,
   RefreshCw,
+  Undo2,
   Eye,
   Layers,
   Square,
@@ -66,6 +67,9 @@ interface QueuedShot {
   originalUrl: string;
   resultUrl?: string;
   savedMomentId?: string;
+  sourceShotId?: string;
+  isGeneratedCopy?: boolean;
+  hasGeneratedCopy?: boolean;
   width?: number;
   height?: number;
   matchedAspect?: CuratorAspectRatio;
@@ -159,6 +163,7 @@ export const PhotoCuratorModal: React.FC<PhotoCuratorModalProps> = ({
   const [savedNotice, setSavedNotice] = useState('');
   const [cameraTarget, setCameraTarget] = useState<'scene' | 'outfit' | 'extra' | 'chain' | null>(null);
   const [showOriginalCompare, setShowOriginalCompare] = useState(false);
+  const [keepOriginalCopy, setKeepOriginalCopy] = useState(true);
 
   const batchFileRef = useRef<HTMLInputElement>(null);
   const outfitFileRef = useRef<HTMLInputElement>(null);
@@ -168,6 +173,15 @@ export const PhotoCuratorModal: React.FC<PhotoCuratorModalProps> = ({
   const chainRefUrlRef = useRef<string>('');
   const chainPinnedRef = useRef<boolean>(false);
   const batchCancelRef = useRef<boolean>(false);
+  const shotsRef = useRef<QueuedShot[]>(shots);
+
+  useEffect(() => {
+    shotsRef.current = shots;
+  }, [shots]);
+
+  useEffect(() => {
+    setShowOriginalCompare(false);
+  }, [activeIdx]);
 
   useEffect(() => {
     chainRefUrlRef.current = chainRefUrl;
@@ -567,9 +581,63 @@ export const PhotoCuratorModal: React.FC<PhotoCuratorModalProps> = ({
         },
         res.imageData
       );
-      updateShot(shot.id, { status: 'done', resultUrl: res.imageData, savedMomentId: momentId, matchedAspect: targetAspect });
+      if (keepOriginalCopy) {
+        const baseOgId = shot.sourceShotId || shot.id;
+        const currentList = shotsRef.current;
+        const ogShot = currentList.find((s) => s.id === baseOgId) || shot;
+        const generatedShot: QueuedShot = {
+          ...ogShot,
+          id: `shot_gen_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+          originalUrl: ogShot.originalUrl,
+          resultUrl: res.imageData,
+          savedMomentId: momentId,
+          sourceShotId: baseOgId,
+          isGeneratedCopy: true,
+          hasGeneratedCopy: false,
+          matchedAspect: targetAspect,
+          framingMode,
+          userInFrame: framingMode === 'selfie',
+          placementText: shot.placementText,
+          lightingMood: shot.lightingMood,
+          caption: shot.caption,
+          includePersona: true,
+          status: 'done',
+          error: undefined,
+        };
+        const updatedBase = currentList.map((s) =>
+          s.id === baseOgId
+            ? { ...s, status: 'idle' as const, error: undefined, hasGeneratedCopy: true }
+            : s.id === shot.id && s.id !== baseOgId
+              ? { ...s, status: 'done' as const, error: undefined }
+              : s
+        );
+        // Insert right after the OG and any existing takes of that same OG
+        let insertAt = updatedBase.findIndex((s) => s.id === baseOgId) + 1;
+        while (insertAt < updatedBase.length && updatedBase[insertAt].sourceShotId === baseOgId) {
+          insertAt++;
+        }
+        const safeInsertAt = insertAt > 0 ? insertAt : updatedBase.length;
+        const nextList = [
+          ...updatedBase.slice(0, safeInsertAt),
+          generatedShot,
+          ...updatedBase.slice(safeInsertAt),
+        ];
+        shotsRef.current = nextList;
+        setShots(nextList);
+        setActiveIdx(safeInsertAt);
+        setShowOriginalCompare(false);
+      } else {
+        updateShot(shot.id, { status: 'done', resultUrl: res.imageData, savedMomentId: momentId, matchedAspect: targetAspect });
+        setShowOriginalCompare(false);
+      }
       if (!options?.silentToast) {
-        flashNotice(chainEnabled ? `Curated (${targetAspect})! Locked for next shot.` : `Curated (${targetAspect}) & saved!`);
+        flashNotice(
+          keepOriginalCopy
+            ? `Added beside OG (${targetAspect}) & saved!`
+            : chainEnabled
+              ? `Curated (${targetAspect})! Locked for next shot.`
+              : `Curated (${targetAspect}) & saved!`
+        );
       }
       return { ok: true, resultUrl: res.imageData };
     } catch (err: any) {
@@ -578,14 +646,43 @@ export const PhotoCuratorModal: React.FC<PhotoCuratorModalProps> = ({
     }
   };
 
+  const handleUndoShot = (shot: QueuedShot) => {
+    const currentList = shotsRef.current;
+    if (shot.isGeneratedCopy) {
+      const remaining = currentList.filter((s) => s.id !== shot.id);
+      const baseOgId = shot.sourceShotId;
+      const stillHasCopies = baseOgId ? remaining.some((s) => s.sourceShotId === baseOgId) : false;
+      const finalList = remaining.map((s) =>
+        baseOgId && s.id === baseOgId ? { ...s, hasGeneratedCopy: stillHasCopies } : s
+      );
+      const targetIdx = baseOgId
+        ? Math.max(0, finalList.findIndex((s) => s.id === baseOgId))
+        : Math.max(0, Math.min(activeIdx - 1, finalList.length - 1));
+      shotsRef.current = finalList;
+      setShots(finalList);
+      setActiveIdx(targetIdx);
+      setShowOriginalCompare(false);
+      flashNotice('Back to original!');
+      return;
+    }
+    updateShot(shot.id, {
+      status: 'idle',
+      resultUrl: undefined,
+      savedMomentId: undefined,
+      error: undefined,
+    });
+    setShowOriginalCompare(false);
+    flashNotice('Reverted to original!');
+  };
+
   const handleCurateAll = async () => {
     if (batchProgress) {
       batchCancelRef.current = true;
       return;
     }
-    const pendingEntries = shots
-      .map((shot, idx) => ({ shot, idx }))
-      .filter(({ shot }) => shot.status !== 'done');
+    const pendingEntries = shotsRef.current
+      .map((shot) => shot)
+      .filter((shot) => !shot.isGeneratedCopy && !shot.hasGeneratedCopy && shot.status !== 'done');
     if (pendingEntries.length === 0) return;
 
     batchCancelRef.current = false;
@@ -596,8 +693,9 @@ export const PhotoCuratorModal: React.FC<PhotoCuratorModalProps> = ({
 
     for (let i = 0; i < pendingEntries.length; i++) {
       if (batchCancelRef.current) break;
-      const { shot, idx } = pendingEntries[i];
-      setActiveIdx(idx);
+      const shot = pendingEntries[i];
+      const liveIdx = shotsRef.current.findIndex((s) => s.id === shot.id);
+      if (liveIdx >= 0) setActiveIdx(liveIdx);
       setBatchProgress({ current: i + 1, total: pendingEntries.length });
       const res = await handleGenerateShot(shot, { chainOverride: runningChain, silentToast: true });
       if (res.ok) {
@@ -790,18 +888,27 @@ export const PhotoCuratorModal: React.FC<PhotoCuratorModalProps> = ({
                   </span>
                 )}
                 {activeShot.resultUrl && activeShot.resultUrl !== activeShot.originalUrl && (
-                  <button
-                    type="button"
-                    onPointerDown={() => setShowOriginalCompare(true)}
-                    onPointerUp={() => setShowOriginalCompare(false)}
-                    onPointerLeave={() => setShowOriginalCompare(false)}
-                    onPointerCancel={() => setShowOriginalCompare(false)}
-                    className={`absolute top-2.5 right-2.5 px-2 py-1 rounded-full text-[10px] font-medium flex items-center gap-1 cursor-pointer select-none shadow ${
-                      showOriginalCompare ? 'bg-[#00a884] text-white' : 'bg-black/65 text-white/90'
-                    }`}
-                  >
-                    <Eye size={11} /> {showOriginalCompare ? 'Original' : 'Before'}
-                  </button>
+                  <div className="absolute top-2.5 right-2.5 flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => handleUndoShot(activeShot)}
+                      aria-label="Undo generation"
+                      title={activeShot.isGeneratedCopy ? 'Remove this take & return to OG' : 'Revert to OG photo'}
+                      className="px-2 py-1 rounded-full text-[10px] font-medium flex items-center gap-1 cursor-pointer select-none shadow bg-black/70 hover:bg-black/85 text-white/95"
+                    >
+                      <Undo2 size={11} /> Undo
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowOriginalCompare((v) => !v)}
+                      aria-pressed={showOriginalCompare}
+                      className={`px-2 py-1 rounded-full text-[10px] font-medium flex items-center gap-1 cursor-pointer select-none shadow ${
+                        showOriginalCompare ? 'bg-[#00a884] text-white' : 'bg-black/65 text-white/90'
+                      }`}
+                    >
+                      <Eye size={11} /> {showOriginalCompare ? 'Original' : 'Before'}
+                    </button>
+                  </div>
                 )}
                 {savedNotice && (
                   <span className="absolute bottom-3 left-1/2 -translate-x-1/2 px-3 py-1 rounded-full bg-[#00a884] text-white text-[11px] font-medium shadow">
@@ -821,7 +928,12 @@ export const PhotoCuratorModal: React.FC<PhotoCuratorModalProps> = ({
                       idx === activeIdx ? 'border-[#21c063]' : 'border-transparent opacity-70'
                     }`}
                   >
-                    <img src={s.resultUrl || s.originalUrl} alt={`Shot ${idx + 1}`} className="w-full h-full object-cover" />
+                    <img src={s.resultUrl || s.originalUrl} alt={s.isGeneratedCopy ? `Curated take ${idx + 1}` : `Shot ${idx + 1}`} className="w-full h-full object-cover" />
+                    {!s.isGeneratedCopy && s.hasGeneratedCopy && (
+                      <span className="absolute bottom-0.5 left-0.5 px-1 rounded bg-black/75 text-[8px] font-bold text-white uppercase tracking-wider">
+                        OG
+                      </span>
+                    )}
                     {s.status === 'done' && (
                       <span className="absolute bottom-0.5 right-0.5 w-3.5 h-3.5 rounded-full bg-[#21c063] text-white flex items-center justify-center">
                         <Check size={9} strokeWidth={3} />
@@ -858,56 +970,73 @@ export const PhotoCuratorModal: React.FC<PhotoCuratorModalProps> = ({
                   }}
                 />
               </div>
-              {/* Batch Controls Bar (appears whenever 2+ shots are queued) */}
-              {shots.length >= 2 && (
-                <div className="px-2.5 pb-2 flex items-center justify-between gap-1.5 flex-wrap">
-                  <div className="flex items-center gap-1">
-                    <button
-                      type="button"
-                      disabled={Boolean(batchProgress)}
-                      onClick={() =>
-                        setShots((prev) => prev.map((s) => (s.status === 'done' ? s : { ...s, includePersona: true })))
-                      }
-                      className="px-2 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-[10px] font-medium text-white/90 disabled:opacity-40 cursor-pointer"
-                    >
-                      All +{chat.name}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={Boolean(batchProgress)}
-                      onClick={() =>
-                        setShots((prev) => prev.map((s) => (s.status === 'done' ? s : { ...s, includePersona: false })))
-                      }
-                      className="px-2 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-[10px] font-medium text-white/80 disabled:opacity-40 cursor-pointer"
-                    >
-                      All Raw
-                    </button>
+              {/* Keep-OG toggle + Batch Controls Bar */}
+              <div className="px-2.5 pb-2 space-y-1.5">
+                {shots.some((s) => s.includePersona) && (
+                  <label className="flex items-center justify-between gap-2 px-2 py-1 rounded-lg bg-white/[0.05] text-[10px] text-white/85 cursor-pointer select-none">
+                    <span className="truncate">Keep OG beside generated takes</span>
+                    <input
+                      type="checkbox"
+                      checked={keepOriginalCopy}
+                      onChange={(e) => setKeepOriginalCopy(e.target.checked)}
+                      className="w-3.5 h-3.5 accent-[#00a884] shrink-0"
+                    />
+                  </label>
+                )}
+                {shots.length >= 2 && (
+                  <div className="flex items-center justify-between gap-1.5 flex-wrap">
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        disabled={Boolean(batchProgress)}
+                        onClick={() =>
+                          setShots((prev) => prev.map((s) => (s.status === 'done' || s.isGeneratedCopy ? s : { ...s, includePersona: true })))
+                        }
+                        className="px-2 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-[10px] font-medium text-white/90 disabled:opacity-40 cursor-pointer"
+                      >
+                        All +{chat.name}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={Boolean(batchProgress)}
+                        onClick={() =>
+                          setShots((prev) => prev.map((s) => (s.status === 'done' || s.isGeneratedCopy ? s : { ...s, includePersona: false })))
+                        }
+                        className="px-2 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-[10px] font-medium text-white/80 disabled:opacity-40 cursor-pointer"
+                      >
+                        All Raw
+                      </button>
+                    </div>
+                    {(() => {
+                      const pendingCount = shots.filter((s) => !s.isGeneratedCopy && !s.hasGeneratedCopy && s.status !== 'done').length;
+                      if (!batchProgress && pendingCount === 0) return null;
+                      return (
+                        <button
+                          type="button"
+                          onClick={() => void handleCurateAll()}
+                          className={`px-2.5 py-1 rounded-lg text-[10.5px] font-semibold inline-flex items-center gap-1 cursor-pointer shrink-0 ${
+                            batchProgress
+                              ? 'bg-amber-500 text-[#1c1917]'
+                              : 'bg-[#00a884] hover:bg-[#009475] text-white'
+                          }`}
+                        >
+                          {batchProgress ? (
+                            <>
+                              <Square size={10} fill="currentColor" />
+                              <span>Stop ({batchProgress.current}/{batchProgress.total})</span>
+                            </>
+                          ) : (
+                            <>
+                              <Layers size={11} />
+                              <span>Curate All ({pendingCount})</span>
+                            </>
+                          )}
+                        </button>
+                      );
+                    })()}
                   </div>
-                  {(batchProgress || shots.some((s) => s.status !== 'done')) && (
-                    <button
-                      type="button"
-                      onClick={() => void handleCurateAll()}
-                      className={`px-2.5 py-1 rounded-lg text-[10.5px] font-semibold inline-flex items-center gap-1 cursor-pointer shrink-0 ${
-                        batchProgress
-                          ? 'bg-amber-500 text-[#1c1917]'
-                          : 'bg-[#00a884] hover:bg-[#009475] text-white'
-                      }`}
-                    >
-                      {batchProgress ? (
-                        <>
-                          <Square size={10} fill="currentColor" />
-                          <span>Stop ({batchProgress.current}/{batchProgress.total})</span>
-                        </>
-                      ) : (
-                        <>
-                          <Layers size={11} />
-                          <span>Curate All ({shots.filter((s) => s.status !== 'done').length})</span>
-                        </>
-                      )}
-                    </button>
-                  )}
-                </div>
-              )}
+                )}
+              </div>
             </div>
 
             {/* Right: Controls */}
