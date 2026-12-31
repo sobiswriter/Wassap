@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {
   CURATOR_ASPECT_OPTIONS,
+  CURATOR_CANDID_POSES,
   CURATOR_QUICK_POSES,
   buildCuratorPrePassPrompt,
   buildCuratorPrompt,
@@ -71,4 +72,40 @@ test('pose reroll prompt avoids prior poses and backend handlers stay in parity'
   const modalSrc = fs.readFileSync('components/PhotoCuratorModal.tsx', 'utf8');
   assert.match(modalSrc, /look-lock-picker/);
   assert.match(modalSrc, /chainPinnedRef/);
+});
+
+test('candid background framing mode places only persona in background without adding user', () => {
+  const slots = buildCuratorReferenceStack({
+    sceneImage: 'data:image/jpeg;base64,AAA=',
+    personaAvatar: 'data:image/jpeg;base64,BBB=',
+    includePersona: true,
+  });
+  const candidPrompt = buildCuratorPrompt({
+    personaName: 'Maya',
+    slots,
+    userInFrame: false,
+    framingMode: 'candid',
+  });
+  assert.match(candidPrompt, /CANDID BACKGROUND PLACEMENT \(CRITICAL\)/);
+  assert.match(candidPrompt, /Do NOT add the user, photographer, or any other extra person/);
+  assert.match(candidPrompt, /mid-ground or background/);
+  assert.equal(candidPrompt.includes('USER ALREADY IN FRAME (CRITICAL)'), false);
+
+  const prePass = buildCuratorPrePassPrompt({
+    personaName: 'Maya',
+    framingMode: 'candid',
+  });
+  assert.match(prePass, /FRAMING MODE \(CANDID BACKGROUND\)/);
+  assert.match(prePass, /do NOT add the user/i);
+  assert.ok(CURATOR_CANDID_POSES.length >= 4);
+
+  const genApi = fs.readFileSync('api/gemini/generate.ts', 'utf8');
+  const serverHandler = fs.readFileSync('server/vertexHandler.ts', 'utf8');
+  assert.match(genApi, /FRAMING MODE \(CANDID BACKGROUND\)/);
+  assert.match(serverHandler, /FRAMING MODE \(CANDID BACKGROUND\)/);
+
+  const modalSrc = fs.readFileSync('components/PhotoCuratorModal.tsx', 'utf8');
+  assert.match(modalSrc, /CURATOR_FRAMING_OPTIONS/);
+  assert.match(modalSrc, /CURATOR_CANDID_POSES/);
+  assert.match(modalSrc, /framingMode/);
 });

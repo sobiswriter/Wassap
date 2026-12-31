@@ -598,6 +598,8 @@ export interface WardrobePreset {
   updatedAt?: string;
 }
 
+export type CuratorFramingMode = 'solo' | 'selfie' | 'candid';
+
 export interface StudioMoment {
   id: string;
   kind: 'raw' | 'curated' | 'edited';
@@ -609,6 +611,7 @@ export interface StudioMoment {
   dateKey: string;
   includePersona?: boolean;
   userInFrame?: boolean;
+  framingMode?: CuratorFramingMode;
   outfitText?: string;
   promptUsed?: string;
   sourceMediaId?: string;

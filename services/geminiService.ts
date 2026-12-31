@@ -7,6 +7,7 @@ import {
   buildCuratorPrePassPrompt,
   buildFallbackCuratorSuggestion,
   parseCuratorSuggestionJson,
+  type CuratorFramingMode,
   type CuratorRefSlot,
 } from '../utils/photoCurator';
 import {
@@ -3246,11 +3247,12 @@ export async function suggestPhotoCuration(params: {
   language?: string;
   location?: string;
   previousOutfit?: string;
+  framingMode?: CuratorFramingMode;
   avoidPoses?: string[];
   rerollPose?: boolean;
   settings?: AppSettings;
 }): Promise<{ suggestion: CuratorSuggestion; usedFallback: boolean; error?: string }> {
-  const fallback = buildFallbackCuratorSuggestion(params.personaName, false, params.location);
+  const fallback = buildFallbackCuratorSuggestion(params.personaName, false, params.location, params.framingMode);
   const settings = params.settings;
   const provider = settings?.aiProvider || 'vertex';
   const compressed = await downscaleReferenceImageDataUrl(params.imageDataUrl, 768, 0.78);
@@ -3273,6 +3275,7 @@ export async function suggestPhotoCuration(params: {
           language: params.language,
           location: params.location,
           previousOutfit: params.previousOutfit,
+          framingMode: params.framingMode,
           avoidPoses: params.avoidPoses,
           rerollPose: params.rerollPose,
         }),
@@ -3300,6 +3303,7 @@ export async function suggestPhotoCuration(params: {
       speechStyle: params.speechStyle,
       location: params.location,
       previousOutfit: params.previousOutfit,
+      framingMode: params.framingMode,
       avoidPoses: params.avoidPoses,
       rerollPose: params.rerollPose,
     });

@@ -38,12 +38,16 @@ import type {
 } from '../types';
 import {
   CURATOR_ASPECT_OPTIONS,
+  CURATOR_CANDID_POSES,
+  CURATOR_FRAMING_OPTIONS,
   CURATOR_QUICK_POSES,
   buildCuratorPrompt,
   buildCuratorReferenceStack,
   pickClosestCuratorAspectRatio,
+  resolveCuratorFramingMode,
   type CuratorAspectChoice,
   type CuratorAspectRatio,
+  type CuratorFramingMode,
 } from '../utils/photoCurator';
 import {
   generateCuratedMomentImage,
@@ -71,6 +75,7 @@ interface QueuedShot {
   poseCursor?: number;
   lightingMood: string;
   userInFrame: boolean;
+  framingMode?: CuratorFramingMode;
   includePersona: boolean;
   suggestion?: CuratorSuggestion;
   status: 'idle' | 'suggesting' | 'generating' | 'done' | 'error';
@@ -330,6 +335,7 @@ export const PhotoCuratorModal: React.FC<PhotoCuratorModalProps> = ({
 
   const handleSuggest = async (shot: QueuedShot, options?: { rerollPose?: boolean }) => {
     const rerollPose = Boolean(options?.rerollPose);
+    const currentFraming = resolveCuratorFramingMode(shot.framingMode, shot.userInFrame);
     const existingHistory = Array.isArray(shot.poseHistory) ? shot.poseHistory : [];
     const avoidPoses = rerollPose
       ? Array.from(new Set([...existingHistory, shot.placementText.trim()].filter(Boolean))).slice(-6)
@@ -344,11 +350,18 @@ export const PhotoCuratorModal: React.FC<PhotoCuratorModalProps> = ({
       language: chat.language,
       location: location.trim() || undefined,
       previousOutfit: chainEnabled && chainRefUrl ? outfitText.trim() || undefined : undefined,
+      framingMode: currentFraming,
       avoidPoses,
       rerollPose,
       settings,
     });
     const sug = res.suggestion;
+    const nextFraming: CuratorFramingMode =
+      rerollPose || currentFraming === 'candid'
+        ? currentFraming
+        : sug.personAlreadyInFrame
+          ? 'selfie'
+          : 'solo';
     const nextPlacement = rerollPose
       ? sug.suggestedPlacement
       : (shot.placementText || sug.suggestedPlacement);
@@ -360,7 +373,8 @@ export const PhotoCuratorModal: React.FC<PhotoCuratorModalProps> = ({
     updateShot(shot.id, {
       status: shot.resultUrl ? 'done' : 'idle',
       suggestion: sug,
-      userInFrame: rerollPose ? shot.userInFrame : sug.personAlreadyInFrame,
+      framingMode: nextFraming,
+      userInFrame: nextFraming === 'selfie',
       lightingMood: shot.lightingMood || sug.lightingMood,
       placementText: nextPlacement,
       poseHistory: mergedHistory,
@@ -488,6 +502,7 @@ export const PhotoCuratorModal: React.FC<PhotoCuratorModalProps> = ({
 
       const activeChainUrl = options?.chainOverride !== undefined ? options.chainOverride : chainRefUrlRef.current;
       const targetAspect = await resolveAspectForShot(shot);
+      const framingMode = resolveCuratorFramingMode(shot.framingMode, shot.userInFrame);
 
       const slots = buildCuratorReferenceStack({
         sceneImage: shot.originalUrl,
@@ -502,7 +517,8 @@ export const PhotoCuratorModal: React.FC<PhotoCuratorModalProps> = ({
       const prompt = buildCuratorPrompt({
         personaName: chat.name,
         slots,
-        userInFrame: shot.userInFrame,
+        userInFrame: framingMode === 'selfie',
+        framingMode,
         placementText: shot.placementText,
         outfitText: outfitText.trim() || undefined,
         lightingMood: shot.lightingMood || undefined,
@@ -543,7 +559,8 @@ export const PhotoCuratorModal: React.FC<PhotoCuratorModalProps> = ({
           location: location.trim() || undefined,
           dateKey: getAppDateKey(settings),
           includePersona: true,
-          userInFrame: shot.userInFrame,
+          userInFrame: framingMode === 'selfie',
+          framingMode,
           outfitText: outfitText.trim() || undefined,
           promptUsed: prompt.slice(0, 600),
           createdAt: new Date().toISOString(),
@@ -984,22 +1001,57 @@ export const PhotoCuratorModal: React.FC<PhotoCuratorModalProps> = ({
                       </div>
                     </div>
 
-                    <label className="flex items-center justify-between gap-2.5 px-3 py-2 rounded-xl border app-border cursor-pointer">
-                      <div className="min-w-0">
-                        <div className="text-[12px] font-medium text-primary">
-                          I&apos;m already in this photo (selfie)
+                    {/* Framing Mode Selector: Solo / Selfie / Candid (background) */}
+                    {(() => {
+                      const activeFraming = resolveCuratorFramingMode(activeShot.framingMode, activeShot.userInFrame);
+                      const framingHint =
+                        activeFraming === 'selfie'
+                          ? `Keeps you unchanged & puts ${chat.name} beside you`
+                          : activeFraming === 'candid'
+                            ? `Only ${chat.name} in the background · doesn't add you`
+                            : `Places ${chat.name} naturally as the main subject`;
+                      return (
+                        <div className="px-3 py-2 rounded-xl border app-border space-y-1.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[12px] font-medium text-primary">Photo framing</span>
+                            <span className="text-[10px] font-semibold text-[#008069] dark:text-[#21c063]">
+                              {activeFraming === 'candid' ? 'Background only' : activeFraming === 'selfie' ? 'You + ' + chat.name : 'Solo shot'}
+                            </span>
+                          </div>
+                          <div
+                            role="radiogroup"
+                            aria-label="Photo framing"
+                            className="grid grid-cols-3 gap-1 p-0.5 rounded-lg bg-black/[0.04] dark:bg-white/[0.05] border app-border"
+                          >
+                            {CURATOR_FRAMING_OPTIONS.map((opt) => {
+                              const active = activeFraming === opt.id;
+                              return (
+                                <button
+                                  key={opt.id}
+                                  type="button"
+                                  role="radio"
+                                  aria-checked={active}
+                                  onClick={() =>
+                                    updateShot(activeShot.id, {
+                                      framingMode: opt.id,
+                                      userInFrame: opt.id === 'selfie',
+                                    })
+                                  }
+                                  className={`py-1.5 px-2 rounded-md text-[11px] font-semibold transition-colors cursor-pointer ${
+                                    active
+                                      ? 'bg-[#00a884] text-white shadow-sm'
+                                      : 'text-secondary hover:text-primary'
+                                  }`}
+                                >
+                                  {opt.label}
+                                </button>
+                              );
+                            })}
+                          </div>
+                          <p className="text-[10px] text-secondary">{framingHint}</p>
                         </div>
-                        <div className="text-[10px] text-secondary">
-                          Keeps you unchanged & puts {chat.name} beside you
-                        </div>
-                      </div>
-                      <input
-                        type="checkbox"
-                        checked={activeShot.userInFrame}
-                        onChange={(e) => updateShot(activeShot.id, { userInFrame: e.target.checked })}
-                        className="w-4 h-4 accent-[#00a884] shrink-0"
-                      />
-                    </label>
+                      );
+                    })()}
 
                     {/* Visible Look Lock Card (thumbnail + change/pin picker) */}
                     <div className="px-2.5 py-2 rounded-xl border app-border flex items-center gap-2.5">
@@ -1071,7 +1123,11 @@ export const PhotoCuratorModal: React.FC<PhotoCuratorModalProps> = ({
                         maxLength={180}
                         value={activeShot.placementText}
                         onChange={(e) => updateShot(activeShot.id, { placementText: e.target.value })}
-                        placeholder="Pose / placement (e.g. leaning on railing laughing)"
+                        placeholder={
+                          resolveCuratorFramingMode(activeShot.framingMode, activeShot.userInFrame) === 'candid'
+                            ? 'Background pose (e.g. walking near railing, looking away)'
+                            : 'Pose / placement (e.g. leaning on railing laughing)'
+                        }
                         className="flex-1 min-w-0 px-3 py-2 rounded-xl border app-border bg-transparent text-primary placeholder-secondary outline-none focus:border-[#00a884]"
                       />
                       <button
@@ -1124,7 +1180,10 @@ export const PhotoCuratorModal: React.FC<PhotoCuratorModalProps> = ({
                     </div>
                     {showQuickPoses && (
                       <div className="flex flex-wrap gap-1 pt-0.5">
-                        {CURATOR_QUICK_POSES.map((pose) => (
+                        {(resolveCuratorFramingMode(activeShot.framingMode, activeShot.userInFrame) === 'candid'
+                          ? CURATOR_CANDID_POSES
+                          : CURATOR_QUICK_POSES
+                        ).map((pose) => (
                           <button
                             key={pose}
                             type="button"

@@ -1,6 +1,27 @@
-import type { CuratorSuggestion } from '../types';
+import type { CuratorFramingMode, CuratorSuggestion } from '../types';
+
+export type { CuratorFramingMode };
 
 export const CURATOR_MAX_REFS = 4;
+
+export const CURATOR_FRAMING_OPTIONS: Array<{
+  id: CuratorFramingMode;
+  label: string;
+}> = [
+  { id: 'solo', label: 'Solo' },
+  { id: 'selfie', label: 'Selfie' },
+  { id: 'candid', label: 'Candid' },
+];
+
+export function resolveCuratorFramingMode(
+  framingMode?: CuratorFramingMode,
+  userInFrame?: boolean
+): CuratorFramingMode {
+  if (framingMode === 'solo' || framingMode === 'selfie' || framingMode === 'candid') {
+    return framingMode;
+  }
+  return userInFrame ? 'selfie' : 'solo';
+}
 
 export type CuratorRefRole = 'scene' | 'persona' | 'chain' | 'outfit' | 'extra';
 export type CuratorAspectRatio = '1:1' | '3:4' | '4:3' | '4:5' | '9:16' | '16:9';
@@ -105,6 +126,7 @@ export function buildCuratorPrompt(input: {
   personaName: string;
   slots: CuratorRefSlot[];
   userInFrame: boolean;
+  framingMode?: CuratorFramingMode;
   placementText?: string;
   outfitText?: string;
   lightingMood?: string;
@@ -113,6 +135,7 @@ export function buildCuratorPrompt(input: {
   aspectRatio?: CuratorAspectRatio;
 }): string {
   const name = input.personaName?.trim() || 'the persona';
+  const effectiveMode = resolveCuratorFramingMode(input.framingMode, input.userInFrame);
   const sceneIdx = input.slots.findIndex((s) => s.role === 'scene') + 1;
   const personaIdx = input.slots.findIndex((s) => s.role === 'persona') + 1;
   const chainIdx = input.slots.findIndex((s) => s.role === 'chain') + 1;
@@ -124,9 +147,13 @@ export function buildCuratorPrompt(input: {
     `REAL-PHOTO ANCHOR [Image ${sceneIdx || 1}]: Keep the exact real location, perspective, lens distortion, camera grain, ambient color temperature, background objects, and shadows from [Image ${sceneIdx || 1}] intact. Do NOT repaint it into polished stock photography or studio lighting.`,
   ];
 
-  if (input.userInFrame) {
+  if (effectiveMode === 'selfie') {
     lines.push(
       `USER ALREADY IN FRAME (CRITICAL): Preserve the existing person(s) already visible in [Image ${sceneIdx || 1}] completely unchanged — exact same face, expression, skin tone, hair, pose, clothing, and position. Do NOT replace, morph, beautify, or duplicate them. Naturally place ${name} beside or slightly behind them sharing the exact same lighting, shadow falloff, and camera depth of field.`
+    );
+  } else if (effectiveMode === 'candid') {
+    lines.push(
+      `CANDID BACKGROUND PLACEMENT (CRITICAL): Do NOT add the user, photographer, or any other extra person into the frame — place ONLY ${name} naturally in the mid-ground or background of [Image ${sceneIdx || 1}], never close-up or centered in the foreground. Scale ${name} accurately to the scene's perspective, vanishing point, and surrounding objects at that deeper distance. Keep ${name} genuinely candid and unposed (caught in the moment — looking slightly away, walking, browsing, sitting, or taking in the surroundings rather than posing directly at the camera), with grounded contact shadows, ambient color falloff, and slightly softer natural camera depth-of-field matching that exact background distance.`
     );
   } else {
     lines.push(
@@ -165,6 +192,8 @@ export function buildCuratorPrompt(input: {
 
   if (input.placementText?.trim()) {
     lines.push(`PLACEMENT & POSE: ${input.placementText.trim()}.`);
+  } else if (effectiveMode === 'candid') {
+    lines.push(`PLACEMENT & POSE: Placed organically off-center in the background/mid-ground of the scene, relaxed and unposed, not looking straight at the camera.`);
   }
   if (input.lightingMood?.trim()) {
     lines.push(`LIGHTING & COLOR MATCH: ${input.lightingMood.trim()}.`);
@@ -192,9 +221,23 @@ export function buildCuratorPrompt(input: {
 export function buildFallbackCuratorSuggestion(
   personaName: string,
   userInFrameGuess = false,
-  location?: string
+  location?: string,
+  framingMode?: CuratorFramingMode
 ): CuratorSuggestion {
   const place = location?.trim() || 'this spot';
+  const mode = resolveCuratorFramingMode(framingMode, userInFrameGuess);
+  if (mode === 'candid') {
+    return {
+      personAlreadyInFrame: false,
+      lightingMood: 'Natural ambient light matching the background depth',
+      cameraAngle: 'Handheld eye-level candid framing',
+      suggestedPlacement: 'Tucked naturally in the mid-ground/background, unposed and looking away',
+      suggestedOutfit: 'Effortless casual outfit matching the weather and vibe',
+      suggestedCaption: location?.trim() ? `Caught in the moment at ${location.trim()}` : 'Candid moment',
+      personaNote: `Ooh just drop me somewhere in the background of ${place} doing my thing — super candid like you caught me off guard.`,
+      mood: 'warm',
+    };
+  }
   return {
     personAlreadyInFrame: userInFrameGuess,
     lightingMood: 'Natural ambient light matching the scene',
@@ -253,15 +296,23 @@ export function buildCuratorPrePassPrompt(input: {
   speechStyle?: string;
   location?: string;
   previousOutfit?: string;
+  framingMode?: CuratorFramingMode;
   avoidPoses?: string[];
   rerollPose?: boolean;
 }): string {
   const avoidList = (input.avoidPoses || []).map((p) => p.trim()).filter(Boolean).slice(-6);
+  const framingInstruction =
+    input.framingMode === 'candid'
+      ? `FRAMING MODE (CANDID BACKGROUND): The user wants ONLY ${input.personaName} placed further back in the mid-ground or background (do NOT add the user). Suggest an unposed, off-camera-gaze candid background placement & pose.`
+      : input.framingMode === 'selfie'
+        ? `FRAMING MODE (SELFIE): The user is already in the photo; keep them unchanged and suggest placing ${input.personaName} beside or slightly behind them.`
+        : '';
   return [
     `Inspect the uploaded photo and help plan a realistic, tasteful memory photo curation for ${input.personaName}${input.personaRole ? ` (${input.personaRole})` : ''}.`,
     input.speechStyle ? `Persona voice style for "personaNote": ${input.speechStyle}` : '',
     input.location ? `Location hint: ${input.location}` : '',
     input.previousOutfit ? `Outfit from previous shot in this trip (keep consistent if same outing!): ${input.previousOutfit}` : '',
+    framingInstruction,
     input.rerollPose
       ? `POSE VARIATION REQUIRED: Suggest a FRESH, noticeably different natural pose, gesture, head angle, or placement for ${input.personaName} inside this same scene.`
       : '',
@@ -271,7 +322,9 @@ export function buildCuratorPrePassPrompt(input: {
     `Analyze carefully:`,
     `1. Is a real human person already prominently visible in the photo (selfie/portrait)? Set personAlreadyInFrame true if so, false if empty scenery/place/food/room.`,
     `2. Describe actual lighting mood and camera angle briefly so a compositing model matches them.`,
-    `3. Suggest a natural placement & pose for ${input.personaName} (beside/slightly behind if personAlreadyInFrame is true).`,
+    input.framingMode === 'candid'
+      ? `3. Suggest a natural mid-ground/background candid placement & unposed posture for ${input.personaName} (never close-up or posing directly at the lens).`
+      : `3. Suggest a natural placement & pose for ${input.personaName} (beside/slightly behind if personAlreadyInFrame is true).`,
     `4. Suggest a realistic outfit fitting the setting/weather (or matching previousOutfit if provided).`,
     `5. Suggest a short natural caption.`,
     `6. Write "personaNote" in FIRST PERSON as ${input.personaName} reacting warmly and telling the user how she'd pose/dress/fit into this shot (1-2 casual sentences, zero AI talk).`,
@@ -289,4 +342,13 @@ export const CURATOR_QUICK_POSES: string[] = [
   'Looking back over shoulder candidly',
   'Hands in pockets, soft natural gaze',
   'Sitting casually holding a drink',
+];
+
+export const CURATOR_CANDID_POSES: string[] = [
+  'Walking in background, glancing away',
+  'Standing by railing taking in the view',
+  'Seated at a far table, looking down',
+  'Browsing casually off-center, unposed',
+  'Leaning on a wall in the mid-ground',
+  'Mid-step near corner, soft candid profile',
 ];

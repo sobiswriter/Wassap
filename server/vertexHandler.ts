@@ -622,6 +622,7 @@ export async function handleVertexCuratorSuggest(payload: {
   language?: string;
   location?: string;
   previousOutfit?: string;
+  framingMode?: string;
   avoidPoses?: string[];
   rerollPose?: boolean;
 }): Promise<{ ok: boolean; rawText?: string; model?: string; error?: string }> {
@@ -632,6 +633,16 @@ export async function handleVertexCuratorSuggest(payload: {
     }
     const ai = getVertexClient();
     const personaName = String(payload?.personaName || 'your companion').trim().slice(0, 60);
+    const framingMode =
+      payload?.framingMode === 'candid' || payload?.framingMode === 'selfie' || payload?.framingMode === 'solo'
+        ? payload.framingMode
+        : undefined;
+    const framingInstruction =
+      framingMode === 'candid'
+        ? `FRAMING MODE (CANDID BACKGROUND): The user wants ONLY ${personaName} placed further back in the mid-ground or background (do NOT add the user). Suggest an unposed, off-camera-gaze candid background placement & pose.`
+        : framingMode === 'selfie'
+          ? `FRAMING MODE (SELFIE): The user is already in the photo; keep them unchanged and suggest placing ${personaName} beside or slightly behind them.`
+          : '';
     const avoidList = Array.isArray(payload?.avoidPoses)
       ? payload.avoidPoses.map((p) => String(p || '').trim().slice(0, 120)).filter(Boolean).slice(-6)
       : [];
@@ -640,6 +651,7 @@ export async function handleVertexCuratorSuggest(payload: {
       payload?.speechStyle ? `Persona voice style for "personaNote": ${String(payload.speechStyle).slice(0, 200)}` : '',
       payload?.location ? `Location hint: ${String(payload.location).slice(0, 100)}` : '',
       payload?.previousOutfit ? `Outfit from previous shot in this trip (keep consistent if same outing!): ${String(payload.previousOutfit).slice(0, 180)}` : '',
+      framingInstruction,
       payload?.rerollPose
         ? `POSE VARIATION REQUIRED: Suggest a FRESH, noticeably different natural pose, gesture, head angle, or placement for ${personaName} inside this same scene.`
         : '',
@@ -649,7 +661,9 @@ export async function handleVertexCuratorSuggest(payload: {
       `Analyze carefully:`,
       `1. Is a real human person already prominently visible in the photo (selfie/portrait)? Set personAlreadyInFrame true if so, false if empty scenery/place/food/room.`,
       `2. Describe actual lighting mood and camera angle briefly so a compositing model matches them.`,
-      `3. Suggest a natural placement & pose for ${personaName} (beside/slightly behind if personAlreadyInFrame is true).`,
+      framingMode === 'candid'
+        ? `3. Suggest a natural mid-ground/background candid placement & unposed posture for ${personaName} (never close-up or posing directly at the lens).`
+        : `3. Suggest a natural placement & pose for ${personaName} (beside/slightly behind if personAlreadyInFrame is true).`,
       `4. Suggest a realistic outfit fitting the setting/weather (or matching previousOutfit if provided).`,
       `5. Suggest a short natural caption.`,
       `6. Write "personaNote" in FIRST PERSON as ${personaName} reacting warmly and telling the user how she/he would pose/dress/fit into this shot (1-2 casual sentences, zero AI talk).`,
