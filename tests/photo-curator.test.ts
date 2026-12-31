@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {
   CURATOR_ASPECT_OPTIONS,
+  CURATOR_QUICK_POSES,
+  buildCuratorPrePassPrompt,
   buildCuratorPrompt,
   buildCuratorReferenceStack,
   pickClosestCuratorAspectRatio,
@@ -46,4 +48,27 @@ test('PhotoCuratorModal wires dynamic aspect ratio matching and sequential batch
   assert.match(src, /handleCurateAll/);
   assert.match(src, /chainRefUrlRef/);
   assert.match(src, /batchCancelRef/);
+});
+
+test('pose reroll prompt avoids prior poses and backend handlers stay in parity', () => {
+  const prompt = buildCuratorPrePassPrompt({
+    personaName: 'Maya',
+    avoidPoses: ['Standing near window', 'Peace sign'],
+    rerollPose: true,
+  });
+  assert.match(prompt, /POSE VARIATION REQUIRED/);
+  assert.match(prompt, /Standing near window/);
+  assert.match(prompt, /Peace sign/);
+  assert.ok(CURATOR_QUICK_POSES.length >= 4);
+
+  const genApi = fs.readFileSync('api/gemini/generate.ts', 'utf8');
+  const serverHandler = fs.readFileSync('server/vertexHandler.ts', 'utf8');
+  assert.match(genApi, /avoidPoses/);
+  assert.match(genApi, /rerollPose/);
+  assert.match(serverHandler, /avoidPoses/);
+  assert.match(serverHandler, /rerollPose/);
+
+  const modalSrc = fs.readFileSync('components/PhotoCuratorModal.tsx', 'utf8');
+  assert.match(modalSrc, /look-lock-picker/);
+  assert.match(modalSrc, /chainPinnedRef/);
 });

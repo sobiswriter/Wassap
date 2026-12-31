@@ -6127,6 +6127,7 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
               <PhotoCuratorModal
                 chat={target}
                 settings={settings}
+                studioMoments={studioMoments}
                 initialImageUrl={curatorRequest.imageUrl}
                 initialTripId={curatorRequest.tripId}
                 initialLocation={curatorRequest.location}

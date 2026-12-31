@@ -622,6 +622,8 @@ export async function handleVertexCuratorSuggest(payload: {
   language?: string;
   location?: string;
   previousOutfit?: string;
+  avoidPoses?: string[];
+  rerollPose?: boolean;
 }): Promise<{ ok: boolean; rawText?: string; model?: string; error?: string }> {
   try {
     const resolved = await resolveMediaToInlineData(payload?.image, payload?.mimeType || 'image/jpeg');
@@ -630,11 +632,20 @@ export async function handleVertexCuratorSuggest(payload: {
     }
     const ai = getVertexClient();
     const personaName = String(payload?.personaName || 'your companion').trim().slice(0, 60);
+    const avoidList = Array.isArray(payload?.avoidPoses)
+      ? payload.avoidPoses.map((p) => String(p || '').trim().slice(0, 120)).filter(Boolean).slice(-6)
+      : [];
     const prompt = [
       `Inspect the uploaded photo and help plan a realistic, tasteful memory photo curation for ${personaName}${payload?.personaRole ? ` (${payload.personaRole})` : ''}.`,
       payload?.speechStyle ? `Persona voice style for "personaNote": ${String(payload.speechStyle).slice(0, 200)}` : '',
       payload?.location ? `Location hint: ${String(payload.location).slice(0, 100)}` : '',
       payload?.previousOutfit ? `Outfit from previous shot in this trip (keep consistent if same outing!): ${String(payload.previousOutfit).slice(0, 180)}` : '',
+      payload?.rerollPose
+        ? `POSE VARIATION REQUIRED: Suggest a FRESH, noticeably different natural pose, gesture, head angle, or placement for ${personaName} inside this same scene.`
+        : '',
+      avoidList.length > 0
+        ? `DO NOT repeat these previously used poses: ${avoidList.map((p) => `"${p}"`).join(', ')}.`
+        : '',
       `Analyze carefully:`,
       `1. Is a real human person already prominently visible in the photo (selfie/portrait)? Set personAlreadyInFrame true if so, false if empty scenery/place/food/room.`,
       `2. Describe actual lighting mood and camera angle briefly so a compositing model matches them.`,
@@ -653,7 +664,7 @@ export async function handleVertexCuratorSuggest(payload: {
       contents: [{ role: 'user', parts: [resolved, { text: prompt }] }],
       config: {
         systemInstruction: `${personaLanguageInstruction(payload?.language)}\nOutput strictly valid JSON matching the requested schema.`,
-        temperature: 0.65,
+        temperature: payload?.rerollPose ? 0.9 : 0.65,
         maxOutputTokens: 768,
         responseMimeType: 'application/json',
       },

@@ -253,12 +253,21 @@ export function buildCuratorPrePassPrompt(input: {
   speechStyle?: string;
   location?: string;
   previousOutfit?: string;
+  avoidPoses?: string[];
+  rerollPose?: boolean;
 }): string {
+  const avoidList = (input.avoidPoses || []).map((p) => p.trim()).filter(Boolean).slice(-6);
   return [
     `Inspect the uploaded photo and help plan a realistic, tasteful memory photo curation for ${input.personaName}${input.personaRole ? ` (${input.personaRole})` : ''}.`,
     input.speechStyle ? `Persona voice style for "personaNote": ${input.speechStyle}` : '',
     input.location ? `Location hint: ${input.location}` : '',
     input.previousOutfit ? `Outfit from previous shot in this trip (keep consistent if same outing!): ${input.previousOutfit}` : '',
+    input.rerollPose
+      ? `POSE VARIATION REQUIRED: Suggest a FRESH, noticeably different natural pose, gesture, head angle, or placement for ${input.personaName} inside this same scene.`
+      : '',
+    avoidList.length > 0
+      ? `DO NOT repeat these previously used poses: ${avoidList.map((p) => `"${p}"`).join(', ')}.`
+      : '',
     `Analyze carefully:`,
     `1. Is a real human person already prominently visible in the photo (selfie/portrait)? Set personAlreadyInFrame true if so, false if empty scenery/place/food/room.`,
     `2. Describe actual lighting mood and camera angle briefly so a compositing model matches them.`,
@@ -272,3 +281,12 @@ export function buildCuratorPrePassPrompt(input: {
     .filter(Boolean)
     .join('\n');
 }
+
+export const CURATOR_QUICK_POSES: string[] = [
+  'Candid laugh looking slightly away',
+  'Relaxed leaning pose, warm smile',
+  'Playful peace sign near cheek',
+  'Looking back over shoulder candidly',
+  'Hands in pockets, soft natural gaze',
+  'Sitting casually holding a drink',
+];

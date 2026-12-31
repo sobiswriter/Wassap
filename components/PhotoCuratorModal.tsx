@@ -13,15 +13,20 @@ import {
   Trash2,
   ChevronDown,
   ChevronUp,
+  ChevronLeft,
+  ChevronRight,
   Check,
   Bookmark,
   Home,
   Camera,
   Download,
   RotateCcw,
+  RefreshCw,
   Eye,
   Layers,
   Square,
+  Image as ImageIcon,
+  Pin,
 } from 'lucide-react';
 import { dataUrlToFile } from '../utils/curatedCamera';
 import type {
@@ -33,6 +38,7 @@ import type {
 } from '../types';
 import {
   CURATOR_ASPECT_OPTIONS,
+  CURATOR_QUICK_POSES,
   buildCuratorPrompt,
   buildCuratorReferenceStack,
   pickClosestCuratorAspectRatio,
@@ -61,6 +67,8 @@ interface QueuedShot {
   matchedAspect?: CuratorAspectRatio;
   caption: string;
   placementText: string;
+  poseHistory?: string[];
+  poseCursor?: number;
   lightingMood: string;
   userInFrame: boolean;
   includePersona: boolean;
@@ -86,6 +94,7 @@ function measureImageDimensions(dataUrl: string): Promise<{ width: number; heigh
 interface PhotoCuratorModalProps {
   chat: Chat;
   settings: AppSettings;
+  studioMoments?: StudioMoment[];
   initialImageUrl?: string;
   initialTripId?: string;
   initialLocation?: string;
@@ -99,6 +108,7 @@ interface PhotoCuratorModalProps {
 export const PhotoCuratorModal: React.FC<PhotoCuratorModalProps> = ({
   chat,
   settings,
+  studioMoments = [],
   initialImageUrl,
   initialTripId,
   initialLocation = '',
@@ -131,6 +141,10 @@ export const PhotoCuratorModal: React.FC<PhotoCuratorModalProps> = ({
   const [extraImageUrl, setExtraImageUrl] = useState<string>('');
   const [chainEnabled, setChainEnabled] = useState(true);
   const [chainRefUrl, setChainRefUrl] = useState<string>('');
+  const [chainPinned, setChainPinned] = useState<boolean>(false);
+  const [showLookPicker, setShowLookPicker] = useState<boolean>(false);
+  const [lookPickerUrls, setLookPickerUrls] = useState<Record<string, string>>({});
+  const [showQuickPoses, setShowQuickPoses] = useState<boolean>(false);
   const [aspectChoice, setAspectChoice] = useState<CuratorAspectChoice>('auto');
   const [batchProgress, setBatchProgress] = useState<{ current: number; total: number } | null>(null);
   const [showOutfitSection, setShowOutfitSection] = useState(false);
@@ -138,19 +152,69 @@ export const PhotoCuratorModal: React.FC<PhotoCuratorModalProps> = ({
   const [playingVoice, setPlayingVoice] = useState(false);
   const [voiceLoading, setVoiceLoading] = useState(false);
   const [savedNotice, setSavedNotice] = useState('');
-  const [cameraTarget, setCameraTarget] = useState<'scene' | 'outfit' | 'extra' | null>(null);
+  const [cameraTarget, setCameraTarget] = useState<'scene' | 'outfit' | 'extra' | 'chain' | null>(null);
   const [showOriginalCompare, setShowOriginalCompare] = useState(false);
 
   const batchFileRef = useRef<HTMLInputElement>(null);
   const outfitFileRef = useRef<HTMLInputElement>(null);
   const extraFileRef = useRef<HTMLInputElement>(null);
+  const chainFileRef = useRef<HTMLInputElement>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const chainRefUrlRef = useRef<string>('');
+  const chainPinnedRef = useRef<boolean>(false);
   const batchCancelRef = useRef<boolean>(false);
 
   useEffect(() => {
     chainRefUrlRef.current = chainRefUrl;
   }, [chainRefUrl]);
+
+  useEffect(() => {
+    chainPinnedRef.current = chainPinned;
+  }, [chainPinned]);
+
+  // Lazy-load saved Studio & persona chat photos when the Look Lock Picker opens
+  const lookLibraryItems = React.useMemo(() => {
+    if (!showLookPicker) return [];
+    const items: Array<{ id: string; label: string; mediaId?: string; inlineUrl?: string }> = [];
+    for (const m of studioMoments || []) {
+      if (m.chatId && m.chatId !== chat.id) continue;
+      items.push({ id: `st_${m.id}`, label: m.kind, mediaId: m.mediaId });
+    }
+    for (const msg of chat.messages || []) {
+      if (msg.isDeleted || msg.isEvent || msg.sender !== 'other') continue;
+      const isPhoto = msg.attachment?.type === 'image' || Boolean(msg.image);
+      if (!isPhoto) continue;
+      const mediaId = msg.mediaId || msg.attachment?.mediaId;
+      const inlineUrl =
+        msg.image && (msg.image.startsWith('data:') || msg.image.startsWith('http')) ? msg.image
+        : msg.attachment?.data && msg.attachment.data.startsWith('data:') ? msg.attachment.data
+        : undefined;
+      if (!mediaId && !inlineUrl) continue;
+      items.push({ id: `chat_${msg.id}`, label: 'chat', mediaId, inlineUrl });
+    }
+    return items.slice(0, 48);
+  }, [showLookPicker, studioMoments, chat.id, chat.messages]);
+
+  useEffect(() => {
+    if (!showLookPicker) return;
+    let cancelled = false;
+    const missing = lookLibraryItems.filter((it) => it.mediaId && !lookPickerUrls[it.mediaId] && !it.inlineUrl);
+    if (!missing.length) return;
+    void (async () => {
+      const updates: Record<string, string> = {};
+      await Promise.all(
+        missing.map(async (it) => {
+          if (!it.mediaId) return;
+          const data = await getMedia(it.mediaId).catch(() => null);
+          if (data) updates[it.mediaId] = data;
+        })
+      );
+      if (!cancelled && Object.keys(updates).length) {
+        setLookPickerUrls((prev) => ({ ...prev, ...updates }));
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [showLookPicker, lookLibraryItems, lookPickerUrls]);
 
   // Measure initialImageUrl dimensions so Auto matches its real aspect ratio right away
   useEffect(() => {
@@ -264,7 +328,13 @@ export const PhotoCuratorModal: React.FC<PhotoCuratorModalProps> = ({
     } catch {}
   };
 
-  const handleSuggest = async (shot: QueuedShot) => {
+  const handleSuggest = async (shot: QueuedShot, options?: { rerollPose?: boolean }) => {
+    const rerollPose = Boolean(options?.rerollPose);
+    const existingHistory = Array.isArray(shot.poseHistory) ? shot.poseHistory : [];
+    const avoidPoses = rerollPose
+      ? Array.from(new Set([...existingHistory, shot.placementText.trim()].filter(Boolean))).slice(-6)
+      : undefined;
+
     updateShot(shot.id, { status: 'suggesting', error: undefined });
     const res = await suggestPhotoCuration({
       imageDataUrl: shot.originalUrl,
@@ -274,20 +344,54 @@ export const PhotoCuratorModal: React.FC<PhotoCuratorModalProps> = ({
       language: chat.language,
       location: location.trim() || undefined,
       previousOutfit: chainEnabled && chainRefUrl ? outfitText.trim() || undefined : undefined,
+      avoidPoses,
+      rerollPose,
       settings,
     });
     const sug = res.suggestion;
+    const nextPlacement = rerollPose
+      ? sug.suggestedPlacement
+      : (shot.placementText || sug.suggestedPlacement);
+    const mergedHistory = nextPlacement.trim()
+      ? Array.from(new Set([...existingHistory, ...(shot.placementText.trim() ? [shot.placementText.trim()] : []), nextPlacement.trim()])).slice(-8)
+      : existingHistory;
+    const nextCursor = mergedHistory.length > 0 ? Math.max(0, mergedHistory.indexOf(nextPlacement.trim())) : 0;
+
     updateShot(shot.id, {
-      status: 'idle',
+      status: shot.resultUrl ? 'done' : 'idle',
       suggestion: sug,
-      userInFrame: sug.personAlreadyInFrame,
+      userInFrame: rerollPose ? shot.userInFrame : sug.personAlreadyInFrame,
       lightingMood: shot.lightingMood || sug.lightingMood,
-      placementText: shot.placementText || sug.suggestedPlacement,
+      placementText: nextPlacement,
+      poseHistory: mergedHistory,
+      poseCursor: nextCursor,
       caption: shot.caption || sug.suggestedCaption,
+      ...(rerollPose ? { voicePreviewUrl: undefined } : {}),
     });
     if (!outfitText.trim() && sug.suggestedOutfit && !outfitImageUrl) {
       setOutfitText(sug.suggestedOutfit);
     }
+    if (rerollPose) flashNotice('New pose ready!');
+  };
+
+  const applyPoseChoice = (shot: QueuedShot, pose: string) => {
+    const clean = pose.trim();
+    if (!clean) return;
+    const existingHistory = Array.isArray(shot.poseHistory) ? shot.poseHistory : [];
+    const merged = Array.from(new Set([...existingHistory, ...(shot.placementText.trim() ? [shot.placementText.trim()] : []), clean])).slice(-8);
+    updateShot(shot.id, {
+      placementText: clean,
+      poseHistory: merged,
+      poseCursor: Math.max(0, merged.indexOf(clean)),
+    });
+  };
+
+  const stepPoseHistory = (shot: QueuedShot, delta: -1 | 1) => {
+    const hist = shot.poseHistory || [];
+    if (hist.length < 2) return;
+    const cur = typeof shot.poseCursor === 'number' ? shot.poseCursor : hist.length - 1;
+    const nextIdx = (cur + delta + hist.length) % hist.length;
+    updateShot(shot.id, { placementText: hist[nextIdx], poseCursor: nextIdx });
   };
 
   const handleHearSuggestion = async (shot: QueuedShot) => {
@@ -422,8 +526,8 @@ export const PhotoCuratorModal: React.FC<PhotoCuratorModalProps> = ({
       }
 
       const momentId = `mom_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`;
-      // Update rolling continuity reference synchronously so sequential batch shots stay locked!
-      if (chainEnabled) {
+      // Keep the user's explicitly pinned look untouched; only auto-lock in rolling mode!
+      if (chainEnabled && (!chainPinnedRef.current || !chainRefUrlRef.current)) {
         chainRefUrlRef.current = res.imageData;
         setChainRefUrl(res.imageData);
       }
@@ -481,7 +585,7 @@ export const PhotoCuratorModal: React.FC<PhotoCuratorModalProps> = ({
       const res = await handleGenerateShot(shot, { chainOverride: runningChain, silentToast: true });
       if (res.ok) {
         okCount++;
-        if (shot.includePersona && chainEnabled && res.resultUrl) {
+        if (shot.includePersona && chainEnabled && res.resultUrl && (!chainPinnedRef.current || !runningChain)) {
           runningChain = res.resultUrl;
         }
       } else {
@@ -897,40 +1001,59 @@ export const PhotoCuratorModal: React.FC<PhotoCuratorModalProps> = ({
                       />
                     </label>
 
-                    {/* Rolling Batch Chain Lock */}
-                    <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl border app-border">
+                    {/* Visible Look Lock Card (thumbnail + change/pin picker) */}
+                    <div className="px-2.5 py-2 rounded-xl border app-border flex items-center gap-2.5">
                       <button
                         type="button"
-                        onClick={() => setChainEnabled((v) => !v)}
-                        className="flex items-center gap-1.5 text-[12px] font-medium text-primary cursor-pointer min-w-0"
+                        onClick={() => setShowLookPicker(true)}
+                        aria-label="Choose locked look"
+                        title="Preview or change locked look"
+                        className="w-10 h-10 rounded-lg overflow-hidden border border-dashed border-[#00a884]/50 bg-black/10 dark:bg-white/5 flex items-center justify-center shrink-0 cursor-pointer hover:ring-2 hover:ring-[#00a884]/50 transition-all"
                       >
-                        {chainEnabled ? (
-                          <Link2 size={14} className="text-[#00a884] shrink-0" />
+                        {chainRefUrl ? (
+                          <img src={chainRefUrl} alt="Locked look preview" className="w-full h-full object-cover" />
                         ) : (
-                          <Unlink2 size={14} className="text-secondary shrink-0" />
+                          <ImageIcon size={16} className="text-secondary" />
                         )}
-                        <span className="truncate">
-                          {chainEnabled ? 'Lock look across shots' : 'Independent shots'}
-                        </span>
                       </button>
-                      {chainRefUrl && (
+                      <div className="flex-1 min-w-0">
                         <button
                           type="button"
-                          onClick={() => {
-                            setChainRefUrl('');
-                            flashNotice('Chain reset — fresh outfit!');
-                          }}
-                          className="text-[10px] font-medium text-amber-600 dark:text-amber-400 shrink-0 cursor-pointer"
+                          onClick={() => setChainEnabled((v) => !v)}
+                          className="flex items-center gap-1 text-[12px] font-medium text-primary cursor-pointer min-w-0"
                         >
-                          New look
+                          {chainEnabled ? (
+                            <Link2 size={13} className="text-[#00a884] shrink-0" />
+                          ) : (
+                            <Unlink2 size={13} className="text-secondary shrink-0" />
+                          )}
+                          <span className="truncate">
+                            {chainEnabled ? 'Lock look across shots' : 'Independent shots'}
+                          </span>
                         </button>
-                      )}
+                        <p className="text-[10px] text-secondary truncate">
+                          {!chainEnabled
+                            ? 'Each shot picks a fresh look'
+                            : chainRefUrl
+                              ? chainPinned
+                                ? 'Pinned look · stays fixed for all shots'
+                                : 'Locked · updates after each shot'
+                              : 'Auto-locks after Shot #1'}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setShowLookPicker(true)}
+                        className="px-2 py-1 rounded-lg border app-border text-[10.5px] font-semibold text-[#008069] dark:text-[#21c063] hover:bg-[#00a884]/10 shrink-0 cursor-pointer"
+                      >
+                        {chainRefUrl ? 'Change' : 'Pick'}
+                      </button>
                     </div>
                   </>
                 )}
               </div>
 
-              {/* Placement, Caption & Location */}
+              {/* Placement, Pose Switcher, Caption & Location */}
               <div className="space-y-2 text-[12px]">
                 <input
                   type="text"
@@ -941,14 +1064,83 @@ export const PhotoCuratorModal: React.FC<PhotoCuratorModalProps> = ({
                   className="w-full px-3 py-2 rounded-xl border app-border bg-transparent text-primary placeholder-secondary outline-none focus:border-[#00a884]"
                 />
                 {activeShot.includePersona && (
-                  <input
-                    type="text"
-                    maxLength={180}
-                    value={activeShot.placementText}
-                    onChange={(e) => updateShot(activeShot.id, { placementText: e.target.value })}
-                    placeholder={`Pose / placement (e.g. leaning on railing laughing)`}
-                    className="w-full px-3 py-2 rounded-xl border app-border bg-transparent text-primary placeholder-secondary outline-none focus:border-[#00a884]"
-                  />
+                  <div className="space-y-1.5">
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="text"
+                        maxLength={180}
+                        value={activeShot.placementText}
+                        onChange={(e) => updateShot(activeShot.id, { placementText: e.target.value })}
+                        placeholder="Pose / placement (e.g. leaning on railing laughing)"
+                        className="flex-1 min-w-0 px-3 py-2 rounded-xl border app-border bg-transparent text-primary placeholder-secondary outline-none focus:border-[#00a884]"
+                      />
+                      <button
+                        type="button"
+                        disabled={activeShot.status === 'suggesting'}
+                        onClick={() => void handleSuggest(activeShot, { rerollPose: true })}
+                        aria-label="New pose suggestion"
+                        title="Ask AI for a different pose"
+                        className="px-2.5 py-2 rounded-xl border border-[#00a884]/40 bg-[#00a884]/10 text-[#008069] dark:text-[#21c063] text-[11px] font-semibold inline-flex items-center gap-1 shrink-0 cursor-pointer disabled:opacity-50"
+                      >
+                        {activeShot.status === 'suggesting' ? (
+                          <Loader2 size={13} className="animate-spin" />
+                        ) : (
+                          <RefreshCw size={13} />
+                        )}
+                        <span className="hidden sm:inline">New pose</span>
+                      </button>
+                    </div>
+                    <div className="flex items-center justify-between gap-2 px-0.5">
+                      <button
+                        type="button"
+                        onClick={() => setShowQuickPoses((v) => !v)}
+                        className="text-[10.5px] font-medium text-[#008069] dark:text-[#21c063] hover:underline cursor-pointer"
+                      >
+                        {showQuickPoses ? 'Hide quick poses' : 'Quick poses (free)'}
+                      </button>
+                      {(activeShot.poseHistory?.length || 0) > 1 && (
+                        <div className="inline-flex items-center gap-1 text-[10px] text-secondary tabular-nums">
+                          <button
+                            type="button"
+                            aria-label="Previous pose"
+                            onClick={() => stepPoseHistory(activeShot, -1)}
+                            className="w-5 h-5 rounded border app-border flex items-center justify-center hover:text-primary cursor-pointer"
+                          >
+                            <ChevronLeft size={12} />
+                          </button>
+                          <span>
+                            {(typeof activeShot.poseCursor === 'number' ? activeShot.poseCursor : (activeShot.poseHistory!.length - 1)) + 1}/{activeShot.poseHistory!.length}
+                          </span>
+                          <button
+                            type="button"
+                            aria-label="Next pose"
+                            onClick={() => stepPoseHistory(activeShot, 1)}
+                            className="w-5 h-5 rounded border app-border flex items-center justify-center hover:text-primary cursor-pointer"
+                          >
+                            <ChevronRight size={12} />
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                    {showQuickPoses && (
+                      <div className="flex flex-wrap gap-1 pt-0.5">
+                        {CURATOR_QUICK_POSES.map((pose) => (
+                          <button
+                            key={pose}
+                            type="button"
+                            onClick={() => applyPoseChoice(activeShot, pose)}
+                            className={`px-2 py-1 rounded-full border text-[10.5px] cursor-pointer transition-colors ${
+                              activeShot.placementText === pose
+                                ? 'border-[#00a884] bg-[#00a884]/15 text-[#008069] dark:text-[#21c063] font-medium'
+                                : 'app-border text-secondary hover:text-primary'
+                            }`}
+                          >
+                            {pose}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
                 )}
                 <input
                   type="text"
@@ -1185,6 +1377,209 @@ export const PhotoCuratorModal: React.FC<PhotoCuratorModalProps> = ({
           </div>
         )}
       </div>
+      {/* Look Lock Picker Sheet */}
+      {showLookPicker && (
+        <div
+          data-modal="look-lock-picker"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Choose locked look"
+          className="fixed inset-0 z-[4700] bg-black/75 backdrop-blur-[2px] flex items-end md:items-center justify-center p-0 md:p-4"
+          onClick={(e) => {
+            e.stopPropagation();
+            if (e.target === e.currentTarget) setShowLookPicker(false);
+          }}
+        >
+          <div className="w-full max-w-[480px] max-h-[85dvh] app-panel rounded-t-2xl md:rounded-2xl border app-border shadow-2xl flex flex-col overflow-hidden">
+            <div className="px-4 py-3 border-b app-border flex items-center justify-between gap-2 shrink-0">
+              <div className="min-w-0">
+                <h3 className="text-[14px] font-semibold text-primary truncate">
+                  Locked Look · {chat.name}
+                </h3>
+                <p className="text-[11px] text-secondary truncate">
+                  Pick the exact photo whose outfit &amp; styling should carry across shots
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label="Close look picker"
+                onClick={() => setShowLookPicker(false)}
+                className="w-8 h-8 rounded-full flex items-center justify-center text-secondary hover:bg-black/5 dark:hover:bg-white/10 shrink-0 cursor-pointer"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-3.5 space-y-3.5">
+              {/* Current Locked Look Preview + Pin Mode */}
+              {chainRefUrl ? (
+                <div className="rounded-xl border border-[#00a884]/40 bg-[#00a884]/8 p-2.5 flex items-center gap-3">
+                  <img
+                    src={chainRefUrl}
+                    alt="Current locked look"
+                    className="w-20 h-20 rounded-xl object-cover border border-white/15 shrink-0 bg-black"
+                  />
+                  <div className="flex-1 min-w-0 space-y-2">
+                    <div className="text-[12px] font-semibold text-primary">
+                      {chainPinned ? 'Pinned look active' : 'Rolling look active'}
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          chainPinnedRef.current = !chainPinned;
+                          setChainPinned((v) => !v);
+                        }}
+                        className={`px-2 py-1 rounded-lg border text-[10.5px] font-medium inline-flex items-center gap-1 cursor-pointer ${
+                          chainPinned
+                            ? 'border-[#00a884] bg-[#00a884] text-white'
+                            : 'app-border text-primary'
+                        }`}
+                      >
+                        <Pin size={10} /> {chainPinned ? 'Pinned' : 'Auto-update'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          chainRefUrlRef.current = '';
+                          chainPinnedRef.current = false;
+                          setChainRefUrl('');
+                          setChainPinned(false);
+                          flashNotice('Look unlocked — fresh outfit!');
+                        }}
+                        className="px-2 py-1 rounded-lg border border-red-500/40 text-red-500 text-[10.5px] font-medium cursor-pointer"
+                      >
+                        Clear look
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <p className="text-[11px] text-secondary rounded-xl border border-dashed app-border px-3 py-2.5 text-center">
+                  No look pinned yet. Pick one below, or leave blank to auto-lock from Shot #1.
+                </p>
+              )}
+
+              {/* Upload / Camera */}
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => chainFileRef.current?.click()}
+                  className="flex-1 py-2 px-3 rounded-xl border app-border text-[12px] font-medium text-primary inline-flex items-center justify-center gap-1.5 hover:bg-black/5 dark:hover:bg-white/5 cursor-pointer"
+                >
+                  <Upload size={14} /> Upload look
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCameraTarget('chain')}
+                  className="flex-1 py-2 px-3 rounded-xl border app-border text-[12px] font-medium text-primary inline-flex items-center justify-center gap-1.5 hover:bg-black/5 dark:hover:bg-white/5 cursor-pointer"
+                >
+                  <Camera size={14} /> Snap look
+                </button>
+                <input
+                  ref={chainFileRef}
+                  type="file"
+                  accept="image/*"
+                  className="hidden"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = '';
+                    if (!file) return;
+                    void readSingleImage(file, (url) => {
+                      chainRefUrlRef.current = url;
+                      chainPinnedRef.current = true;
+                      setChainRefUrl(url);
+                      setChainPinned(true);
+                      setChainEnabled(true);
+                      setShowLookPicker(false);
+                      flashNotice('Look pinned!');
+                    });
+                  }}
+                />
+              </div>
+
+              {/* Current Batch Shots */}
+              {shots.length > 0 && (
+                <div className="space-y-1.5">
+                  <div className="text-[11px] font-semibold text-secondary">From this batch</div>
+                  <div className="grid grid-cols-4 gap-2">
+                    {shots.map((s, idx) => {
+                      const src = s.resultUrl || s.originalUrl;
+                      const active = chainRefUrl === src;
+                      return (
+                        <button
+                          key={s.id}
+                          type="button"
+                          onClick={() => {
+                            chainRefUrlRef.current = src;
+                            chainPinnedRef.current = true;
+                            setChainRefUrl(src);
+                            setChainPinned(true);
+                            setChainEnabled(true);
+                            setShowLookPicker(false);
+                            flashNotice(`Pinned Shot #${idx + 1} look!`);
+                          }}
+                          className={`relative aspect-square rounded-xl overflow-hidden border-2 cursor-pointer ${
+                            active ? 'border-[#00a884]' : 'border-transparent hover:border-[#00a884]/60'
+                          }`}
+                        >
+                          <img src={src} alt={`Batch shot ${idx + 1}`} className="w-full h-full object-cover" />
+                          <span className="absolute bottom-1 left-1 px-1 rounded bg-black/65 text-[9px] text-white">
+                            #{idx + 1}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* Saved Studio & Chat Photos */}
+              {lookLibraryItems.length > 0 && (
+                <div className="space-y-1.5">
+                  <div className="text-[11px] font-semibold text-secondary">From Studio &amp; chat</div>
+                  <div className="grid grid-cols-4 gap-2">
+                    {lookLibraryItems.map((it) => {
+                      const src = it.inlineUrl || (it.mediaId ? lookPickerUrls[it.mediaId] : undefined);
+                      const active = Boolean(src && chainRefUrl === src);
+                      return (
+                        <button
+                          key={it.id}
+                          type="button"
+                          disabled={!src}
+                          onClick={() => {
+                            if (!src) return;
+                            chainRefUrlRef.current = src;
+                            chainPinnedRef.current = true;
+                            setChainRefUrl(src);
+                            setChainPinned(true);
+                            setChainEnabled(true);
+                            setShowLookPicker(false);
+                            flashNotice('Look pinned from Studio!');
+                          }}
+                          className={`relative aspect-square rounded-xl overflow-hidden border-2 cursor-pointer disabled:opacity-40 bg-black/10 ${
+                            active ? 'border-[#00a884]' : 'border-transparent hover:border-[#00a884]/60'
+                          }`}
+                        >
+                          {src ? (
+                            <img src={src} alt={it.label} className="w-full h-full object-cover" />
+                          ) : (
+                            <div className="w-full h-full animate-pulse bg-black/20" />
+                          )}
+                          <span className="absolute bottom-1 left-1 px-1 rounded bg-black/65 text-[9px] text-white capitalize">
+                            {it.label}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
       {cameraTarget && (
         <CameraCaptureModal
           title={
@@ -1192,7 +1587,9 @@ export const PhotoCuratorModal: React.FC<PhotoCuratorModalProps> = ({
               ? 'Capture outfit reference'
               : cameraTarget === 'extra'
                 ? 'Capture extra reference'
-                : 'Capture outing shot'
+                : cameraTarget === 'chain'
+                  ? 'Capture locked look photo'
+                  : 'Capture outing shot'
           }
           chatName={chat.name}
           allowMultiShot={cameraTarget === 'scene'}
@@ -1202,6 +1599,14 @@ export const PhotoCuratorModal: React.FC<PhotoCuratorModalProps> = ({
               setOutfitImageUrl(dataUrl);
             } else if (cameraTarget === 'extra') {
               setExtraImageUrl(dataUrl);
+            } else if (cameraTarget === 'chain') {
+              chainRefUrlRef.current = dataUrl;
+              chainPinnedRef.current = true;
+              setChainRefUrl(dataUrl);
+              setChainPinned(true);
+              setChainEnabled(true);
+              setShowLookPicker(false);
+              flashNotice('Look pinned!');
             } else {
               void measureImageDimensions(dataUrl).then((dims) => {
                 const newShot: QueuedShot = {

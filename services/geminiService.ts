@@ -3246,6 +3246,8 @@ export async function suggestPhotoCuration(params: {
   language?: string;
   location?: string;
   previousOutfit?: string;
+  avoidPoses?: string[];
+  rerollPose?: boolean;
   settings?: AppSettings;
 }): Promise<{ suggestion: CuratorSuggestion; usedFallback: boolean; error?: string }> {
   const fallback = buildFallbackCuratorSuggestion(params.personaName, false, params.location);
@@ -3271,6 +3273,8 @@ export async function suggestPhotoCuration(params: {
           language: params.language,
           location: params.location,
           previousOutfit: params.previousOutfit,
+          avoidPoses: params.avoidPoses,
+          rerollPose: params.rerollPose,
         }),
         timeoutMs: 24000,
       });
@@ -3296,13 +3300,15 @@ export async function suggestPhotoCuration(params: {
       speechStyle: params.speechStyle,
       location: params.location,
       previousOutfit: params.previousOutfit,
+      avoidPoses: params.avoidPoses,
+      rerollPose: params.rerollPose,
     });
     const res = await ai.models.generateContent({
       model: 'gemini-3.8-flash',
       contents: [{ role: 'user', parts: [{ inlineData: { mimeType, data: bare } }, { text: prompt }] }],
       config: {
         systemInstruction: `${personaLanguageInstruction(params.language)}\nOutput strictly valid JSON matching the requested schema.`,
-        temperature: 0.65,
+        temperature: params.rerollPose ? 0.9 : 0.65,
         maxOutputTokens: 768,
         responseMimeType: 'application/json',
       },
