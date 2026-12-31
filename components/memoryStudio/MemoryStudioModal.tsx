@@ -1,6 +1,8 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { X, Sparkles, Image as ImageIcon, Compass, Sliders } from 'lucide-react';
 import type { AppSettings, Chat, MemoryBubble, StudioMoment, TripRecord, UserProfile } from '../../types';
+import { getMedia } from '../../utils/storage';
+import { getMessageDateKey } from '../../utils/dates';
 import { MomentsTab, type UnifiedMomentItem } from './MomentsTab';
 import { TripsTab } from './TripsTab';
 import { PhotoEditorCanvas } from './PhotoEditorCanvas';
@@ -21,6 +23,8 @@ interface MemoryStudioModalProps {
   initialEditorCaption?: string;
   initialEditorLocation?: string;
   initialEditorMomentId?: string;
+  initialEditorChatId?: string;
+  editorRequestNonce?: number;
   onClose: () => void;
   onOpenCurator: (opts?: { chatId?: string; imageUrl?: string; tripId?: string; location?: string }) => void;
   onSaveStudioMoment: (moment: StudioMoment, dataUrl: string) => Promise<void>;
@@ -48,6 +52,8 @@ export const MemoryStudioModal: React.FC<MemoryStudioModalProps> = ({
   initialEditorCaption,
   initialEditorLocation,
   initialEditorMomentId,
+  initialEditorChatId,
+  editorRequestNonce,
   onClose,
   onOpenCurator,
   onSaveStudioMoment,
@@ -68,7 +74,96 @@ export const MemoryStudioModal: React.FC<MemoryStudioModalProps> = ({
   const [editorCaption, setEditorCaption] = useState<string>(initialEditorCaption || '');
   const [editorLocation, setEditorLocation] = useState<string>(initialEditorLocation || '');
   const [editorMomentId, setEditorMomentId] = useState<string | undefined>(initialEditorMomentId);
-  const [editorChatId, setEditorChatId] = useState<string | undefined>(undefined);
+  const [editorChatId, setEditorChatId] = useState<string | undefined>(initialEditorChatId);
+  const [showStudioPicker, setShowStudioPicker] = useState(false);
+  const [pickerUrls, setPickerUrls] = useState<Record<string, string>>({});
+
+  // Sync editor props even when MemoryStudioModal was already mounted (e.g. clicking Edit from Photo Curator!)
+  useEffect(() => {
+    if (!editorRequestNonce) return;
+    if (initialTab) setTab(initialTab);
+    if (initialEditorUrl !== undefined) setEditorUrl(initialEditorUrl);
+    if (initialEditorLabel !== undefined) setEditorLabel(initialEditorLabel);
+    if (initialEditorCaption !== undefined) setEditorCaption(initialEditorCaption);
+    if (initialEditorLocation !== undefined) setEditorLocation(initialEditorLocation);
+    setEditorMomentId(initialEditorMomentId);
+    setEditorChatId(initialEditorChatId);
+  }, [
+    editorRequestNonce,
+    initialTab,
+    initialEditorUrl,
+    initialEditorLabel,
+    initialEditorCaption,
+    initialEditorLocation,
+    initialEditorMomentId,
+    initialEditorChatId,
+  ]);
+
+  const pickerItems = useMemo<UnifiedMomentItem[]>(() => {
+    if (!showStudioPicker) return [];
+    const out: UnifiedMomentItem[] = [];
+    for (const m of studioMoments || []) {
+      const chat = m.chatId ? chats.find((c) => c.id === m.chatId) : undefined;
+      out.push({
+        id: `studio_${m.id}`,
+        kind: m.kind,
+        chatId: m.chatId,
+        chatName: chat?.name,
+        mediaId: m.mediaId,
+        caption: m.caption,
+        location: m.location,
+        dateKey: m.dateKey,
+        createdAtMs: Date.parse(m.createdAt) || 0,
+        studioMomentId: m.id,
+      });
+    }
+    for (const chat of chats || []) {
+      for (const msg of chat.messages || []) {
+        if (msg.isDeleted || msg.isEvent || msg.sender !== 'other') continue;
+        const isPhoto = msg.attachment?.type === 'image' || Boolean(msg.image);
+        if (!isPhoto) continue;
+        const mediaId = msg.mediaId || msg.attachment?.mediaId;
+        const inlineUrl =
+          msg.image && (msg.image.startsWith('data:') || msg.image.startsWith('http')) ? msg.image
+          : msg.attachment?.data && msg.attachment.data.startsWith('data:') ? msg.attachment.data
+          : undefined;
+        if (!mediaId && !inlineUrl) continue;
+        out.push({
+          id: `msg_${chat.id}_${msg.id}`,
+          kind: 'generated',
+          chatId: chat.id,
+          chatName: chat.name,
+          mediaId,
+          inlineUrl,
+          caption: msg.text,
+          dateKey: getMessageDateKey(msg) || '',
+          createdAtMs: msg.timestampEpoch || 0,
+        });
+      }
+    }
+    return out.sort((a, b) => b.createdAtMs - a.createdAtMs).slice(0, 60);
+  }, [showStudioPicker, studioMoments, chats]);
+
+  useEffect(() => {
+    if (!showStudioPicker) return;
+    let cancelled = false;
+    const missing = pickerItems.filter((it) => it.mediaId && !pickerUrls[it.mediaId] && !it.inlineUrl);
+    if (!missing.length) return;
+    void (async () => {
+      const updates: Record<string, string> = {};
+      await Promise.all(
+        missing.map(async (it) => {
+          if (!it.mediaId) return;
+          const data = await getMedia(it.mediaId).catch(() => null);
+          if (data) updates[it.mediaId] = data;
+        })
+      );
+      if (!cancelled && Object.keys(updates).length) {
+        setPickerUrls((prev) => ({ ...prev, ...updates }));
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [showStudioPicker, pickerItems, pickerUrls]);
 
   const defaultChatId =
     editorChatId || chats.find((c) => !c.isGroup)?.id || chats[0]?.id || '';
@@ -195,6 +290,7 @@ export const MemoryStudioModal: React.FC<MemoryStudioModalProps> = ({
             initialLocation={editorLocation}
             initialCaption={editorCaption}
             canReplace={Boolean(editorMomentId)}
+            onOpenStudioPicker={() => setShowStudioPicker(true)}
             onPickLocalFile={(url) => {
               setEditorUrl(url);
               setEditorLabel('Local photo');
@@ -228,6 +324,71 @@ export const MemoryStudioModal: React.FC<MemoryStudioModalProps> = ({
           />
         )}
       </div>
+
+      {showStudioPicker && (
+        <div
+          data-modal="studio-editor-picker"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Pick a photo from Studio"
+          className="fixed inset-0 z-[4550] bg-black/75 backdrop-blur-[2px] flex items-end md:items-center justify-center p-0 md:p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setShowStudioPicker(false);
+          }}
+        >
+          <div className="w-full max-w-[560px] max-h-[82dvh] app-panel rounded-t-2xl md:rounded-2xl border app-border shadow-2xl flex flex-col overflow-hidden">
+            <div className="px-4 py-3 border-b app-border flex items-center justify-between shrink-0">
+              <div>
+                <h3 className="text-[14px] font-semibold text-primary">Pick from Studio</h3>
+                <p className="text-[11px] text-secondary">Curated, raw, edited &amp; chat photos</p>
+              </div>
+              <button
+                type="button"
+                aria-label="Close Studio picker"
+                onClick={() => setShowStudioPicker(false)}
+                className="w-8 h-8 rounded-full flex items-center justify-center text-secondary hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto p-3">
+              {pickerItems.length === 0 ? (
+                <p className="text-[12px] text-secondary text-center py-10">
+                  No saved Studio or chat photos yet. Upload one or snap with the camera!
+                </p>
+              ) : (
+                <div className="grid grid-cols-3 sm:grid-cols-4 gap-2">
+                  {pickerItems.map((it) => {
+                    const src = it.inlineUrl || (it.mediaId ? pickerUrls[it.mediaId] : undefined);
+                    return (
+                      <button
+                        key={it.id}
+                        type="button"
+                        disabled={!src}
+                        onClick={() => {
+                          if (!src) return;
+                          openItemInEditor(it, src);
+                          setShowStudioPicker(false);
+                        }}
+                        className="relative aspect-square rounded-xl overflow-hidden border app-border bg-black/10 hover:ring-2 hover:ring-[#00a884] transition-all cursor-pointer disabled:opacity-40"
+                      >
+                        {src ? (
+                          <img src={src} alt={it.caption || it.kind} className="w-full h-full object-cover" />
+                        ) : (
+                          <div className="w-full h-full animate-pulse bg-black/15" />
+                        )}
+                        <span className="absolute bottom-1 left-1 px-1.5 py-0.5 rounded bg-black/65 text-[9px] font-medium text-white capitalize">
+                          {it.kind}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       {wrapUpTrip && (
         <TripWrapUpModal

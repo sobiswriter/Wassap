@@ -938,6 +938,9 @@ const App: React.FC = () => {
     editorLabel?: string;
     editorCaption?: string;
     editorLocation?: string;
+    editorMomentId?: string;
+    editorChatId?: string;
+    requestNonce?: number;
   } | null>(null);
   const [curatorRequest, setCuratorRequest] = useState<{
     chatId: string;
@@ -6071,6 +6074,9 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
               initialEditorLabel={memoryStudioState.editorLabel}
               initialEditorCaption={memoryStudioState.editorCaption}
               initialEditorLocation={memoryStudioState.editorLocation}
+              initialEditorMomentId={memoryStudioState.editorMomentId}
+              initialEditorChatId={memoryStudioState.editorChatId}
+              editorRequestNonce={memoryStudioState.requestNonce}
               onClose={() => setMemoryStudioState(null)}
               onOpenCurator={(opts) => {
                 const targetChatId = opts?.chatId || activeChat?.id || chats.find(c => !c.isGroup)?.id || chats[0]?.id;
@@ -6130,9 +6136,18 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
                   void handleSendPhotoToChat(target.id, dataUrl, caption);
                   setCuratorRequest(null);
                 }}
-                onOpenEditor={(url, label, caption, location) => {
+                onOpenEditor={(url, label, caption, location, momentId) => {
                   setCuratorRequest(null);
-                  setMemoryStudioState({ tab: 'editor', editorUrl: url, editorLabel: label, editorCaption: caption, editorLocation: location });
+                  setMemoryStudioState({
+                    tab: 'editor',
+                    editorUrl: url,
+                    editorLabel: label,
+                    editorCaption: caption,
+                    editorLocation: location,
+                    editorMomentId: momentId,
+                    editorChatId: target.id,
+                    requestNonce: Date.now(),
+                  });
                 }}
                 onUpdateWardrobePresets={handleUpdateWardrobePresets}
               />

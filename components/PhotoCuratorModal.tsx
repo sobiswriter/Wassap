@@ -17,7 +17,11 @@ import {
   Bookmark,
   Home,
   Camera,
+  Download,
+  RotateCcw,
+  Eye,
 } from 'lucide-react';
+import { dataUrlToFile } from '../utils/curatedCamera';
 import type {
   AppSettings,
   Chat,
@@ -45,6 +49,7 @@ interface QueuedShot {
   id: string;
   originalUrl: string;
   resultUrl?: string;
+  savedMomentId?: string;
   caption: string;
   placementText: string;
   lightingMood: string;
@@ -65,7 +70,7 @@ interface PhotoCuratorModalProps {
   onClose: () => void;
   onSaveStudioMoment: (moment: StudioMoment, dataUrl: string) => Promise<void>;
   onSendToChat: (dataUrl: string, caption?: string) => void;
-  onOpenEditor: (dataUrl: string, label?: string, caption?: string, location?: string) => void;
+  onOpenEditor: (dataUrl: string, label?: string, caption?: string, location?: string, momentId?: string) => void;
   onUpdateWardrobePresets: (chatId: string, presets: WardrobePreset[]) => void;
 }
 
@@ -110,6 +115,7 @@ export const PhotoCuratorModal: React.FC<PhotoCuratorModalProps> = ({
   const [voiceLoading, setVoiceLoading] = useState(false);
   const [savedNotice, setSavedNotice] = useState('');
   const [cameraTarget, setCameraTarget] = useState<'scene' | 'outfit' | 'extra' | null>(null);
+  const [showOriginalCompare, setShowOriginalCompare] = useState(false);
 
   const batchFileRef = useRef<HTMLInputElement>(null);
   const outfitFileRef = useRef<HTMLInputElement>(null);
@@ -271,10 +277,11 @@ export const PhotoCuratorModal: React.FC<PhotoCuratorModalProps> = ({
 
   const handleGenerateShot = async (shot: QueuedShot) => {
     if (!shot.includePersona) {
+      const momentId = `mom_${Date.now().toString(36)}`;
       // Save raw moment directly without calling image generation!
       await onSaveStudioMoment(
         {
-          id: `mom_${Date.now().toString(36)}`,
+          id: momentId,
           kind: 'raw',
           mediaId: `studio_media_${Date.now()}`,
           chatId: chat.id,
@@ -288,7 +295,7 @@ export const PhotoCuratorModal: React.FC<PhotoCuratorModalProps> = ({
         },
         shot.originalUrl
       );
-      updateShot(shot.id, { status: 'done', resultUrl: shot.originalUrl });
+      updateShot(shot.id, { status: 'done', resultUrl: shot.originalUrl, savedMomentId: momentId });
       flashNotice('Saved raw photo to Studio!');
       return;
     }
@@ -342,7 +349,7 @@ export const PhotoCuratorModal: React.FC<PhotoCuratorModalProps> = ({
         return;
       }
 
-      updateShot(shot.id, { status: 'done', resultUrl: res.imageData });
+      const momentId = `mom_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`;
       // Update rolling continuity reference automatically so the next shot stays locked!
       if (chainEnabled) {
         setChainRefUrl(res.imageData);
@@ -350,7 +357,7 @@ export const PhotoCuratorModal: React.FC<PhotoCuratorModalProps> = ({
 
       await onSaveStudioMoment(
         {
-          id: `mom_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+          id: momentId,
           kind: 'curated',
           mediaId: `studio_media_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
           chatId: chat.id,
@@ -366,10 +373,35 @@ export const PhotoCuratorModal: React.FC<PhotoCuratorModalProps> = ({
         },
         res.imageData
       );
-      flashNotice(chainEnabled ? 'Curated! Locked for next shot.' : 'Curated & saved!');
+      updateShot(shot.id, { status: 'done', resultUrl: res.imageData, savedMomentId: momentId });
+      flashNotice(chainEnabled ? 'Curated & saved! Locked for next shot.' : 'Curated & saved to Studio!');
     } catch (err: any) {
       updateShot(shot.id, { status: 'error', error: err?.message || 'Could not generate shot.' });
     }
+  };
+
+  const handleDownloadToDevice = (url: string) => {
+    if (!url) return;
+    const filename = `wassap-curated-${Date.now()}.jpg`;
+    try {
+      const file = dataUrlToFile(url, filename);
+      const blobUrl = URL.createObjectURL(file);
+      const a = document.createElement('a');
+      a.href = blobUrl;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      window.setTimeout(() => URL.revokeObjectURL(blobUrl), 2500);
+    } catch {
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+    }
+    flashNotice('Saved to device!');
   };
 
   const handleSaveWardrobePreset = async () => {
@@ -506,10 +538,29 @@ export const PhotoCuratorModal: React.FC<PhotoCuratorModalProps> = ({
             <div className="md:w-[46%] shrink-0 bg-[#0b1014] flex flex-col border-b md:border-b-0 md:border-r app-border">
               <div className="relative h-[180px] sm:h-[220px] md:h-auto md:flex-1 flex items-center justify-center p-2 overflow-hidden">
                 <img
-                  src={previewUrl}
+                  src={showOriginalCompare && activeShot.resultUrl ? activeShot.originalUrl : previewUrl}
                   alt="Curator preview"
                   className="max-h-full max-w-full w-auto h-auto rounded-lg object-contain"
                 />
+                {activeShot.status === 'done' && (
+                  <span className="absolute top-2.5 left-2.5 px-2 py-0.5 rounded-full bg-[#00a884] text-white text-[10px] font-semibold flex items-center gap-1 shadow">
+                    <Check size={10} strokeWidth={3} /> Saved in Studio
+                  </span>
+                )}
+                {activeShot.resultUrl && activeShot.resultUrl !== activeShot.originalUrl && (
+                  <button
+                    type="button"
+                    onPointerDown={() => setShowOriginalCompare(true)}
+                    onPointerUp={() => setShowOriginalCompare(false)}
+                    onPointerLeave={() => setShowOriginalCompare(false)}
+                    onPointerCancel={() => setShowOriginalCompare(false)}
+                    className={`absolute top-2.5 right-2.5 px-2 py-1 rounded-full text-[10px] font-medium flex items-center gap-1 cursor-pointer select-none shadow ${
+                      showOriginalCompare ? 'bg-[#00a884] text-white' : 'bg-black/65 text-white/90'
+                    }`}
+                  >
+                    <Eye size={11} /> {showOriginalCompare ? 'Original' : 'Before'}
+                  </button>
+                )}
                 {savedNotice && (
                   <span className="absolute bottom-3 left-1/2 -translate-x-1/2 px-3 py-1 rounded-full bg-[#00a884] text-white text-[11px] font-medium shadow">
                     {savedNotice}
@@ -856,42 +907,76 @@ export const PhotoCuratorModal: React.FC<PhotoCuratorModalProps> = ({
 
         {/* Footer Actions */}
         {activeShot && (
-          <div className="px-3 py-2.5 border-t app-border flex items-center gap-2 shrink-0 pb-[max(env(safe-area-inset-bottom),10px)] bg-black/[0.02] dark:bg-white/[0.02]">
+          <div className="px-2.5 sm:px-3 py-2.5 border-t app-border flex items-center gap-1.5 sm:gap-2 shrink-0 pb-[max(env(safe-area-inset-bottom),10px)] bg-black/[0.02] dark:bg-white/[0.02]">
             <button
               type="button"
-              onClick={() => onOpenEditor(previewUrl, activeShot.caption || chat.name, activeShot.caption, location)}
-              className="py-2.5 px-3 rounded-xl border app-border text-primary text-[12px] font-medium flex items-center gap-1.5 cursor-pointer shrink-0"
+              onClick={() => onOpenEditor(previewUrl, activeShot.caption || chat.name, activeShot.caption, location, activeShot.savedMomentId)}
+              aria-label="Edit photo in local editor"
+              title="Edit in Studio Editor"
+              className="py-2.5 px-2.5 sm:px-3 rounded-xl border app-border text-primary text-[12px] font-medium flex items-center gap-1 cursor-pointer shrink-0 hover:bg-black/5 dark:hover:bg-white/5"
             >
-              <Sliders size={14} /> Edit
+              <Sliders size={14} /> <span className="hidden sm:inline">Edit</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => handleDownloadToDevice(previewUrl)}
+              aria-label="Save photo to device"
+              title="Save to device"
+              className="py-2.5 px-2.5 sm:px-3 rounded-xl border app-border text-primary text-[12px] font-medium flex items-center gap-1 cursor-pointer shrink-0 hover:bg-black/5 dark:hover:bg-white/5"
+            >
+              <Download size={14} /> <span className="hidden sm:inline">Save</span>
             </button>
             <button
               type="button"
               onClick={() => onSendToChat(previewUrl, activeShot.caption.trim() || undefined)}
               aria-label="Send photo to chat"
-              className="py-2.5 px-3 rounded-xl border app-border text-primary text-[12px] font-medium flex items-center gap-1.5 cursor-pointer shrink-0"
+              title="Send to chat"
+              className="py-2.5 px-2.5 sm:px-3 rounded-xl border app-border text-primary text-[12px] font-medium flex items-center gap-1 cursor-pointer shrink-0 hover:bg-black/5 dark:hover:bg-white/5"
             >
               <Send size={14} /> <span className="hidden sm:inline">Send</span>
             </button>
-            <button
-              type="button"
-              disabled={activeShot.status === 'generating'}
-              onClick={() => void handleGenerateShot(activeShot)}
-              className="flex-1 py-2.5 px-3 rounded-xl bg-[#00a884] hover:bg-[#009475] text-white text-[13px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60 min-w-0"
-            >
-              {activeShot.status === 'generating' ? (
-                <>
-                  <Loader2 size={15} className="animate-spin shrink-0" />
-                  <span className="truncate">Curating...</span>
-                </>
-              ) : activeShot.includePersona ? (
-                <>
-                  <Sparkles size={15} className="shrink-0" />
-                  <span className="truncate">Curate Shot</span>
-                </>
-              ) : (
-                <span className="truncate">Save Raw Moment</span>
-              )}
-            </button>
+            {activeShot.status === 'done' && activeShot.resultUrl ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => void handleGenerateShot(activeShot)}
+                  aria-label="Re-curate shot"
+                  title="Generate again"
+                  className="py-2.5 px-2.5 rounded-xl border app-border text-secondary hover:text-primary text-[12px] font-medium flex items-center gap-1 cursor-pointer shrink-0"
+                >
+                  <RotateCcw size={14} />
+                </button>
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="flex-1 py-2.5 px-3 rounded-xl bg-[#00a884] hover:bg-[#009475] text-white text-[13px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer min-w-0"
+                >
+                  <Check size={15} className="shrink-0" strokeWidth={2.5} />
+                  <span className="truncate">Saved · Done</span>
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                disabled={activeShot.status === 'generating'}
+                onClick={() => void handleGenerateShot(activeShot)}
+                className="flex-1 py-2.5 px-3 rounded-xl bg-[#00a884] hover:bg-[#009475] text-white text-[13px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60 min-w-0"
+              >
+                {activeShot.status === 'generating' ? (
+                  <>
+                    <Loader2 size={15} className="animate-spin shrink-0" />
+                    <span className="truncate">Curating...</span>
+                  </>
+                ) : activeShot.includePersona ? (
+                  <>
+                    <Sparkles size={15} className="shrink-0" />
+                    <span className="truncate">Curate Shot</span>
+                  </>
+                ) : (
+                  <span className="truncate">Save Raw</span>
+                )}
+              </button>
+            )}
           </div>
         )}
       </div>

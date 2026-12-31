@@ -17,8 +17,10 @@ import {
   Sparkles,
   Upload,
   Camera,
+  Image as ImageIcon,
 } from 'lucide-react';
 import { CameraCaptureModal } from '../CameraCaptureModal';
+import { dataUrlToFile } from '../../utils/curatedCamera';
 import type { PhotoEditorCropAspect, PhotoEditorFrame, PhotoEditorState } from '../../types';
 import {
   DEFAULT_EDITOR_STATE,
@@ -39,6 +41,7 @@ interface PhotoEditorCanvasProps {
   onReplace?: (dataUrl: string, caption?: string) => void;
   onSendToChat?: (dataUrl: string, caption?: string) => void;
   onPickLocalFile?: (dataUrl: string) => void;
+  onOpenStudioPicker?: () => void;
 }
 
 type ToolTab = 'presets' | 'adjust' | 'crop' | 'frame' | 'stamp';
@@ -84,6 +87,7 @@ export const PhotoEditorCanvas: React.FC<PhotoEditorCanvasProps> = ({
   onReplace,
   onSendToChat,
   onPickLocalFile,
+  onOpenStudioPicker,
 }) => {
   const initialState: PhotoEditorState = {
     ...DEFAULT_EDITOR_STATE,
@@ -172,11 +176,27 @@ export const PhotoEditorCanvas: React.FC<PhotoEditorCanvasProps> = ({
   const handleDownload = (format: 'image/jpeg' | 'image/png') => {
     const url = exportImage(format);
     if (!url) return;
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `wassap-moment-${Date.now()}.${format === 'image/png' ? 'png' : 'jpg'}`;
-    a.click();
-    flashNote('Downloaded!');
+    const ext = format === 'image/png' ? 'png' : 'jpg';
+    const filename = `wassap-moment-${Date.now()}.${ext}`;
+    try {
+      const file = dataUrlToFile(url, filename);
+      const blobUrl = URL.createObjectURL(file);
+      const a = document.createElement('a');
+      a.href = blobUrl;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      window.setTimeout(() => URL.revokeObjectURL(blobUrl), 2500);
+    } catch {
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+    }
+    flashNote('Saved to device!');
   };
 
   if (!sourceDataUrl) {
@@ -197,6 +217,15 @@ export const PhotoEditorCanvas: React.FC<PhotoEditorCanvasProps> = ({
           >
             Choose photo from device
           </button>
+          {onOpenStudioPicker && (
+            <button
+              type="button"
+              onClick={onOpenStudioPicker}
+              className="px-4 py-2.5 rounded-xl border border-[#00a884]/50 bg-[#00a884]/10 text-[#008069] dark:text-[#21c063] text-[13px] font-semibold inline-flex items-center gap-1.5 hover:bg-[#00a884]/20 cursor-pointer"
+            >
+              <ImageIcon size={15} /> From Studio
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setShowCamera(true)}
@@ -276,6 +305,17 @@ export const PhotoEditorCanvas: React.FC<PhotoEditorCanvasProps> = ({
               <Eye size={13} />
               <span className="hidden sm:inline">Hold </span>Before
             </button>
+            {onOpenStudioPicker && (
+              <button
+                type="button"
+                onClick={onOpenStudioPicker}
+                aria-label="Pick photo from Studio"
+                title="From Studio"
+                className="w-8 h-8 rounded-lg bg-white/10 text-white/90 hover:bg-white/20 flex items-center justify-center cursor-pointer"
+              >
+                <ImageIcon size={14} />
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setShowCamera(true)}
