@@ -20,6 +20,8 @@ import {
   Download,
   RotateCcw,
   Eye,
+  Layers,
+  Square,
 } from 'lucide-react';
 import { dataUrlToFile } from '../utils/curatedCamera';
 import type {
@@ -30,8 +32,12 @@ import type {
   WardrobePreset,
 } from '../types';
 import {
+  CURATOR_ASPECT_OPTIONS,
   buildCuratorPrompt,
   buildCuratorReferenceStack,
+  pickClosestCuratorAspectRatio,
+  type CuratorAspectChoice,
+  type CuratorAspectRatio,
 } from '../utils/photoCurator';
 import {
   generateCuratedMomentImage,
@@ -50,6 +56,9 @@ interface QueuedShot {
   originalUrl: string;
   resultUrl?: string;
   savedMomentId?: string;
+  width?: number;
+  height?: number;
+  matchedAspect?: CuratorAspectRatio;
   caption: string;
   placementText: string;
   lightingMood: string;
@@ -59,6 +68,19 @@ interface QueuedShot {
   status: 'idle' | 'suggesting' | 'generating' | 'done' | 'error';
   error?: string;
   voicePreviewUrl?: string;
+}
+
+function measureImageDimensions(dataUrl: string): Promise<{ width: number; height: number; aspect: CuratorAspectRatio }> {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      const w = img.naturalWidth || img.width || 0;
+      const h = img.naturalHeight || img.height || 0;
+      resolve({ width: w, height: h, aspect: pickClosestCuratorAspectRatio(w, h) });
+    };
+    img.onerror = () => resolve({ width: 0, height: 0, aspect: '3:4' });
+    img.src = dataUrl;
+  });
 }
 
 interface PhotoCuratorModalProps {
@@ -109,6 +131,8 @@ export const PhotoCuratorModal: React.FC<PhotoCuratorModalProps> = ({
   const [extraImageUrl, setExtraImageUrl] = useState<string>('');
   const [chainEnabled, setChainEnabled] = useState(true);
   const [chainRefUrl, setChainRefUrl] = useState<string>('');
+  const [aspectChoice, setAspectChoice] = useState<CuratorAspectChoice>('auto');
+  const [batchProgress, setBatchProgress] = useState<{ current: number; total: number } | null>(null);
   const [showOutfitSection, setShowOutfitSection] = useState(false);
   const [presetNameDraft, setPresetNameDraft] = useState('');
   const [playingVoice, setPlayingVoice] = useState(false);
@@ -121,6 +145,29 @@ export const PhotoCuratorModal: React.FC<PhotoCuratorModalProps> = ({
   const outfitFileRef = useRef<HTMLInputElement>(null);
   const extraFileRef = useRef<HTMLInputElement>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const chainRefUrlRef = useRef<string>('');
+  const batchCancelRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    chainRefUrlRef.current = chainRefUrl;
+  }, [chainRefUrl]);
+
+  // Measure initialImageUrl dimensions so Auto matches its real aspect ratio right away
+  useEffect(() => {
+    if (!initialImageUrl) return;
+    let cancelled = false;
+    void measureImageDimensions(initialImageUrl).then((dims) => {
+      if (cancelled || !dims.width) return;
+      setShots((prev) =>
+        prev.map((s) =>
+          s.originalUrl === initialImageUrl && !s.matchedAspect
+            ? { ...s, width: dims.width, height: dims.height, matchedAspect: dims.aspect }
+            : s
+        )
+      );
+    });
+    return () => { cancelled = true; };
+  }, [initialImageUrl]);
 
   const activeShot = shots[activeIdx] || null;
   const presets = chat.wardrobePresets || [];
@@ -135,9 +182,13 @@ export const PhotoCuratorModal: React.FC<PhotoCuratorModalProps> = ({
       return;
     }
     if (mode === 'scene') {
+      const dims = await measureImageDimensions(dataUrl);
       const added: QueuedShot = {
         id: `shot_${Date.now()}_${roomId}`,
         originalUrl: dataUrl,
+        width: dims.width,
+        height: dims.height,
+        matchedAspect: dims.aspect,
         caption: `${roomName} at home`,
         placementText: '',
         lightingMood: '',
@@ -178,9 +229,13 @@ export const PhotoCuratorModal: React.FC<PhotoCuratorModalProps> = ({
     for (const file of Array.from(files).slice(0, 12)) {
       try {
         const dataUrl = await compressImage(file, 1280, 0.85);
+        const dims = await measureImageDimensions(dataUrl);
         added.push({
           id: `shot_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
           originalUrl: dataUrl,
+          width: dims.width,
+          height: dims.height,
+          matchedAspect: dims.aspect,
           caption: '',
           placementText: '',
           lightingMood: '',
@@ -275,15 +330,28 @@ export const PhotoCuratorModal: React.FC<PhotoCuratorModalProps> = ({
     }
   };
 
-  const handleGenerateShot = async (shot: QueuedShot) => {
+  const resolveAspectForShot = async (shot: QueuedShot): Promise<CuratorAspectRatio> => {
+    if (aspectChoice !== 'auto') return aspectChoice;
+    if (shot.matchedAspect) return shot.matchedAspect;
+    const dims = await measureImageDimensions(shot.originalUrl);
+    if (dims.width) {
+      updateShot(shot.id, { width: dims.width, height: dims.height, matchedAspect: dims.aspect });
+    }
+    return dims.aspect;
+  };
+
+  const handleGenerateShot = async (
+    shot: QueuedShot,
+    options?: { chainOverride?: string; silentToast?: boolean }
+  ): Promise<{ ok: boolean; resultUrl?: string }> => {
     if (!shot.includePersona) {
-      const momentId = `mom_${Date.now().toString(36)}`;
+      const momentId = `mom_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`;
       // Save raw moment directly without calling image generation!
       await onSaveStudioMoment(
         {
           id: momentId,
           kind: 'raw',
-          mediaId: `studio_media_${Date.now()}`,
+          mediaId: `studio_media_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
           chatId: chat.id,
           tripId: initialTripId,
           caption: shot.caption.trim() || undefined,
@@ -296,8 +364,8 @@ export const PhotoCuratorModal: React.FC<PhotoCuratorModalProps> = ({
         shot.originalUrl
       );
       updateShot(shot.id, { status: 'done', resultUrl: shot.originalUrl, savedMomentId: momentId });
-      flashNotice('Saved raw photo to Studio!');
-      return;
+      if (!options?.silentToast) flashNotice('Saved raw photo to Studio!');
+      return { ok: true, resultUrl: shot.originalUrl };
     }
 
     updateShot(shot.id, { status: 'generating', error: undefined });
@@ -314,10 +382,13 @@ export const PhotoCuratorModal: React.FC<PhotoCuratorModalProps> = ({
         }
       }
 
+      const activeChainUrl = options?.chainOverride !== undefined ? options.chainOverride : chainRefUrlRef.current;
+      const targetAspect = await resolveAspectForShot(shot);
+
       const slots = buildCuratorReferenceStack({
         sceneImage: shot.originalUrl,
         personaAvatar: personaAvatarUrl,
-        chainPreviousImage: chainEnabled ? chainRefUrl : undefined,
+        chainPreviousImage: chainEnabled ? activeChainUrl : undefined,
         outfitImage: outfitImageUrl || undefined,
         extraImage: extraImageUrl || undefined,
         includePersona: true,
@@ -333,12 +404,13 @@ export const PhotoCuratorModal: React.FC<PhotoCuratorModalProps> = ({
         lightingMood: shot.lightingMood || undefined,
         caption: shot.caption.trim() || undefined,
         location: location.trim() || undefined,
+        aspectRatio: targetAspect,
       });
 
       const res = await generateCuratedMomentImage({
         refs: slots,
         prompt,
-        aspectRatio: '3:4',
+        aspectRatio: targetAspect,
         imageModel: chat.imageModel || settings.selectedImageModel,
         personaName: chat.name,
         settings,
@@ -346,12 +418,13 @@ export const PhotoCuratorModal: React.FC<PhotoCuratorModalProps> = ({
 
       if (!res.ok || !res.imageData) {
         updateShot(shot.id, { status: 'error', error: res.error || 'Generation failed.' });
-        return;
+        return { ok: false };
       }
 
       const momentId = `mom_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`;
-      // Update rolling continuity reference automatically so the next shot stays locked!
+      // Update rolling continuity reference synchronously so sequential batch shots stay locked!
       if (chainEnabled) {
+        chainRefUrlRef.current = res.imageData;
         setChainRefUrl(res.imageData);
       }
 
@@ -373,10 +446,58 @@ export const PhotoCuratorModal: React.FC<PhotoCuratorModalProps> = ({
         },
         res.imageData
       );
-      updateShot(shot.id, { status: 'done', resultUrl: res.imageData, savedMomentId: momentId });
-      flashNotice(chainEnabled ? 'Curated & saved! Locked for next shot.' : 'Curated & saved to Studio!');
+      updateShot(shot.id, { status: 'done', resultUrl: res.imageData, savedMomentId: momentId, matchedAspect: targetAspect });
+      if (!options?.silentToast) {
+        flashNotice(chainEnabled ? `Curated (${targetAspect})! Locked for next shot.` : `Curated (${targetAspect}) & saved!`);
+      }
+      return { ok: true, resultUrl: res.imageData };
     } catch (err: any) {
       updateShot(shot.id, { status: 'error', error: err?.message || 'Could not generate shot.' });
+      return { ok: false };
+    }
+  };
+
+  const handleCurateAll = async () => {
+    if (batchProgress) {
+      batchCancelRef.current = true;
+      return;
+    }
+    const pendingEntries = shots
+      .map((shot, idx) => ({ shot, idx }))
+      .filter(({ shot }) => shot.status !== 'done');
+    if (pendingEntries.length === 0) return;
+
+    batchCancelRef.current = false;
+    setBatchProgress({ current: 0, total: pendingEntries.length });
+    let okCount = 0;
+    let failCount = 0;
+    let runningChain = chainRefUrlRef.current;
+
+    for (let i = 0; i < pendingEntries.length; i++) {
+      if (batchCancelRef.current) break;
+      const { shot, idx } = pendingEntries[i];
+      setActiveIdx(idx);
+      setBatchProgress({ current: i + 1, total: pendingEntries.length });
+      const res = await handleGenerateShot(shot, { chainOverride: runningChain, silentToast: true });
+      if (res.ok) {
+        okCount++;
+        if (shot.includePersona && chainEnabled && res.resultUrl) {
+          runningChain = res.resultUrl;
+        }
+      } else {
+        failCount++;
+      }
+    }
+
+    const cancelled = batchCancelRef.current;
+    batchCancelRef.current = false;
+    setBatchProgress(null);
+    if (cancelled) {
+      flashNotice(`Stopped (${okCount} saved)`);
+    } else if (failCount > 0) {
+      flashNotice(`Batch done: ${okCount} saved, ${failCount} failed`);
+    } else {
+      flashNotice(`Batch done: ${okCount} saved to Studio!`);
     }
   };
 
@@ -616,6 +737,56 @@ export const PhotoCuratorModal: React.FC<PhotoCuratorModalProps> = ({
                   }}
                 />
               </div>
+              {/* Batch Controls Bar (appears whenever 2+ shots are queued) */}
+              {shots.length >= 2 && (
+                <div className="px-2.5 pb-2 flex items-center justify-between gap-1.5 flex-wrap">
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      disabled={Boolean(batchProgress)}
+                      onClick={() =>
+                        setShots((prev) => prev.map((s) => (s.status === 'done' ? s : { ...s, includePersona: true })))
+                      }
+                      className="px-2 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-[10px] font-medium text-white/90 disabled:opacity-40 cursor-pointer"
+                    >
+                      All +{chat.name}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={Boolean(batchProgress)}
+                      onClick={() =>
+                        setShots((prev) => prev.map((s) => (s.status === 'done' ? s : { ...s, includePersona: false })))
+                      }
+                      className="px-2 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-[10px] font-medium text-white/80 disabled:opacity-40 cursor-pointer"
+                    >
+                      All Raw
+                    </button>
+                  </div>
+                  {(batchProgress || shots.some((s) => s.status !== 'done')) && (
+                    <button
+                      type="button"
+                      onClick={() => void handleCurateAll()}
+                      className={`px-2.5 py-1 rounded-lg text-[10.5px] font-semibold inline-flex items-center gap-1 cursor-pointer shrink-0 ${
+                        batchProgress
+                          ? 'bg-amber-500 text-[#1c1917]'
+                          : 'bg-[#00a884] hover:bg-[#009475] text-white'
+                      }`}
+                    >
+                      {batchProgress ? (
+                        <>
+                          <Square size={10} fill="currentColor" />
+                          <span>Stop ({batchProgress.current}/{batchProgress.total})</span>
+                        </>
+                      ) : (
+                        <>
+                          <Layers size={11} />
+                          <span>Curate All ({shots.filter((s) => s.status !== 'done').length})</span>
+                        </>
+                      )}
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
 
             {/* Right: Controls */}
@@ -677,6 +848,38 @@ export const PhotoCuratorModal: React.FC<PhotoCuratorModalProps> = ({
 
                 {activeShot.includePersona && (
                   <>
+                    {/* Aspect Ratio Matcher & Picker */}
+                    <div className="px-3 py-2 rounded-xl border app-border space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[12px] font-medium text-primary">Aspect ratio</span>
+                        <span className="text-[10px] font-semibold text-[#008069] dark:text-[#21c063] tabular-nums">
+                          {aspectChoice === 'auto'
+                            ? `Match raw (${activeShot.matchedAspect || '3:4'})`
+                            : aspectChoice}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap gap-1">
+                        {CURATOR_ASPECT_OPTIONS.map((opt) => {
+                          const active = aspectChoice === opt.id;
+                          return (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              title={opt.desc}
+                              onClick={() => setAspectChoice(opt.id)}
+                              className={`px-2 py-1 rounded-lg border text-[11px] font-medium cursor-pointer transition-colors ${
+                                active
+                                  ? 'border-[#00a884] bg-[#00a884] text-white'
+                                  : 'app-border text-primary hover:bg-black/5 dark:hover:bg-white/5'
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
                     <label className="flex items-center justify-between gap-2.5 px-3 py-2 rounded-xl border app-border cursor-pointer">
                       <div className="min-w-0">
                         <div className="text-[12px] font-medium text-primary">
@@ -939,17 +1142,19 @@ export const PhotoCuratorModal: React.FC<PhotoCuratorModalProps> = ({
               <>
                 <button
                   type="button"
+                  disabled={Boolean(batchProgress)}
                   onClick={() => void handleGenerateShot(activeShot)}
                   aria-label="Re-curate shot"
                   title="Generate again"
-                  className="py-2.5 px-2.5 rounded-xl border app-border text-secondary hover:text-primary text-[12px] font-medium flex items-center gap-1 cursor-pointer shrink-0"
+                  className="py-2.5 px-2.5 rounded-xl border app-border text-secondary hover:text-primary text-[12px] font-medium flex items-center gap-1 cursor-pointer shrink-0 disabled:opacity-40"
                 >
                   <RotateCcw size={14} />
                 </button>
                 <button
                   type="button"
+                  disabled={Boolean(batchProgress)}
                   onClick={onClose}
-                  className="flex-1 py-2.5 px-3 rounded-xl bg-[#00a884] hover:bg-[#009475] text-white text-[13px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer min-w-0"
+                  className="flex-1 py-2.5 px-3 rounded-xl bg-[#00a884] hover:bg-[#009475] text-white text-[13px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer min-w-0 disabled:opacity-50"
                 >
                   <Check size={15} className="shrink-0" strokeWidth={2.5} />
                   <span className="truncate">Saved · Done</span>
@@ -958,7 +1163,7 @@ export const PhotoCuratorModal: React.FC<PhotoCuratorModalProps> = ({
             ) : (
               <button
                 type="button"
-                disabled={activeShot.status === 'generating'}
+                disabled={activeShot.status === 'generating' || Boolean(batchProgress)}
                 onClick={() => void handleGenerateShot(activeShot)}
                 className="flex-1 py-2.5 px-3 rounded-xl bg-[#00a884] hover:bg-[#009475] text-white text-[13px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60 min-w-0"
               >
@@ -998,39 +1203,53 @@ export const PhotoCuratorModal: React.FC<PhotoCuratorModalProps> = ({
             } else if (cameraTarget === 'extra') {
               setExtraImageUrl(dataUrl);
             } else {
-              const newShot: QueuedShot = {
-                id: `shot_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
-                originalUrl: dataUrl,
-                caption: '',
-                placementText: '',
-                lightingMood: '',
-                userInFrame: false,
-                includePersona: false,
-                status: 'idle',
-              };
-              setShots((prev) => {
-                const next = [...prev, newShot];
-                setActiveIdx(prev.length);
-                return next;
+              void measureImageDimensions(dataUrl).then((dims) => {
+                const newShot: QueuedShot = {
+                  id: `shot_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+                  originalUrl: dataUrl,
+                  width: dims.width,
+                  height: dims.height,
+                  matchedAspect: dims.aspect,
+                  caption: '',
+                  placementText: '',
+                  lightingMood: '',
+                  userInFrame: false,
+                  includePersona: false,
+                  status: 'idle',
+                };
+                setShots((prev) => {
+                  const next = [...prev, newShot];
+                  setActiveIdx(prev.length);
+                  return next;
+                });
               });
             }
           }}
           onCaptureMultiple={(items) => {
             if (cameraTarget !== 'scene' || !items.length) return;
-            const added: QueuedShot[] = items.map((item, idx) => ({
-              id: `shot_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 5)}`,
-              originalUrl: item.dataUrl,
-              caption: '',
-              placementText: '',
-              lightingMood: '',
-              userInFrame: false,
-              includePersona: false,
-              status: 'idle',
-            }));
-            setShots((prev) => {
-              const next = [...prev, ...added];
-              setActiveIdx(prev.length);
-              return next;
+            void Promise.all(
+              items.map(async (item, idx) => {
+                const dims = await measureImageDimensions(item.dataUrl);
+                return {
+                  id: `shot_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 5)}`,
+                  originalUrl: item.dataUrl,
+                  width: dims.width,
+                  height: dims.height,
+                  matchedAspect: dims.aspect,
+                  caption: '',
+                  placementText: '',
+                  lightingMood: '',
+                  userInFrame: false,
+                  includePersona: false,
+                  status: 'idle',
+                } satisfies QueuedShot;
+              })
+            ).then((added) => {
+              setShots((prev) => {
+                const next = [...prev, ...added];
+                setActiveIdx(prev.length);
+                return next;
+              });
             });
           }}
           onClose={() => setCameraTarget(null)}

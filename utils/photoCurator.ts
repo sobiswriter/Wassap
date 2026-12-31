@@ -3,6 +3,45 @@ import type { CuratorSuggestion } from '../types';
 export const CURATOR_MAX_REFS = 4;
 
 export type CuratorRefRole = 'scene' | 'persona' | 'chain' | 'outfit' | 'extra';
+export type CuratorAspectRatio = '1:1' | '3:4' | '4:3' | '4:5' | '9:16' | '16:9';
+export type CuratorAspectChoice = 'auto' | CuratorAspectRatio;
+
+export const CURATOR_ASPECT_OPTIONS: Array<{
+  id: CuratorAspectChoice;
+  label: string;
+  desc: string;
+  ratio?: number;
+}> = [
+  { id: 'auto', label: 'Auto', desc: 'Match raw photo' },
+  { id: '3:4', label: '3:4', desc: 'Portrait', ratio: 3 / 4 },
+  { id: '4:5', label: '4:5', desc: 'Tall Portrait', ratio: 4 / 5 },
+  { id: '9:16', label: '9:16', desc: 'Full Vertical', ratio: 9 / 16 },
+  { id: '1:1', label: '1:1', desc: 'Square', ratio: 1 },
+  { id: '4:3', label: '4:3', desc: 'Landscape', ratio: 4 / 3 },
+  { id: '16:9', label: '16:9', desc: 'Wide', ratio: 16 / 9 },
+];
+
+/**
+ * Matches a photo's real pixel dimensions to the closest supported generation aspect ratio
+ * using symmetric log-space ratio distance.
+ */
+export function pickClosestCuratorAspectRatio(width: number, height: number): CuratorAspectRatio {
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+    return '3:4';
+  }
+  const actualLog = Math.log(width / height);
+  let best: CuratorAspectRatio = '3:4';
+  let bestDist = Infinity;
+  for (const opt of CURATOR_ASPECT_OPTIONS) {
+    if (opt.id === 'auto' || !opt.ratio) continue;
+    const dist = Math.abs(actualLog - Math.log(opt.ratio));
+    if (dist < bestDist) {
+      bestDist = dist;
+      best = opt.id;
+    }
+  }
+  return best;
+}
 
 export interface CuratorRefSlot {
   role: CuratorRefRole;
@@ -71,6 +110,7 @@ export function buildCuratorPrompt(input: {
   lightingMood?: string;
   caption?: string;
   location?: string;
+  aspectRatio?: CuratorAspectRatio;
 }): string {
   const name = input.personaName?.trim() || 'the persona';
   const sceneIdx = input.slots.findIndex((s) => s.role === 'scene') + 1;
@@ -134,6 +174,12 @@ export function buildCuratorPrompt(input: {
   }
   if (input.caption?.trim()) {
     lines.push(`MOMENT VIBE: ${input.caption.trim()}.`);
+  }
+
+  if (input.aspectRatio) {
+    lines.push(
+      `ASPECT RATIO & FRAMING: Output strictly in ${input.aspectRatio} aspect ratio matching the exact orientation, camera framing, and edges of [Image ${sceneIdx || 1}] — do NOT crop, rotate, pad, letterbox, or change portrait/landscape orientation.`
+    );
   }
 
   lines.push(
