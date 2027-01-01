@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { useBackHandler } from '../utils/backStack';
 import { Gamepad2, X, Play, Square } from 'lucide-react';
 import type { ActiveGameState, GameType } from '../types';
 import { createGameState, GAME_DEFINITIONS, getGameDefinition } from '../utils/activityMode';
@@ -18,6 +19,7 @@ export const GamesPickerModal: React.FC<GamesPickerModalProps> = ({
   onStartGame,
   onEndGame,
 }) => {
+  useBackHandler(true, onClose);
   const [selectedType, setSelectedType] = useState<GameType>(activeGame?.gameType || '20-questions');
   const [topic, setTopic] = useState<string>('');
   const [starterRole, setStarterRole] = useState<'persona' | 'user'>('persona');

@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { useBackHandler } from '../utils/backStack';
 import {
   X,
   MapPin,
@@ -52,6 +53,7 @@ export const WithMeSetupModal: React.FC<WithMeSetupModalProps> = ({
   onSwitchToWatch,
   onOpenOurHome,
 }) => {
+  useBackHandler(true, onClose);
   const [presetId, setPresetId] = useState<ActivityPresetId>(existingSession?.presetId || 'cafe');
   const [title, setTitle] = useState<string>(existingSession?.title || '');
   const [location, setLocation] = useState<string>(existingSession?.location || '');

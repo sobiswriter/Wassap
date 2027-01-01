@@ -1,4 +1,5 @@
 import React, { useMemo, useRef, useState } from 'react';
+import { useBackHandler } from '../utils/backStack';
 import {
   X,
   Film,
@@ -91,6 +92,7 @@ export const MovieWatchSetupModal: React.FC<MovieWatchSetupModalProps> = ({
   onEnd,
   onNextEpisode,
 }) => {
+  useBackHandler(true, onClose);
   const initialMedia: WatchMediaType = existingSession?.mediaType || nextEpisodeDraft?.mediaType || 'movie';
   const initialPreset = getWatchMediaPreset(initialMedia);
 

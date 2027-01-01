@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { useBackHandler } from '../../utils/backStack';
 import { X, Sparkles, Loader2, Check, BookOpen } from 'lucide-react';
 import type { AppSettings, Chat, MomentArticle, MomentArticleSection, UserProfile } from '../../types';
 import { saveMedia } from '../../utils/storage';
@@ -44,6 +45,11 @@ export const MomentArticleComposerModal: React.FC<MomentArticleComposerModalProp
   const [progressText, setProgressText] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const [savedArticle, setSavedArticle] = useState<MomentArticle | null>(null);
+
+  useBackHandler(true, () => {
+    if (generating) return false;
+    onClose();
+  });
 
   const targetChat = chats.find((c) => c.id === targetChatId);
   const batchCount = Math.max(1, Math.ceil(photos.length / MOMENT_ARTICLE_MAX_PHOTOS_PER_CALL));

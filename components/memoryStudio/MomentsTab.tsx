@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import type { Chat, MomentArticle, StudioMoment, TripRecord } from '../../types';
 import { getMedia } from '../../utils/storage';
+import { useBackHandler } from '../../utils/backStack';
 import { dataUrlToFile } from '../../utils/curatedCamera';
 import { CameraCaptureModal } from '../CameraCaptureModal';
 import type { MomentDraftPhoto } from '../../utils/momentArticles';
@@ -85,6 +86,12 @@ export const MomentsTab: React.FC<MomentsTabProps> = ({
   const [selecting, setSelecting] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [creatingLoading, setCreatingLoading] = useState(false);
+
+  useBackHandler(viewerIndex !== null, () => setViewerIndex(null));
+  useBackHandler(selecting, () => {
+    setSelectedIds([]);
+    setSelecting(false);
+  });
 
   const longPressTimerRef = useRef<number | null>(null);
   const longPressStartRef = useRef<{ x: number; y: number } | null>(null);

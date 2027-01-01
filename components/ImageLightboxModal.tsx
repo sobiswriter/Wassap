@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useBackHandler } from '../utils/backStack';
 import { X, Download, ChevronLeft, ChevronRight, Film } from 'lucide-react';
 import { getMedia } from '../utils/storage';
 
@@ -35,6 +36,7 @@ export const ImageLightboxModal: React.FC<ImageLightboxModalProps> = ({
   initialIndex = 0,
   onClose,
 }) => {
+  useBackHandler(true, onClose);
   const galleryItems = useMemo<LightboxGalleryItem[]>(() => {
     if (items && items.length > 0) return items;
     if (!src) return [];

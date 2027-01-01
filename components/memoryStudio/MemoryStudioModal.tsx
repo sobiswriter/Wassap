@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { X, Sparkles, Image as ImageIcon, Compass, Sliders } from 'lucide-react';
 import type { AppSettings, Chat, MemoryBubble, MomentArticle, StudioMoment, TripRecord, UserProfile } from '../../types';
 import { getMedia } from '../../utils/storage';
+import { useBackHandler } from '../../utils/backStack';
 import { buildUnifiedMomentsList, type UnifiedMomentItem } from '../../utils/momentsGallery';
 import type { MomentDraftPhoto } from '../../utils/momentArticles';
 import { MomentsTab } from './MomentsTab';
@@ -84,6 +85,12 @@ export const MemoryStudioModal: React.FC<MemoryStudioModalProps> = ({
   const [editorChatId, setEditorChatId] = useState<string | undefined>(initialEditorChatId);
   const [showStudioPicker, setShowStudioPicker] = useState(false);
   const [sharedResolvedUrls, setSharedResolvedUrls] = useState<Record<string, string>>({});
+
+  useBackHandler(tab === 'editor' && Boolean(editorUrl), () => {
+    setEditorUrl(undefined);
+    setEditorMomentId(undefined);
+  });
+  useBackHandler(showStudioPicker, () => setShowStudioPicker(false));
 
   // Sync editor props even when MemoryStudioModal was already mounted (e.g. clicking Edit from Photo Curator!)
   useEffect(() => {

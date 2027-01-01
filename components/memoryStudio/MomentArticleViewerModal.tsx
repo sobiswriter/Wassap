@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { useBackHandler } from '../../utils/backStack';
 import { ArrowLeft, Trash2, Edit3, Check, X, Calendar, Images } from 'lucide-react';
 import type { MomentArticle, MomentArticlePhoto } from '../../types';
 import { getMedia } from '../../utils/storage';
@@ -25,6 +26,18 @@ export const MomentArticleViewerModal: React.FC<MomentArticleViewerModalProps> =
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState(article.title);
   const [zoomPhoto, setZoomPhoto] = useState<{ src: string; caption: string; meta?: string } | null>(null);
+
+  useBackHandler(true, () => {
+    if (zoomPhoto) {
+      setZoomPhoto(null);
+      return false;
+    }
+    if (editingTitle) {
+      setEditingTitle(false);
+      return false;
+    }
+    onClose();
+  });
 
   useEffect(() => {
     setTitleDraft(article.title);

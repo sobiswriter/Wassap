@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { useBackHandler } from '../../utils/backStack';
 import { Camera, X, Upload, BookOpen, Loader2, Check, Sparkles } from 'lucide-react';
 import { CameraCaptureModal } from '../CameraCaptureModal';
 import type {
@@ -60,6 +61,12 @@ export const TripWrapUpModal: React.FC<TripWrapUpModalProps> = ({
   const [savedEntry, setSavedEntry] = useState<{ chatId: string; entryId: string } | null>(null);
   const [showCamera, setShowCamera] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
+
+  useBackHandler(true, () => {
+    if (showCamera) return false;
+    if (generating) return false;
+    onClose();
+  });
 
   useEffect(() => {
     let cancelled = false;

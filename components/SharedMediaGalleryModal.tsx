@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { useBackHandler } from '../utils/backStack';
 import {
   ArrowLeft,
   Check,
@@ -345,6 +346,16 @@ export const SharedMediaGalleryModal: React.FC<SharedMediaGalleryModalProps> = (
     items: LightboxGalleryItem[];
     initialIndex: number;
   } | null>(null);
+
+  useBackHandler(true, () => {
+    if (lightboxState) return false;
+    if (selecting) {
+      setSelectedIds([]);
+      setSelecting(false);
+      return false;
+    }
+    onClose();
+  });
 
   const toggleSelect = (id: string) => {
     setSelectedIds((prev) => {

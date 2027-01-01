@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { useBackHandler } from '../utils/backStack';
 import {
   X,
   Upload,
@@ -152,6 +153,7 @@ export const PhotoCuratorModal: React.FC<PhotoCuratorModalProps> = ({
   const [chainRefUrl, setChainRefUrl] = useState<string>('');
   const [chainPinned, setChainPinned] = useState<boolean>(false);
   const [showLookPicker, setShowLookPicker] = useState<boolean>(false);
+  useBackHandler(showLookPicker, () => setShowLookPicker(false));
   const [lookPickerUrls, setLookPickerUrls] = useState<Record<string, string>>({});
   const [showQuickPoses, setShowQuickPoses] = useState<boolean>(false);
   const [aspectChoice, setAspectChoice] = useState<CuratorAspectChoice>('auto');

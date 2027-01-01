@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState, useCallback } from 'react';
 import { createPortal } from 'react-dom';
+import { useBackHandler } from '../utils/backStack';
 import {
   Camera,
   Check,
@@ -681,6 +682,22 @@ export const CameraCaptureModal: React.FC<CameraCaptureModalProps> = ({
       stopCameraStream();
     };
   }, [stopCameraStream, stopVoiceCue]);
+
+  useBackHandler(true, () => {
+    if (showShortcuts) {
+      setShowShortcuts(false);
+      return false;
+    }
+    if (showOptions) {
+      setShowOptions(false);
+      return false;
+    }
+    if (reviewing) {
+      setReviewing(false);
+      return false;
+    }
+    handleCloseAll();
+  });
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {

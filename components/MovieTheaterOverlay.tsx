@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { useBackHandler } from '../utils/backStack';
 import {
   X,
   Play,
@@ -43,6 +44,7 @@ export const MovieTheaterOverlay: React.FC<MovieTheaterOverlayProps> = ({
   onNextEpisode,
   onSendMessage,
 }) => {
+  useBackHandler(true, onClose);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [quickText, setQuickText] = useState('');
   const [dimLevel, setDimLevel] = useState<boolean>(true);

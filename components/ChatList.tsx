@@ -6,6 +6,7 @@ import { compressImage } from '../utils/imageCompressor';
 import { triggerHaptic } from '../utils/haptics';
 import { MemorySyncDot } from './MemorySyncDot';
 import { CameraCaptureModal } from './CameraCaptureModal';
+import { hasActiveBackHandlers, useBackHandler } from '../utils/backStack';
 
 interface ChatListProps {
   chats: Chat[];
@@ -128,6 +129,7 @@ export const ChatList: React.FC<ChatListProps> = ({
   useEffect(() => {
     if (!isMobile || !isActive || !showArchived) return;
     const back = (event: PopStateEvent) => {
+      if (hasActiveBackHandlers()) return;
       if (event.state?.archiveOpen) return; // A child chat/panel is returning to this screen.
       event.stopImmediatePropagation(); setShowArchived(false);
     };
@@ -143,6 +145,13 @@ export const ChatList: React.FC<ChatListProps> = ({
   const [selectedRecipientId, setSelectedRecipientId] = useState<string>(activeChatId || chats[0]?.id || '');
   const [photoCaption, setPhotoCaption] = useState('');
 
+  useBackHandler(showMenu || showMobileMenu, () => {
+    setShowMenu(false);
+    setShowMobileMenu(false);
+  });
+  useBackHandler(showScannerModal, () => setShowScannerModal(false));
+  useBackHandler(Boolean(photoToShare), () => setPhotoToShare(null));
+
   const menuRef = useRef<HTMLDivElement>(null);
   const mobileMenuRef = useRef<HTMLDivElement>(null);
   const cameraInputRef = useRef<HTMLInputElement>(null);
@@ -154,6 +163,7 @@ export const ChatList: React.FC<ChatListProps> = ({
     window.addEventListener('keydown', dismiss);
     if (isMobile) window.history.pushState({ ...window.history.state, chatSelection: true }, '');
     const back = (event: PopStateEvent) => {
+      if (hasActiveBackHandlers()) return;
       if (event.state?.chatSelection) return;
       event.stopImmediatePropagation(); setSelectedIds([]);
     };
@@ -161,7 +171,7 @@ export const ChatList: React.FC<ChatListProps> = ({
     return () => {
       window.removeEventListener('keydown', dismiss);
       window.removeEventListener('popstate', back, true);
-      if (isMobile && window.history.state?.chatSelection && !window.history.state?.panelOpen) {
+      if (isMobile && window.history.state?.chatSelection && !hasActiveBackHandlers()) {
         window.addEventListener('popstate', event => event.stopImmediatePropagation(), { capture: true, once: true });
         window.history.back();
       }

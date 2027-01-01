@@ -1,5 +1,6 @@
 
 import React from 'react';
+import { useBackHandler } from '../utils/backStack';
 
 interface ConfirmationModalProps {
     onConfirm: () => void;
@@ -20,6 +21,7 @@ export const ConfirmationModal: React.FC<ConfirmationModalProps> = ({
     isDanger = true,
     children
 }) => {
+    useBackHandler(true, onCancel);
     return (
         <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-[5000] animate-in fade-in duration-200 px-4">
             <div className="app-panel rounded-md shadow-2xl max-w-sm w-full p-6 animate-in zoom-in duration-200 border app-border">

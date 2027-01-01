@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { useBackHandler } from '../utils/backStack';
 import {
   X,
   Home,
@@ -78,6 +79,15 @@ export const OurHomeModal: React.FC<OurHomeModalProps> = ({
   const [removedPhotoIds, setRemovedPhotoIds] = useState<string[]>([]);
   const [previewRoom, setPreviewRoom] = useState<{ name: string; note?: string; src: string } | null>(null);
   const [cameraRoomId, setCameraRoomId] = useState<string | null>(null);
+
+  useBackHandler(true, () => {
+    if (cameraRoomId) return false;
+    if (previewRoom) {
+      setPreviewRoom(null);
+      return false;
+    }
+    onClose();
+  });
   const [errorMsg, setErrorMsg] = useState('');
   const [isTestingNudge, setIsTestingNudge] = useState(false);
   const [testNudgeResult, setTestNudgeResult] = useState<{ ok: boolean; message: string } | null>(null);

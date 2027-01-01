@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { useBackHandler } from '../utils/backStack';
 import {
   ArrowLeft,
   Camera,
@@ -41,6 +42,16 @@ export const ProfilePictureModal: React.FC<ProfilePictureModalProps> = ({
   const [isProcessingFile, setIsProcessingFile] = useState(false);
   const [showCamera, setShowCamera] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  useBackHandler(true, () => {
+    if (showCamera) return false;
+    if (showUrlForm || showEditMenu) {
+      setShowUrlForm(false);
+      setShowEditMenu(false);
+      return false;
+    }
+    onClose();
+  });
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {

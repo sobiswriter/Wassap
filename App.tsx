@@ -1,4 +1,5 @@
 import { notificationConversation } from './utils/notificationText';
+import { hasActiveBackHandlers, useBackHandler } from './utils/backStack';
 import { reactionContext, isSingleEmoji } from './utils/reactions';
 import React, { useState, useEffect } from 'react';
 import { Sidebar } from './components/Sidebar';
@@ -3454,54 +3455,45 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
     return () => clearInterval(interval);
   }, [settings.enableNotifications]);
 
-  // Handle native hardware back button safely
-  useEffect(() => {
-    const isPanelOpen = showSettingsPopover || showNewChatPanel || showNewGroupPanel || showUserProfilePanel || showCalendarWidget || showProfilePanel || showUpdates || Boolean(diaryStudio) || Boolean(diarySaveRequest);
-
-    if (isMobile && isPanelOpen && !window.history.state?.panelOpen) {
-      window.history.pushState({ panelOpen: true }, '');
-    } else if (isMobile && !isPanelOpen && window.history.state?.panelOpen) {
-      // Closing a panel with its own button must also consume its history entry.
-      closingPanelHistoryRef.current = true;
-      window.history.back();
+  // Individual LIFO Back-stack registrations so hardware/gesture Back ALWAYS peels one layer at a time!
+  useBackHandler(showSettingsPopover, () => setShowSettingsPopover(false));
+  useBackHandler(showNewChatPanel, () => setShowNewChatPanel(false));
+  useBackHandler(showNewGroupPanel, () => setShowNewGroupPanel(false));
+  useBackHandler(showUserProfilePanel, () => setShowUserProfilePanel(false));
+  useBackHandler(showCalendarWidget, () => setShowCalendarWidget(false));
+  useBackHandler(showUpdates, () => setShowUpdates(false));
+  useBackHandler(showProfilePanel, () => closeProfilePanel());
+  useBackHandler(Boolean(diaryStudio), () => {
+    // Let Diary Studio close its own sheets or return Notebook -> Shelf first;
+    // return false to stay mounted when it consumed the Back press internally.
+    if (!window.dispatchEvent(new Event('wassap:diary-back', { cancelable: true }))) {
+      return false;
     }
+    setDiaryStudio(null);
+  });
+  useBackHandler(Boolean(diarySaveRequest), () => setDiarySaveRequest(null));
+  useBackHandler(Boolean(memoryStudioState), () => setMemoryStudioState(null));
+  useBackHandler(Boolean(curatorRequest), () => setCuratorRequest(null));
+  useBackHandler(Boolean(momentDraftRequest), () => setMomentDraftRequest(null));
+  useBackHandler(Boolean(activeMomentArticle), () => setActiveMomentArticle(null));
 
+  // Base popstate listener (runs only when the LIFO overlay backStack is empty)
+  useEffect(() => {
     const handlePopState = () => {
       if (closingPanelHistoryRef.current) { closingPanelHistoryRef.current = false; return; }
-      // Let chat trays consume Back before leaving the conversation.
-      if (!isPanelOpen && !window.dispatchEvent(new Event('wassap:back', { cancelable: true }))) {
+      if (hasActiveBackHandlers()) return;
+      // Let chat trays (attachment drawer, emoji tray, search, selection, call overlay) consume Back first.
+      if (!window.dispatchEvent(new Event('wassap:back', { cancelable: true }))) {
         window.history.pushState({ view: activeView }, '');
         return;
       }
-      if (diarySaveRequest) {
-        setDiarySaveRequest(null);
-        return;
-      }
-      if (diaryStudio) {
-        // Diary Studio closes its own sheets (and Notebook -> Shelf) first; otherwise only the studio closes,
-        // leaving a Contact info panel underneath open (this effect then re-pushes its history entry).
-        if (!window.dispatchEvent(new Event('wassap:diary-back', { cancelable: true }))) {
-          if (isMobile) window.history.pushState({ panelOpen: true }, '');
-          return;
-        }
-        setDiaryStudio(null);
-        return;
-      }
-      if (isPanelOpen) {
-        if (showProfilePanel) closeProfilePanel();
-        setShowNewChatPanel(false);
-        setShowNewGroupPanel(false);
-        setShowUserProfilePanel(false);
-        setShowSettingsPopover(false);
-        setShowCalendarWidget(false);
-        setShowUpdates(false);
-      } else if (activeView === 'chat') {
+      if (activeView === 'chat') {
         setActiveView('list');
       }
     };
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);
-  }, [activeView, isMobile, showSettingsPopover, showNewChatPanel, showNewGroupPanel, showUserProfilePanel, showCalendarWidget, showProfilePanel, showUpdates, diaryStudio, diarySaveRequest, closeProfilePanel]);
+  }, [activeView]);
 
 
 
@@ -5411,8 +5403,8 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
   }, [flushOfflineQueue, reconcileBackgroundExchanges]);
 
   const handleBack = () => {
-    // Use history back only when history is synced to the chat view; otherwise fall back directly to the list.
-    if (window.history.state?.view === 'chat' && !closingPanelHistoryRef.current) {
+    // Use history back only when history is synced to the chat view and no overlay owns the top slot.
+    if (!hasActiveBackHandlers() && window.history.state?.view === 'chat' && !closingPanelHistoryRef.current) {
       window.history.back();
     } else {
       setActiveView('list');
