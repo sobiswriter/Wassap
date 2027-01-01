@@ -63,13 +63,23 @@ export type DiaryStationeryThemeId =
   | 'kraft-scrapbook'
   | 'pressed-floral'
   | 'ruled-ledger'
-  | 'rainy-dusk';
+  | 'rainy-dusk'
+  | 'matcha-linen'
+  | 'blush-vellum'
+  | 'starry-plum'
+  | 'vintage-postcard'
+  | 'ocean-mist'
+  | 'espresso-journal';
 
 export type DiaryFontPreset =
   | 'literary-serif'
   | 'handwritten'
   | 'typewriter'
-  | 'clean-sans';
+  | 'clean-sans'
+  | 'storybook-script'
+  | 'modern-editorial'
+  | 'fountain-pen'
+  | 'soft-rounded';
 
 export type DiaryMoodId =
   | 'warm'
@@ -86,7 +96,16 @@ export interface DiaryPhotoMoment {
   mediaId: string;          // IndexedDB key (`diary-photo-...`)
   caption?: string;
   takenLabel?: string;      // e.g. "Cafe window, 4:15 PM"
-  frameStyle?: 'polaroid' | 'washi' | 'minimal' | 'stamp';
+  frameStyle?:
+    | 'polaroid'
+    | 'washi'
+    | 'minimal'
+    | 'stamp'
+    | 'polaroid-black'
+    | 'polaroid-pastel'
+    | 'film-strip'
+    | 'photo-corners'
+    | 'notebook-clip';
   rotation?: number;        // subtle -4..+4 deg tilt
   afterParagraph?: number;  // anchor placement inside entry prose
   sourceMessageId?: string; // if picked from chat

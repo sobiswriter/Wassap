@@ -10,6 +10,7 @@ import {
 } from '../../utils/diary';
 import { base64ToBytes, buildReadAlongGuide, findReadingPosition, type DiaryReadAlongGuide } from '../../utils/diaryAudio';
 import { claimDiaryAudio, releaseDiaryAudio } from './useDiaryMedia';
+import { syncDiaryAmbienceToVoiceBook } from '../../utils/diaryAmbience';
 
 export type DiaryLoopMode = 'all' | 'one' | 'off';
 
@@ -393,11 +394,13 @@ function ensureAudio(): HTMLAudioElement | null {
     callActive = false;
     bindMediaSession();
     emit({ playing: true, error: null });
+    syncDiaryAmbienceToVoiceBook(true);
     publishReading(false);
     updateMediaSessionMetadata();
   });
   audio.addEventListener('pause', () => {
     emit({ playing: false });
+    syncDiaryAmbienceToVoiceBook(false);
     publishReading(false);
     updateMediaSessionPlaybackState();
     updateMediaSessionPosition();
@@ -405,6 +408,7 @@ function ensureAudio(): HTMLAudioElement | null {
   audio.addEventListener('ended', () => {
     if (state.track) lastPositions.delete(state.track.entryId);
     emit({ playing: false });
+    syncDiaryAmbienceToVoiceBook(false);
     publishReading(true);
     void advanceAfterEnd();
   });
@@ -726,6 +730,7 @@ export function stopDiaryPlayer() {
     duration: 0,
     reading: null,
   });
+  syncDiaryAmbienceToVoiceBook(false);
 }
 
 export function syncDiaryPlayerEntryMeta(chatId: string, entry: MemoryBubble, readTitleAndDate?: boolean) {

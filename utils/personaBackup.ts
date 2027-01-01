@@ -68,8 +68,14 @@ export function parsePersonaBackup(raw: unknown): PersonaBackupData['persona'] {
       check(item);
     }
   };
-  const DIARY_THEMES = ['cream-parchment', 'midnight-gold', 'kraft-scrapbook', 'pressed-floral', 'ruled-ledger', 'rainy-dusk'];
-  const DIARY_FONTS = ['literary-serif', 'handwritten', 'typewriter', 'clean-sans'];
+  const DIARY_THEMES = [
+    'cream-parchment', 'midnight-gold', 'kraft-scrapbook', 'pressed-floral', 'ruled-ledger', 'rainy-dusk',
+    'matcha-linen', 'blush-vellum', 'starry-plum', 'vintage-postcard', 'ocean-mist', 'espresso-journal',
+  ];
+  const DIARY_FONTS = [
+    'literary-serif', 'handwritten', 'typewriter', 'clean-sans',
+    'storybook-script', 'modern-editorial', 'fountain-pen', 'soft-rounded',
+  ];
   if (data.memoryBubbles !== undefined) {
     if (!Array.isArray(data.memoryBubbles)) return fail();
     for (const memory of data.memoryBubbles) {
@@ -84,7 +90,10 @@ export function parsePersonaBackup(raw: unknown): PersonaBackupData['persona'] {
       objects(memory.photoMoments, moment => {
         required(moment, ['id', 'mediaId', 'createdAt']);
         fields(moment, ['caption', 'takenLabel', 'sourceMessageId'], 'string');
-        oneOf(moment.frameStyle, ['polaroid', 'washi', 'minimal', 'stamp']);
+        oneOf(moment.frameStyle, [
+          'polaroid', 'washi', 'minimal', 'stamp',
+          'polaroid-black', 'polaroid-pastel', 'film-strip', 'photo-corners', 'notebook-clip',
+        ]);
         finite(moment, ['rotation', 'afterParagraph']);
       });
       objects(memory.audioPins, pin => {

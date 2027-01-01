@@ -33,14 +33,31 @@ export type DiaryMomentDraft =
 
 const FRAME_OPTIONS: Array<{ value: FrameStyle; label: string }> = [
   { value: 'polaroid', label: 'Polaroid' },
+  { value: 'polaroid-black', label: 'Dark Instant' },
+  { value: 'polaroid-pastel', label: 'Blush Instant' },
   { value: 'washi', label: 'Washi Tape' },
-  { value: 'minimal', label: 'Minimal' },
+  { value: 'film-strip', label: 'Film Strip' },
+  { value: 'photo-corners', label: 'Album Corners' },
+  { value: 'notebook-clip', label: 'Paperclip' },
   { value: 'stamp', label: 'Postage Stamp' },
+  { value: 'minimal', label: 'Minimal' },
 ];
-const FRAME_LABEL: Record<FrameStyle, string> = { polaroid: 'Polaroid', washi: 'Washi Tape', minimal: 'Minimal', stamp: 'Postage Stamp' };
+const FRAME_LABEL: Record<FrameStyle, string> = {
+  polaroid: 'Polaroid',
+  'polaroid-black': 'Dark Instant',
+  'polaroid-pastel': 'Blush Instant',
+  washi: 'Washi Tape',
+  'film-strip': 'Film Strip',
+  'photo-corners': 'Album Corners',
+  'notebook-clip': 'Paperclip',
+  minimal: 'Minimal',
+  stamp: 'Postage Stamp',
+};
 
 const tiltFor = (frame: FrameStyle) => {
-  const range = frame === 'polaroid' ? 3 : frame === 'washi' ? 2 : 0;
+  const range = frame === 'polaroid' || frame === 'polaroid-black' || frame === 'polaroid-pastel' ? 3
+    : frame === 'washi' || frame === 'notebook-clip' ? 2
+    : 0;
   return range ? Math.round((Math.random() * 2 - 1) * range * 10) / 10 : 0;
 };
 
@@ -121,6 +138,15 @@ export const DiaryPhotoFrame: React.FC<DiaryPhotoFrameProps> = ({ moment, src: o
           <span className="diary-photo-tape diary-photo-tape-b" aria-hidden="true" />
         </>
       )}
+      {frame === 'photo-corners' && (
+        <>
+          <span className="diary-photo-corner diary-photo-corner-tl" aria-hidden="true" />
+          <span className="diary-photo-corner diary-photo-corner-tr" aria-hidden="true" />
+          <span className="diary-photo-corner diary-photo-corner-br" aria-hidden="true" />
+          <span className="diary-photo-corner diary-photo-corner-bl" aria-hidden="true" />
+        </>
+      )}
+      {frame === 'notebook-clip' && <span className="diary-photo-clip" aria-hidden="true" />}
       <div className="diary-photo-window">
         {src ? (
           onOpen ? (
@@ -133,7 +159,7 @@ export const DiaryPhotoFrame: React.FC<DiaryPhotoFrameProps> = ({ moment, src: o
         )}
         {develop && src !== null && <span className="diary-photo-develop" data-moment-id={moment.id} aria-hidden="true" />}
       </div>
-      {(frame === 'polaroid' || caption || taken) && (
+      {(frame === 'polaroid' || frame === 'polaroid-black' || frame === 'polaroid-pastel' || caption || taken) && (
         <figcaption>
           {caption && <span className="diary-photo-caption"><DiaryText text={caption} /></span>}
           {taken && <span className="diary-photo-taken"><DiaryText text={taken} /></span>}
@@ -424,7 +450,7 @@ export const DiaryMomentsDrawer: React.FC<DiaryMomentsDrawerProps> = ({ chat, en
             {photo ? (
               <div className="diary-moment-form">
                 <div className="diary-moment-preview">
-                  <DiaryPhotoFrame moment={{ id: 'preview', mediaId: '', frameStyle: photo.frame, caption: photo.caption, takenLabel: photo.taken, rotation: photo.frame === 'polaroid' ? -2 : 0, createdAt: '' }} src={photo.data} />
+                  <DiaryPhotoFrame moment={{ id: 'preview', mediaId: '', frameStyle: photo.frame, caption: photo.caption, takenLabel: photo.taken, rotation: photo.frame === 'polaroid' || photo.frame === 'polaroid-black' || photo.frame === 'polaroid-pastel' ? -2 : 0, createdAt: '' }} src={photo.data} />
                 </div>
                 <div className="diary-field">
                   <span className="diary-field-label">Frame</span>

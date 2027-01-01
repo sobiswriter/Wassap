@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import type { AppSettings, Chat, DiaryHighlight, DiaryNotebookMeta, MemoryBubble, UserProfile } from '../../types';
 import { ConfirmationModal } from '../ConfirmationModal';
 import { getAppDateKey } from '../../utils/dates';
+import { stopDiaryAmbiencePreview } from '../../utils/diaryAmbience';
 import {
   applyDiaryImport,
   collectDiaryAssetMediaIds,
@@ -180,6 +181,7 @@ export const DiaryStudioModal: React.FC<DiaryStudioModalProps> = ({ request, cha
     return () => {
       window.removeEventListener('pagehide', flushPosition);
       flushPosition();
+      stopDiaryAmbiencePreview();
     };
   }, [flushPosition]);
 

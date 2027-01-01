@@ -7,6 +7,7 @@ import {
   Headphones,
   Lock,
   Mic,
+  Music,
   Pause,
   Play,
   RefreshCw,
@@ -50,6 +51,14 @@ import {
   type DiaryReadAlongState,
 } from './diaryAudioPlayer';
 import { takeFreshNarration, useVoiceBook } from './useVoiceBook';
+import {
+  DIARY_AMBIENCE_TRACKS,
+  setDiaryAmbienceTrack,
+  setDiaryAmbienceVolume,
+  toggleDiaryAmbiencePreview,
+  useDiaryAmbience,
+  type DiaryAmbienceTrackId,
+} from '../../utils/diaryAmbience';
 import type { UpdateDiaryChat } from './diaryStudioTypes';
 
 /** What the reader needs for read-along: the spoken paragraph and how far into it the voice is. */
@@ -141,6 +150,7 @@ export const DiaryVoiceBar: React.FC<DiaryVoiceBarProps> = props => {
   const { chat, entry, todayKey, settings, prefs, layout, sealed, onUpdatePrefs, onClose } = props;
   const book = useVoiceBook({ chat, entry, settings, prefs, resolvePersonaVoiceName: props.resolvePersonaVoiceName, onUpdateChat: props.onUpdateChat });
   const player = useDiaryPlayer();
+  const ambience = useDiaryAmbience();
   const narration = entry.narration?.mediaId ? entry.narration : undefined;
   const outOfSync = narration ? isNarrationOutOfSync(entry) : false;
   const isCurrentTrack = Boolean(
@@ -384,6 +394,39 @@ export const DiaryVoiceBar: React.FC<DiaryVoiceBarProps> = props => {
       <button type="button" className="diary-icon-btn" aria-label="Regenerate" title="Record this entry again" disabled={Boolean(book.busyElsewhere)} onClick={askRegenerate}>
         <RefreshCw size={18} aria-hidden="true" />
       </button>
+      <div className="diary-voice-ambience" role="region" aria-label="Voice Book background music">
+        <Music size={14} aria-hidden="true" />
+        <select
+          aria-label="Background track"
+          value={ambience.track}
+          onChange={event => setDiaryAmbienceTrack(event.target.value as DiaryAmbienceTrackId)}
+        >
+          {DIARY_AMBIENCE_TRACKS.map(t => (
+            <option key={t.id} value={t.id}>{t.id === 'off' ? 'No bg music' : t.label}</option>
+          ))}
+        </select>
+        {ambience.track !== 'off' && (
+          <>
+            <input
+              type="range"
+              aria-label="Background track volume"
+              min={0}
+              max={0.6}
+              step={0.02}
+              value={ambience.volume}
+              onChange={event => setDiaryAmbienceVolume(Number(event.target.value))}
+            />
+            <button
+              type="button"
+              className="diary-chip"
+              style={{ minHeight: 28, fontSize: 11, padding: '0 8px' }}
+              onClick={toggleDiaryAmbiencePreview}
+            >
+              {ambience.previewing ? 'Stop' : 'Play'}
+            </button>
+          </>
+        )}
+      </div>
     </>
   );
   const progressBar = (

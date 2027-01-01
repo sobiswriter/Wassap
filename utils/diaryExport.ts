@@ -596,7 +596,11 @@ export function buildStandaloneDiaryHtml(input: DiaryExportInput): string {
     if (!image) return '';
     const caption = [moment.caption?.trim(), moment.takenLabel?.trim()].filter(Boolean) as string[];
     const tilt = Math.max(-4, Math.min(4, Number(moment.rotation) || 0));
-    return `<figure class="polaroid frame-${['polaroid', 'washi', 'minimal', 'stamp'].includes(moment.frameStyle || '') ? moment.frameStyle : 'polaroid'}" style="--tilt:${tilt}deg">${image}${caption.length ? `<figcaption>${caption.map(htmlText).join(' · ')}</figcaption>` : ''}</figure>`;
+    const allowedFrames = [
+      'polaroid', 'washi', 'minimal', 'stamp',
+      'polaroid-black', 'polaroid-pastel', 'film-strip', 'photo-corners', 'notebook-clip',
+    ];
+    return `<figure class="polaroid frame-${allowedFrames.includes(moment.frameStyle || '') ? moment.frameStyle : 'polaroid'}" style="--tilt:${tilt}deg">${image}${caption.length ? `<figcaption>${caption.map(htmlText).join(' · ')}</figcaption>` : ''}</figure>`;
   };
 
   if (options.cover) {
@@ -708,6 +712,11 @@ mark.hl{color:inherit;border-radius:3px;padding:0 2px}
 .frame-washi::after{right:14px;transform:rotate(9deg)}
 .frame-minimal{padding:0;box-shadow:none;background:none}.frame-minimal figcaption{color:var(--muted)}
 .frame-stamp{padding:10px;outline:2px dashed rgba(0,0,0,.25);outline-offset:-6px}
+.frame-polaroid-black{background:#1c1a19;color:#efe7da}.frame-polaroid-black figcaption{color:#e8dfd0}
+.frame-polaroid-pastel{background:#f8e5e8;border:1px solid rgba(192,108,132,.3)}
+.frame-film-strip{background:#161412;padding:10px 20px;color:#e8c78b}.frame-film-strip figcaption{color:#e8c78b;font-family:monospace;font-size:13px}
+.frame-photo-corners{background:#fdf9f0;border:1px solid rgba(110,88,60,.3)}
+.frame-notebook-clip{background:#fffdf8;border:1px solid rgba(40,30,20,.2)}
 .gallery{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px}
 .pin{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin:16px 0;padding:10px 14px;border:1px solid var(--line);border-radius:12px;font:15px/1.4 system-ui,sans-serif}
 .cassette{width:34px;height:22px;border-radius:4px;background:var(--accent);opacity:.8}

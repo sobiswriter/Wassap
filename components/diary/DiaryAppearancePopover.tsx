@@ -1,7 +1,14 @@
 import React, { useRef } from 'react';
-import { X } from 'lucide-react';
+import { Music, Pause, Play, Volume2, X } from 'lucide-react';
 import type { DiaryFontPreset, DiaryStationeryThemeId } from '../../types';
 import { DIARY_FONTS, DIARY_FONT_ORDER, DIARY_THEMES, DIARY_THEME_ORDER, type DiaryTextSize } from '../../utils/diaryThemeTokens';
+import {
+  DIARY_AMBIENCE_TRACKS,
+  setDiaryAmbienceTrack,
+  setDiaryAmbienceVolume,
+  toggleDiaryAmbiencePreview,
+  useDiaryAmbience,
+} from '../../utils/diaryAmbience';
 import { useDiaryLayer } from './diaryLayers';
 
 interface RadioOption<T extends string> {
@@ -97,6 +104,7 @@ interface DiaryAppearancePopoverProps {
 
 export const DiaryAppearancePopover: React.FC<DiaryAppearancePopoverProps> = ({ theme, font, textSize, entryOverride, onTheme, onFont, onTextSize, onUseNotebookPaper, paperSound = false, onPaperSound, onClose }) => {
   useDiaryLayer(true, onClose);
+  const ambience = useDiaryAmbience();
   return (
     <>
       <div className="diary-popover-catcher" onPointerDown={onClose} aria-hidden="true" />
@@ -129,7 +137,61 @@ export const DiaryAppearancePopover: React.FC<DiaryAppearancePopoverProps> = ({ 
             <span>Paper sound <span className="diary-switch-sub">A soft rustle when a page turns</span></span>
           </button>
         )}
-        <p className="diary-hint diary-gap-top">Paper, font and sound are saved with this notebook. Text size is saved on this device.</p>
+        <div className="diary-ambience-box" role="region" aria-label="Background music">
+          <div className="diary-ambience-head">
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+              <Music size={15} aria-hidden="true" />
+              Background music
+            </span>
+            {ambience.track !== 'off' && (
+              <button
+                type="button"
+                className="diary-chip"
+                style={{ minHeight: 30, fontSize: 12, padding: '0 10px' }}
+                aria-label={ambience.previewing ? 'Stop background music preview' : 'Preview background music'}
+                onClick={toggleDiaryAmbiencePreview}
+              >
+                {ambience.previewing ? <Pause size={12} aria-hidden="true" /> : <Play size={12} aria-hidden="true" />}
+                {ambience.previewing ? 'Stop' : 'Preview'}
+              </button>
+            )}
+          </div>
+          <div className="diary-ambience-chips" role="radiogroup" aria-label="Background music track">
+            {DIARY_AMBIENCE_TRACKS.map(item => (
+              <button
+                key={item.id}
+                type="button"
+                role="radio"
+                aria-checked={ambience.track === item.id}
+                title={item.desc}
+                className="diary-chip"
+                style={{ minHeight: 32, fontSize: 12, padding: '0 10px' }}
+                onClick={() => setDiaryAmbienceTrack(item.id)}
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
+          {ambience.track !== 'off' && (
+            <label className="diary-ambience-vol">
+              <Volume2 size={14} aria-hidden="true" />
+              <input
+                type="range"
+                aria-label="Background music volume"
+                min={0}
+                max={0.6}
+                step={0.02}
+                value={ambience.volume}
+                onChange={event => setDiaryAmbienceVolume(Number(event.target.value))}
+              />
+              <span style={{ minWidth: 32, textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>
+                {Math.round((ambience.volume / 0.6) * 100)}%
+              </span>
+            </label>
+          )}
+          <p className="diary-hint">Plays softly alongside Voice Book narration · 100% offline.</p>
+        </div>
+        <p className="diary-hint diary-gap-top">Paper, font and sound are saved with this notebook. Text size and music are saved on this device.</p>
       </div>
     </>
   );
