@@ -1,9 +1,10 @@
 import { useSyncExternalStore } from 'react';
 
-// Synthesized cozy background ambience for Diary Studio (100% offline, zero copyright/bundle bloat).
-// Syncs smoothly with Voice Book playback and also supports standalone previewing inside the studio.
+// Background ambience for Diary Studio (100% offline).
+// Ships 5 synthesized loops plus a strictly optional, device-local custom audio slot (MP3/M4A/WAV/OGG)
+// stored as a raw Blob in IndexedDB so raw diary entries & exports stay completely untouched.
 
-export type DiaryAmbienceTrackId =
+export type DiaryAmbienceBuiltinTrackId =
   | 'off'
   | 'music-box'
   | 'lofi-rain'
@@ -11,10 +12,19 @@ export type DiaryAmbienceTrackId =
   | 'fireplace'
   | 'breeze';
 
+export type DiaryAmbienceTrackId = DiaryAmbienceBuiltinTrackId | 'custom';
+
 export interface DiaryAmbienceTrackMeta {
-  id: DiaryAmbienceTrackId;
+  id: DiaryAmbienceBuiltinTrackId;
   label: string;
   desc: string;
+}
+
+export interface DiaryCustomAudioMeta {
+  name: string;
+  mime: string;
+  size: number;
+  addedAt: string;
 }
 
 export const DIARY_AMBIENCE_TRACKS: DiaryAmbienceTrackMeta[] = [
@@ -26,45 +36,162 @@ export const DIARY_AMBIENCE_TRACKS: DiaryAmbienceTrackMeta[] = [
   { id: 'breeze', label: 'Night Breeze', desc: 'Airy shimmer & wind chimes' },
 ];
 
+export const LOCAL_AUDIO_ACCEPT = 'audio/*,.mp3,.m4a,.aac,.wav,.ogg,.opus,.flac';
+export const MAX_CUSTOM_AUDIO_BYTES = 25 * 1024 * 1024;
+const SUPPORTED_EXT_RE = /\.(mp3|m4a|aac|wav|ogg|opus|flac|webm)$/i;
+
+export function isSupportedLocalAudioFile(file: { name?: string; type?: string; size?: number }): boolean {
+  if (!file) return false;
+  const type = (file.type || '').toLowerCase();
+  const name = (file.name || '').trim();
+  if (type.startsWith('audio/')) return true;
+  if ((!type || type === 'application/octet-stream') && SUPPORTED_EXT_RE.test(name)) return true;
+  return SUPPORTED_EXT_RE.test(name);
+}
+
+export function formatAudioFileSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 KB';
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+}
+
 export interface DiaryAmbienceState {
   track: DiaryAmbienceTrackId;
   volume: number; // 0..0.6
   previewing: boolean;
   playing: boolean;
+  customTrack: DiaryCustomAudioMeta | null;
+  customBusy: boolean;
+  customError: string | null;
 }
 
 const PREFS_KEY = 'wassap_diary_ambience_prefs';
-const VALID_TRACKS = new Set<string>(DIARY_AMBIENCE_TRACKS.map(t => t.id));
+const VALID_BUILTIN_TRACKS = new Set<string>(DIARY_AMBIENCE_TRACKS.map(t => t.id));
 const MAX_VOLUME = 0.6;
 const DEFAULT_VOLUME = 0.28;
+
+// Dedicated tiny IndexedDB database for raw local audio Blobs (avoids base64 RAM overhead on Android
+// and avoids migrating whatsapp_media_db).
+const CUSTOM_DB_NAME = 'wassap_diary_ambience';
+const CUSTOM_DB_VERSION = 1;
+const CUSTOM_STORE = 'tracks';
+const CUSTOM_KEY = 'primary';
 
 function clampVolume(v: number): number {
   if (!Number.isFinite(v)) return DEFAULT_VOLUME;
   return Math.max(0, Math.min(MAX_VOLUME, Math.round(v * 100) / 100));
 }
 
-function loadPrefs(): { track: DiaryAmbienceTrackId; volume: number } {
+function sanitizeCustomMeta(raw: unknown): DiaryCustomAudioMeta | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Partial<DiaryCustomAudioMeta>;
+  if (typeof r.name !== 'string' || !r.name.trim()) return null;
+  if (typeof r.size !== 'number' || !Number.isFinite(r.size) || r.size <= 0) return null;
+  return {
+    name: r.name.trim().slice(0, 120),
+    mime: typeof r.mime === 'string' && r.mime ? r.mime : 'audio/mpeg',
+    size: r.size,
+    addedAt: typeof r.addedAt === 'string' && r.addedAt ? r.addedAt : new Date().toISOString(),
+  };
+}
+
+function loadPrefs(): { track: DiaryAmbienceTrackId; volume: number; customTrack: DiaryCustomAudioMeta | null } {
   try {
-    if (typeof localStorage === 'undefined') return { track: 'off', volume: DEFAULT_VOLUME };
+    if (typeof localStorage === 'undefined') return { track: 'off', volume: DEFAULT_VOLUME, customTrack: null };
     const raw = JSON.parse(localStorage.getItem(PREFS_KEY) || '{}');
-    const track = VALID_TRACKS.has(raw?.track) ? (raw.track as DiaryAmbienceTrackId) : 'off';
+    const customTrack = sanitizeCustomMeta(raw?.customTrack);
+    let track: DiaryAmbienceTrackId = 'off';
+    if (raw?.track === 'custom' && customTrack) track = 'custom';
+    else if (VALID_BUILTIN_TRACKS.has(raw?.track)) track = raw.track as DiaryAmbienceBuiltinTrackId;
     const volume = clampVolume(typeof raw?.volume === 'number' ? raw.volume : DEFAULT_VOLUME);
-    return { track, volume };
+    return { track, volume, customTrack };
   } catch {
-    return { track: 'off', volume: DEFAULT_VOLUME };
+    return { track: 'off', volume: DEFAULT_VOLUME, customTrack: null };
   }
 }
 
-function savePrefs(track: DiaryAmbienceTrackId, volume: number) {
+function savePrefs(track: DiaryAmbienceTrackId, volume: number, customTrack: DiaryCustomAudioMeta | null) {
   try {
     if (typeof localStorage !== 'undefined') {
-      localStorage.setItem(PREFS_KEY, JSON.stringify({ track, volume }));
+      localStorage.setItem(PREFS_KEY, JSON.stringify({
+        track,
+        volume,
+        ...(customTrack ? { customTrack } : {}),
+      }));
     }
   } catch {}
 }
 
+function openCustomDB(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    if (typeof indexedDB === 'undefined') {
+      reject(new Error('Local audio storage is unavailable in this browser.'));
+      return;
+    }
+    const req = indexedDB.open(CUSTOM_DB_NAME, CUSTOM_DB_VERSION);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(CUSTOM_STORE)) {
+        db.createObjectStore(CUSTOM_STORE);
+      }
+    };
+    req.onsuccess = () => {
+      const db = req.result;
+      db.onversionchange = () => db.close();
+      resolve(db);
+    };
+    req.onerror = () => reject(req.error || new Error('Could not open local audio storage.'));
+    req.onblocked = () => reject(new Error('Local audio storage is busy. Close other tabs and retry.'));
+  });
+}
+
+async function saveCustomBlob(blob: Blob): Promise<void> {
+  const db = await openCustomDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(CUSTOM_STORE, 'readwrite');
+    tx.objectStore(CUSTOM_STORE).put(blob, CUSTOM_KEY);
+    tx.oncomplete = () => { db.close(); resolve(); };
+    tx.onabort = tx.onerror = () => {
+      db.close();
+      reject(tx.error || new Error('Could not save audio file on this device.'));
+    };
+  });
+}
+
+async function loadCustomBlob(): Promise<Blob | null> {
+  if (typeof indexedDB === 'undefined') return null;
+  try {
+    const db = await openCustomDB();
+    return await new Promise((resolve, reject) => {
+      const tx = db.transaction(CUSTOM_STORE, 'readonly');
+      const req = tx.objectStore(CUSTOM_STORE).get(CUSTOM_KEY);
+      req.onsuccess = () => {
+        const result = req.result;
+        resolve(result instanceof Blob ? result : null);
+      };
+      req.onerror = () => reject(req.error);
+      tx.oncomplete = tx.onabort = () => db.close();
+    });
+  } catch {
+    return null;
+  }
+}
+
+async function deleteCustomBlob(): Promise<void> {
+  if (typeof indexedDB === 'undefined') return;
+  try {
+    const db = await openCustomDB();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(CUSTOM_STORE, 'readwrite');
+      tx.objectStore(CUSTOM_STORE).delete(CUSTOM_KEY);
+      tx.oncomplete = () => { db.close(); resolve(); };
+      tx.onabort = tx.onerror = () => { db.close(); reject(tx.error); };
+    });
+  } catch {}
+}
+
 // ---------------------------------------------------------------------------
-// Singleton state + Web Audio synthesizer
+// Singleton state + Web Audio synthesizer + optional local HTMLAudioElement
 // ---------------------------------------------------------------------------
 
 const init = loadPrefs();
@@ -73,6 +200,9 @@ let state: DiaryAmbienceState = {
   volume: init.volume,
   previewing: false,
   playing: false,
+  customTrack: init.customTrack,
+  customBusy: false,
+  customError: null,
 };
 
 let voiceBookPlaying = false;
@@ -81,8 +211,15 @@ let ctx: AudioContext | null = null;
 let masterGain: GainNode | null = null;
 let loopTimers: number[] = [];
 let activeNodes: AudioNode[] = [];
-let currentSynthTrack: DiaryAmbienceTrackId = 'off';
+let currentSynthTrack: DiaryAmbienceBuiltinTrackId = 'off';
 let callListenerBound = false;
+
+let customAudioEl: HTMLAudioElement | null = null;
+let customObjectUrl: string | null = null;
+let customBlobToken = 0;
+let customFadeTimer: number | null = null;
+let customFadeToken = 0;
+let synthFadeTimer: number | null = null;
 
 const listeners = new Set<() => void>();
 const emit = (patch: Partial<DiaryAmbienceState>) => {
@@ -101,16 +238,19 @@ export const getDiaryAmbienceState = () => state;
 
 type AudioCtxCtor = typeof AudioContext;
 
+function bindCallListener() {
+  if (typeof window === 'undefined' || callListenerBound) return;
+  callListenerBound = true;
+  window.addEventListener('wassap:call-start', () => {
+    callActive = true;
+    emit({ previewing: false });
+    reconcilePlayback();
+  });
+}
+
 function ensureContext(): AudioContext | null {
   if (typeof window === 'undefined') return null;
-  if (!callListenerBound) {
-    callListenerBound = true;
-    window.addEventListener('wassap:call-start', () => {
-      callActive = true;
-      emit({ previewing: false });
-      reconcilePlayback();
-    });
-  }
+  bindCallListener();
   if (ctx) return ctx;
   const Ctor: AudioCtxCtor | undefined =
     window.AudioContext || (window as unknown as { webkitAudioContext?: AudioCtxCtor }).webkitAudioContext;
@@ -123,6 +263,133 @@ function ensureContext(): AudioContext | null {
     return ctx;
   } catch {
     return null;
+  }
+}
+
+function clearCustomFade() {
+  customFadeToken += 1;
+  if (customFadeTimer !== null && typeof window !== 'undefined') {
+    window.clearInterval(customFadeTimer);
+    customFadeTimer = null;
+  }
+}
+
+function safeSetCustomVolume(el: HTMLAudioElement, value: number) {
+  try {
+    el.volume = Math.max(0, Math.min(1, value));
+  } catch {}
+}
+
+function revokeCustomObjectUrl() {
+  if (customObjectUrl) {
+    try { URL.revokeObjectURL(customObjectUrl); } catch {}
+    customObjectUrl = null;
+  }
+}
+
+function stopCustomAudioImmediate() {
+  clearCustomFade();
+  if (customAudioEl) {
+    try {
+      customAudioEl.pause();
+      safeSetCustomVolume(customAudioEl, 0);
+    } catch {}
+  }
+}
+
+function fadeCustomVolume(el: HTMLAudioElement, target: number, durationMs: number, onDone?: () => void) {
+  clearCustomFade();
+  const token = customFadeToken;
+  if (typeof window === 'undefined') {
+    safeSetCustomVolume(el, target);
+    onDone?.();
+    return;
+  }
+  const start = Number.isFinite(el.volume) ? el.volume : 0;
+  const delta = target - start;
+  const stepMs = 30;
+  const steps = Math.max(1, Math.round(durationMs / stepMs));
+  let step = 0;
+  if (Math.abs(delta) < 0.005) {
+    safeSetCustomVolume(el, target);
+    onDone?.();
+    return;
+  }
+  customFadeTimer = window.setInterval(() => {
+    if (token !== customFadeToken) return;
+    step += 1;
+    const ratio = Math.min(1, step / steps);
+    safeSetCustomVolume(el, start + delta * ratio);
+    if (step >= steps) {
+      clearCustomFade();
+      onDone?.();
+    }
+  }, stepMs);
+}
+
+function ensureCustomAudio(): HTMLAudioElement | null {
+  if (typeof Audio === 'undefined') return null;
+  bindCallListener();
+  if (customAudioEl) return customAudioEl;
+  const el = new Audio();
+  el.loop = true;
+  el.preload = 'auto';
+  try { el.setAttribute('playsinline', ''); } catch {}
+  el.addEventListener('error', () => {
+    if (state.track === 'custom' && customObjectUrl) {
+      emit({
+        playing: false,
+        previewing: false,
+        customError: "Couldn't decode this audio file. Try a standard MP3, M4A, WAV, or OGG file.",
+      });
+    }
+  });
+  customAudioEl = el;
+  return el;
+}
+
+async function ensureCustomSourceLoaded(token: number): Promise<HTMLAudioElement | null> {
+  const el = ensureCustomAudio();
+  if (!el) return null;
+  if (customObjectUrl && el.src) return el;
+  const blob = await loadCustomBlob();
+  if (token !== customBlobToken) return null;
+  if (!blob) {
+    emit({
+      playing: false,
+      previewing: false,
+      customError: "Local audio isn't available on this device. Please choose the file again.",
+    });
+    return null;
+  }
+  revokeCustomObjectUrl();
+  const url = URL.createObjectURL(blob);
+  customObjectUrl = url;
+  el.src = url;
+  el.loop = true;
+  return el;
+}
+
+function fadeOutSynth() {
+  if (synthFadeTimer !== null && typeof window !== 'undefined') {
+    window.clearTimeout(synthFadeTimer);
+    synthFadeTimer = null;
+  }
+  if (ctx && masterGain) {
+    const now = ctx.currentTime;
+    masterGain.gain.cancelScheduledValues(now);
+    masterGain.gain.setValueAtTime(Math.max(0.0001, masterGain.gain.value), now);
+    masterGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.4);
+    if (typeof window !== 'undefined') {
+      synthFadeTimer = window.setTimeout(() => {
+        synthFadeTimer = null;
+        if (state.track === 'off' || state.track === 'custom' || (!voiceBookPlaying && !state.previewing) || callActive) {
+          clearSynth();
+        }
+      }, 450);
+    }
+  } else {
+    clearSynth();
   }
 }
 
@@ -161,7 +428,7 @@ function makeNoiseBuffer(audioCtx: AudioContext, seconds: number, warm: boolean)
   return buf;
 }
 
-function startSynth(track: DiaryAmbienceTrackId) {
+function startSynth(track: DiaryAmbienceBuiltinTrackId) {
   if (track === 'off') {
     clearSynth();
     return;
@@ -350,23 +617,70 @@ function startSynth(track: DiaryAmbienceTrackId) {
 function reconcilePlayback() {
   const shouldPlay = !callActive && state.track !== 'off' && (voiceBookPlaying || state.previewing);
   if (!shouldPlay) {
-    if (ctx && masterGain) {
-      const now = ctx.currentTime;
-      masterGain.gain.cancelScheduledValues(now);
-      masterGain.gain.setValueAtTime(Math.max(0.0001, masterGain.gain.value), now);
-      masterGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.4);
-      window.setTimeout(() => {
-        if (!voiceBookPlaying && !state.previewing) clearSynth();
-      }, 450);
+    fadeOutSynth();
+    if (customAudioEl && !customAudioEl.paused) {
+      fadeCustomVolume(customAudioEl, 0, 380, () => {
+        if (!voiceBookPlaying && !state.previewing || callActive || state.track !== 'custom') {
+          try { customAudioEl?.pause(); } catch {}
+        }
+      });
     } else {
-      clearSynth();
+      clearCustomFade();
     }
     if (state.playing) emit({ playing: false });
     return;
   }
 
+  if (state.track === 'custom') {
+    fadeOutSynth();
+    const token = ++customBlobToken;
+    void ensureCustomSourceLoaded(token).then(el => {
+      if (token !== customBlobToken) return;
+      if (!el) return;
+      if (callActive || state.track !== 'custom' || (!voiceBookPlaying && !state.previewing)) return;
+      safeSetCustomVolume(el, el.paused ? 0.001 : el.volume);
+      const startFade = () => {
+        if (token !== customBlobToken) return;
+        emit({ playing: true, customError: null });
+        fadeCustomVolume(el, state.volume, 420);
+      };
+      if (el.paused) {
+        const playPromise = el.play();
+        if (playPromise && typeof playPromise.then === 'function') {
+          playPromise.then(startFade).catch(() => {
+            if (token !== customBlobToken) return;
+            emit({
+              playing: false,
+              previewing: false,
+              customError: 'Tap Preview or Play again to allow audio playback.',
+            });
+          });
+        } else {
+          startFade();
+        }
+      } else {
+        startFade();
+      }
+    });
+    return;
+  }
+
+  // Built-in synth track: ensure custom HTMLAudioElement stops cleanly
+  customBlobToken += 1;
+  if (customAudioEl && !customAudioEl.paused) {
+    fadeCustomVolume(customAudioEl, 0, 260, () => {
+      if (state.track !== 'custom') {
+        try { customAudioEl?.pause(); } catch {}
+      }
+    });
+  }
+
   const audioCtx = ensureContext();
   if (!audioCtx || !masterGain) return;
+  if (synthFadeTimer !== null && typeof window !== 'undefined') {
+    window.clearTimeout(synthFadeTimer);
+    synthFadeTimer = null;
+  }
   if (audioCtx.state === 'suspended') void audioCtx.resume().catch(() => {});
   if (currentSynthTrack !== state.track) {
     startSynth(state.track);
@@ -379,28 +693,120 @@ function reconcilePlayback() {
 }
 
 export function setDiaryAmbienceTrack(track: DiaryAmbienceTrackId) {
-  const safe = VALID_TRACKS.has(track) ? track : 'off';
-  savePrefs(safe, state.volume);
-  emit({ track: safe, ...(safe === 'off' ? { previewing: false } : {}) });
+  let safe: DiaryAmbienceTrackId = 'off';
+  if (track === 'custom' && state.customTrack) safe = 'custom';
+  else if (VALID_BUILTIN_TRACKS.has(track)) safe = track as DiaryAmbienceBuiltinTrackId;
+  savePrefs(safe, state.volume, state.customTrack);
+  emit({
+    track: safe,
+    customError: null,
+    ...(safe === 'off' ? { previewing: false } : {}),
+  });
   reconcilePlayback();
 }
 
 export function setDiaryAmbienceVolume(volume: number) {
   const safe = clampVolume(volume);
-  savePrefs(state.track, safe);
+  savePrefs(state.track, safe, state.customTrack);
   emit({ volume: safe });
-  if (state.playing && ctx && masterGain) {
-    const now = ctx.currentTime;
-    masterGain.gain.cancelScheduledValues(now);
-    masterGain.gain.setValueAtTime(Math.max(0.0001, masterGain.gain.value), now);
-    masterGain.gain.linearRampToValueAtTime(Math.max(0.0001, safe), now + 0.12);
+  if (state.playing) {
+    if (state.track === 'custom' && customAudioEl && !customAudioEl.paused) {
+      clearCustomFade();
+      safeSetCustomVolume(customAudioEl, safe);
+    } else if (ctx && masterGain) {
+      const now = ctx.currentTime;
+      masterGain.gain.cancelScheduledValues(now);
+      masterGain.gain.setValueAtTime(Math.max(0.0001, masterGain.gain.value), now);
+      masterGain.gain.linearRampToValueAtTime(Math.max(0.0001, safe), now + 0.12);
+    }
   }
+}
+
+export async function setDiaryCustomAudioFile(file: File): Promise<boolean> {
+  if (!file) return false;
+  if (!isSupportedLocalAudioFile(file)) {
+    emit({ customError: 'Please choose an MP3, M4A, AAC, WAV, OGG, or FLAC audio file.' });
+    return false;
+  }
+  if (!file.size) {
+    emit({ customError: 'That audio file is empty.' });
+    return false;
+  }
+  if (file.size > MAX_CUSTOM_AUDIO_BYTES) {
+    emit({ customError: `Keep local audio under ${Math.round(MAX_CUSTOM_AUDIO_BYTES / (1024 * 1024))} MB for smooth playback on phones.` });
+    return false;
+  }
+
+  emit({ customBusy: true, customError: null });
+  try {
+    // Copy bytes into an owned Blob so Android content-URI handles stay readable across sessions.
+    const mime = file.type && file.type.startsWith('audio/') ? file.type : 'audio/mpeg';
+    const ownedBlob = typeof file.arrayBuffer === 'function'
+      ? new Blob([await file.arrayBuffer()], { type: mime })
+      : file;
+    await saveCustomBlob(ownedBlob);
+    const meta: DiaryCustomAudioMeta = {
+      name: (file.name || 'Local track.mp3').trim().slice(0, 120),
+      mime,
+      size: ownedBlob.size || file.size,
+      addedAt: new Date().toISOString(),
+    };
+    customBlobToken += 1;
+    stopCustomAudioImmediate();
+    revokeCustomObjectUrl();
+    if (customAudioEl) {
+      customAudioEl.removeAttribute('src');
+      customAudioEl.load();
+    }
+    if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+      const el = ensureCustomAudio();
+      if (el) {
+        const url = URL.createObjectURL(ownedBlob);
+        customObjectUrl = url;
+        el.src = url;
+        el.loop = true;
+      }
+    }
+    savePrefs('custom', state.volume, meta);
+    emit({ customTrack: meta, track: 'custom', customBusy: false, customError: null, previewing: false });
+    reconcilePlayback();
+    return true;
+  } catch (err) {
+    const msg = err instanceof Error && err.message ? err.message : 'Could not save audio file on this device.';
+    emit({ customBusy: false, customError: msg });
+    return false;
+  }
+}
+
+export async function removeDiaryCustomAudio(): Promise<void> {
+  customBlobToken += 1;
+  stopCustomAudioImmediate();
+  revokeCustomObjectUrl();
+  if (customAudioEl) {
+    customAudioEl.removeAttribute('src');
+    try { customAudioEl.load(); } catch {}
+  }
+  await deleteCustomBlob();
+  const nextTrack: DiaryAmbienceTrackId = state.track === 'custom' ? 'off' : state.track;
+  savePrefs(nextTrack, state.volume, null);
+  emit({
+    customTrack: null,
+    track: nextTrack,
+    customError: null,
+    ...(nextTrack === 'off' ? { previewing: false, playing: false } : {}),
+  });
+  reconcilePlayback();
+}
+
+export function clearDiaryAmbienceError() {
+  if (state.customError) emit({ customError: null });
 }
 
 export function toggleDiaryAmbiencePreview() {
   if (state.track === 'off') return;
+  if (state.track === 'custom' && !state.customTrack) return;
   callActive = false;
-  emit({ previewing: !state.previewing });
+  emit({ previewing: !state.previewing, customError: null });
   reconcilePlayback();
 }
 

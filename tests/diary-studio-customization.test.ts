@@ -11,9 +11,13 @@ import {
 } from '../utils/diaryThemeTokens';
 import {
   DIARY_AMBIENCE_TRACKS,
+  MAX_CUSTOM_AUDIO_BYTES,
+  formatAudioFileSize,
   getDiaryAmbienceState,
+  isSupportedLocalAudioFile,
   setDiaryAmbienceTrack,
   setDiaryAmbienceVolume,
+  setDiaryCustomAudioFile,
   stopDiaryAmbiencePreview,
   toggleDiaryAmbiencePreview,
 } from '../utils/diaryAmbience';
@@ -107,4 +111,37 @@ test('Diary ambience tracks manage selection, clamped volume, and preview safely
 
   setDiaryAmbienceTrack('off');
   assert.equal(getDiaryAmbienceState().track, 'off');
+
+  // Cannot select 'custom' when no local file is stored.
+  setDiaryAmbienceTrack('custom');
+  assert.equal(getDiaryAmbienceState().track, 'off');
+});
+
+test('Local MP3 validation supports Android MIME quirks and rejects invalid or oversized files', async () => {
+  assert.equal(isSupportedLocalAudioFile({ name: 'rain.mp3', type: 'audio/mpeg' }), true);
+  assert.equal(isSupportedLocalAudioFile({ name: 'lullaby.mp3', type: 'application/octet-stream' }), true);
+  assert.equal(isSupportedLocalAudioFile({ name: 'voice.m4a', type: '' }), true);
+  assert.equal(isSupportedLocalAudioFile({ name: 'calm.ogg', type: 'audio/ogg' }), true);
+  assert.equal(isSupportedLocalAudioFile({ name: 'photo.jpg', type: 'image/jpeg' }), false);
+  assert.equal(isSupportedLocalAudioFile({ name: 'notes.txt', type: 'text/plain' }), false);
+
+  assert.equal(formatAudioFileSize(0), '0 KB');
+  assert.equal(formatAudioFileSize(1500), '1 KB');
+  assert.equal(formatAudioFileSize(2.4 * 1024 * 1024), '2.4 MB');
+
+  const badFile = new File(['not audio'], 'notes.txt', { type: 'text/plain' });
+  assert.equal(await setDiaryCustomAudioFile(badFile), false);
+  assert.match(getDiaryAmbienceState().customError || '', /MP3/i);
+
+  const emptyFile = new File([], 'empty.mp3', { type: 'audio/mpeg' });
+  assert.equal(await setDiaryCustomAudioFile(emptyFile), false);
+  assert.match(getDiaryAmbienceState().customError || '', /empty/i);
+
+  const fakeLarge = {
+    name: 'huge.mp3',
+    type: 'audio/mpeg',
+    size: MAX_CUSTOM_AUDIO_BYTES + 1,
+  } as File;
+  assert.equal(await setDiaryCustomAudioFile(fakeLarge), false);
+  assert.match(getDiaryAmbienceState().customError || '', /25 MB/i);
 });

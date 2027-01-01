@@ -1,11 +1,15 @@
 import React, { useRef } from 'react';
-import { Music, Pause, Play, Volume2, X } from 'lucide-react';
+import { FileAudio, Music, Pause, Play, Trash2, Upload, Volume2, X } from 'lucide-react';
 import type { DiaryFontPreset, DiaryStationeryThemeId } from '../../types';
 import { DIARY_FONTS, DIARY_FONT_ORDER, DIARY_THEMES, DIARY_THEME_ORDER, type DiaryTextSize } from '../../utils/diaryThemeTokens';
 import {
   DIARY_AMBIENCE_TRACKS,
+  LOCAL_AUDIO_ACCEPT,
+  formatAudioFileSize,
+  removeDiaryCustomAudio,
   setDiaryAmbienceTrack,
   setDiaryAmbienceVolume,
+  setDiaryCustomAudioFile,
   toggleDiaryAmbiencePreview,
   useDiaryAmbience,
 } from '../../utils/diaryAmbience';
@@ -105,6 +109,12 @@ interface DiaryAppearancePopoverProps {
 export const DiaryAppearancePopover: React.FC<DiaryAppearancePopoverProps> = ({ theme, font, textSize, entryOverride, onTheme, onFont, onTextSize, onUseNotebookPaper, paperSound = false, onPaperSound, onClose }) => {
   useDiaryLayer(true, onClose);
   const ambience = useDiaryAmbience();
+  const localAudioInputRef = useRef<HTMLInputElement>(null);
+  const handleLocalAudioPick = (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (file) void setDiaryCustomAudioFile(file);
+  };
   return (
     <>
       <div className="diary-popover-catcher" onPointerDown={onClose} aria-hidden="true" />
@@ -148,6 +158,7 @@ export const DiaryAppearancePopover: React.FC<DiaryAppearancePopoverProps> = ({ 
                 type="button"
                 className="diary-chip"
                 style={{ minHeight: 30, fontSize: 12, padding: '0 10px' }}
+                disabled={ambience.customBusy}
                 aria-label={ambience.previewing ? 'Stop background music preview' : 'Preview background music'}
                 onClick={toggleDiaryAmbiencePreview}
               >
@@ -172,6 +183,68 @@ export const DiaryAppearancePopover: React.FC<DiaryAppearancePopoverProps> = ({ 
               </button>
             ))}
           </div>
+          <div className="diary-ambience-local">
+            <input
+              ref={localAudioInputRef}
+              type="file"
+              accept={LOCAL_AUDIO_ACCEPT}
+              aria-label="Choose local MP3 audio file"
+              style={{ display: 'none' }}
+              onChange={handleLocalAudioPick}
+            />
+            {ambience.customTrack ? (
+              <div className="diary-ambience-local-card" data-selected={ambience.track === 'custom' ? 'true' : undefined}>
+                <button
+                  type="button"
+                  aria-pressed={ambience.track === 'custom'}
+                  className="diary-ambience-local-pick"
+                  title={ambience.customTrack.name}
+                  onClick={() => setDiaryAmbienceTrack('custom')}
+                >
+                  <FileAudio size={14} aria-hidden="true" />
+                  <span className="diary-ambience-local-name">{ambience.customTrack.name}</span>
+                  <span className="diary-ambience-local-meta">{formatAudioFileSize(ambience.customTrack.size)}</span>
+                </button>
+                <div className="diary-ambience-local-actions">
+                  <button
+                    type="button"
+                    className="diary-icon-btn"
+                    style={{ width: 28, height: 28 }}
+                    aria-label="Replace local audio"
+                    title="Replace local audio"
+                    disabled={ambience.customBusy}
+                    onClick={() => localAudioInputRef.current?.click()}
+                  >
+                    <Upload size={13} aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    className="diary-icon-btn"
+                    style={{ width: 28, height: 28 }}
+                    aria-label="Remove local audio"
+                    title="Remove local audio"
+                    disabled={ambience.customBusy}
+                    onClick={() => { void removeDiaryCustomAudio(); }}
+                  >
+                    <Trash2 size={13} aria-hidden="true" />
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <button
+                type="button"
+                className="diary-ambience-local-add"
+                disabled={ambience.customBusy}
+                onClick={() => localAudioInputRef.current?.click()}
+              >
+                <Upload size={13} aria-hidden="true" />
+                <span>{ambience.customBusy ? 'Saving local audio…' : 'Use your own MP3 (optional)'}</span>
+              </button>
+            )}
+            {ambience.customError && (
+              <p className="diary-ambience-error" role="alert">{ambience.customError}</p>
+            )}
+          </div>
           {ambience.track !== 'off' && (
             <label className="diary-ambience-vol">
               <Volume2 size={14} aria-hidden="true" />
@@ -189,7 +262,7 @@ export const DiaryAppearancePopover: React.FC<DiaryAppearancePopoverProps> = ({ 
               </span>
             </label>
           )}
-          <p className="diary-hint">Plays softly alongside Voice Book narration · 100% offline.</p>
+          <p className="diary-hint">Plays softly alongside Voice Book · off by default · local files stay privately on this device (never inside exported diaries).</p>
         </div>
         <p className="diary-hint diary-gap-top">Paper, font and sound are saved with this notebook. Text size and music are saved on this device.</p>
       </div>

@@ -19,6 +19,7 @@ import {
   SkipBack,
   SkipForward,
   Square,
+  Upload,
   X,
 } from 'lucide-react';
 import type { AppSettings, Chat, DiaryNarrationMeta, MemoryBubble } from '../../types';
@@ -53,8 +54,10 @@ import {
 import { takeFreshNarration, useVoiceBook } from './useVoiceBook';
 import {
   DIARY_AMBIENCE_TRACKS,
+  LOCAL_AUDIO_ACCEPT,
   setDiaryAmbienceTrack,
   setDiaryAmbienceVolume,
+  setDiaryCustomAudioFile,
   toggleDiaryAmbiencePreview,
   useDiaryAmbience,
   type DiaryAmbienceTrackId,
@@ -266,6 +269,12 @@ export const DiaryVoiceBar: React.FC<DiaryVoiceBarProps> = props => {
   };
 
   const [confirming, setConfirming] = useState(false);
+  const voiceLocalAudioRef = useRef<HTMLInputElement>(null);
+  const handleVoiceLocalAudioPick = (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (file) void setDiaryCustomAudioFile(file);
+  };
   const regenerate = () => {
     setConfirming(false);
     if (isCurrentTrack) pauseDiaryPlayer();
@@ -394,40 +403,71 @@ export const DiaryVoiceBar: React.FC<DiaryVoiceBarProps> = props => {
       <button type="button" className="diary-icon-btn" aria-label="Regenerate" title="Record this entry again" disabled={Boolean(book.busyElsewhere)} onClick={askRegenerate}>
         <RefreshCw size={18} aria-hidden="true" />
       </button>
-      <div className="diary-voice-ambience" role="region" aria-label="Voice Book background music">
-        <Music size={14} aria-hidden="true" />
-        <select
-          aria-label="Background track"
-          value={ambience.track}
-          onChange={event => setDiaryAmbienceTrack(event.target.value as DiaryAmbienceTrackId)}
-        >
-          {DIARY_AMBIENCE_TRACKS.map(t => (
-            <option key={t.id} value={t.id}>{t.id === 'off' ? 'No bg music' : t.label}</option>
-          ))}
-        </select>
-        {ambience.track !== 'off' && (
-          <>
-            <input
-              type="range"
-              aria-label="Background track volume"
-              min={0}
-              max={0.6}
-              step={0.02}
-              value={ambience.volume}
-              onChange={event => setDiaryAmbienceVolume(Number(event.target.value))}
-            />
+    </>
+  );
+  const ambienceControls = (
+    <div className="diary-voice-ambience" role="region" aria-label="Voice Book background music">
+      <Music size={14} className="diary-voice-ambience-icon" aria-hidden="true" />
+      <input
+        ref={voiceLocalAudioRef}
+        type="file"
+        accept={LOCAL_AUDIO_ACCEPT}
+        aria-label="Choose local MP3 for Voice Book background"
+        style={{ display: 'none' }}
+        onChange={handleVoiceLocalAudioPick}
+      />
+      <select
+        aria-label="Background track"
+        value={ambience.track}
+        onChange={event => setDiaryAmbienceTrack(event.target.value as DiaryAmbienceTrackId)}
+      >
+        {DIARY_AMBIENCE_TRACKS.map(t => (
+          <option key={t.id} value={t.id}>{t.id === 'off' ? 'No bg music' : t.label}</option>
+        ))}
+        {ambience.customTrack && (
+          <option value="custom">{`MP3: ${ambience.customTrack.name}`}</option>
+        )}
+      </select>
+      <button
+        type="button"
+        className="diary-icon-btn diary-voice-ambience-upload"
+        aria-label={ambience.customTrack ? 'Replace local MP3' : 'Add local MP3'}
+        title={ambience.customTrack ? `Replace ${ambience.customTrack.name}` : 'Add optional local MP3 (stays on this device)'}
+        disabled={ambience.customBusy}
+        onClick={() => voiceLocalAudioRef.current?.click()}
+      >
+        <Upload size={13} aria-hidden="true" />
+      </button>
+      {ambience.track !== 'off' && (
+        <>
+          <input
+            type="range"
+            aria-label="Background track volume"
+            min={0}
+            max={0.6}
+            step={0.02}
+            value={ambience.volume}
+            onChange={event => setDiaryAmbienceVolume(Number(event.target.value))}
+          />
+          {playing && !ambience.previewing && ambience.playing ? (
+            <span className="diary-voice-ambience-sync">Synced</span>
+          ) : (
             <button
               type="button"
-              className="diary-chip"
-              style={{ minHeight: 28, fontSize: 11, padding: '0 8px' }}
+              className="diary-voice-ambience-btn"
+              disabled={ambience.customBusy}
+              aria-label={ambience.previewing ? 'Stop background track preview' : 'Preview background track'}
               onClick={toggleDiaryAmbiencePreview}
             >
               {ambience.previewing ? 'Stop' : 'Play'}
             </button>
-          </>
-        )}
-      </div>
-    </>
+          )}
+        </>
+      )}
+      {ambience.customError && (
+        <p className="diary-voice-ambience-err" role="alert">{ambience.customError}</p>
+      )}
+    </div>
   );
   const progressBar = (
     <div className="diary-voice-progress" role="progressbar" aria-label="Voice Book recording progress" aria-valuemin={0} aria-valuemax={job?.total || 0} aria-valuenow={job?.done || 0}>
@@ -505,7 +545,7 @@ export const DiaryVoiceBar: React.FC<DiaryVoiceBarProps> = props => {
   if (layout === 'spread') {
     let body: React.ReactNode;
     if (state === 'ready') {
-      body = <>{listenControls}{timeline}{extraControls}</>;
+      body = <>{listenControls}{timeline}{extraControls}{ambienceControls}</>;
     } else if (state === 'running' || state === 'saving') {
       body = (
         <>
@@ -618,6 +658,7 @@ export const DiaryVoiceBar: React.FC<DiaryVoiceBarProps> = props => {
           {timeline}
           <div className="diary-voicebar-row diary-voicebar-transport">{listenControls}</div>
           <div className="diary-voicebar-row diary-voicebar-extras">{extraControls}</div>
+          {ambienceControls}
           <p className="diary-voice-note">{voiceLine}</p>
         </>
       );
