@@ -457,6 +457,14 @@ export interface AppSettings {
   includeSystemAudioInVoiceNotes?: boolean;
   sessionMemoryEnabled?: boolean;
   sessionMemoryMode?: 'auto' | 'local';
+  disableAutoAiUsage?: boolean; // Master Dev Saver toggle: pauses all automatic/background AI calls without clearing sub-preferences
+  autoActiveMemoryEnabled?: boolean; // Granular: 3-day Active Memory delta sync (20+ msgs + 3 min rest)
+  autoYesterdayFreezeEnabled?: boolean; // Granular: midnight rollover Yesterday recap/freeze
+  autoPassiveMemoryEnabled?: boolean; // Granular: once-daily Passive Relationship Memory curation
+  autoPersonaTriggersEnabled?: boolean; // Granular: scheduled greetings, catch-ups & inactivity check-ins
+  autoHomeCheckInsEnabled?: boolean; // Granular: global switch for Our Home auto check-ins
+  autoWatchNudgesEnabled?: boolean; // Granular: global switch for Movie/Binge timer nudges
+  autoTranscribeLongAudioEnabled?: boolean; // Granular: automatic transcription for voice notes > 90s
   autoDiaryEnabled?: boolean;
   autoDiaryMinMessages?: number;
   autoRecollectionMinMessages?: number;

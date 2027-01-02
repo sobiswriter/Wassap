@@ -125,23 +125,59 @@ function useNarrationAvailable(narration: DiaryNarrationMeta | undefined, isCurr
   return state && state.key === key ? state.available : undefined;
 }
 
-/** Asks before a new reading replaces the one on this device (a layer, so Escape and Back cancel it). */
-const RegenerateConfirm: React.FC<{ name: string; onConfirm: () => void; onCancel: () => void }> = ({ name, onConfirm, onCancel }) => {
+/** Asks before a new reading replaces the one on this device (offers selective update when cached parts exist). */
+const RegenerateConfirm: React.FC<{
+  name: string;
+  cachedCount: number;
+  changedCount: number;
+  total: number;
+  onConfirm: () => void;
+  onForceFull: () => void;
+  onCancel: () => void;
+}> = ({ name, cachedCount, changedCount, total, onConfirm, onForceFull, onCancel }) => {
   const hostRef = useRef<HTMLDivElement>(null);
   useDiaryLayer(true, onCancel);
   useEffect(() => {
     const frame = requestAnimationFrame(() => hostRef.current?.querySelector<HTMLButtonElement>('button')?.focus({ preventScroll: true }));
     return () => cancelAnimationFrame(frame);
   }, []);
+  const smartUpdate = cachedCount > 0 && changedCount < total;
+  const title = smartUpdate
+    ? changedCount === 0
+      ? `Rebind ${total} saved parts?`
+      : `Update ${changedCount} changed ${changedCount === 1 ? 'part' : 'parts'}?`
+    : 'Record this Voice Book again?';
+  const message = smartUpdate
+    ? changedCount === 0
+      ? `All ${total} parts are already saved on this device. Rebinding stitches them cleanly with zero extra credits.`
+      : `${cachedCount} unchanged ${cachedCount === 1 ? 'part is' : 'parts are'} kept from this device — only ${changedCount} edited ${changedCount === 1 ? 'part' : 'parts'} in ${name}'s voice will be re-recorded.`
+    : `A new reading in ${name}'s voice will replace the one saved on this device.`;
+  const confirmLabel = smartUpdate
+    ? changedCount === 0
+      ? 'Rebind free'
+      : `Update ${changedCount} ${changedCount === 1 ? 'part' : 'parts'}`
+    : 'Regenerate';
   return (
     <div ref={hostRef} data-diary-modal="" className="diary-confirm-host">
       <ConfirmationModal
-        title="Record this Voice Book again?"
-        message={`A new reading in ${name}'s voice will replace the one saved on this device.`}
-        confirmLabel="Regenerate"
+        title={title}
+        message={message}
+        confirmLabel={confirmLabel}
+        isDanger={!smartUpdate}
         onConfirm={onConfirm}
         onCancel={onCancel}
-      />
+      >
+        {smartUpdate && (
+          <button
+            type="button"
+            onClick={onForceFull}
+            className="text-xs font-medium text-secondary hover:text-primary underline underline-offset-2"
+            title="Ignore saved parts and re-record every part fresh"
+          >
+            Re-record all {total} parts fresh instead
+          </button>
+        )}
+      </ConfirmationModal>
     </div>
   );
 };
@@ -275,13 +311,13 @@ export const DiaryVoiceBar: React.FC<DiaryVoiceBarProps> = props => {
     event.target.value = '';
     if (file) void setDiaryCustomAudioFile(file);
   };
-  const regenerate = () => {
+  const regenerate = (forceFull = false) => {
     setConfirming(false);
     if (isCurrentTrack) pauseDiaryPlayer();
     if (narration) clearCachedDiaryNarration(narration.mediaId);
-    book.generate();
+    book.generate(forceFull ? { forceFull: true } : undefined);
   };
-  const askRegenerate = () => (state === 'ready' ? setConfirming(true) : regenerate());
+  const askRegenerate = () => (state === 'ready' ? setConfirming(true) : regenerate(false));
 
   const [expanded, setExpanded] = useState(false);
   const collapse = useCallback(() => setExpanded(false), []);
@@ -301,9 +337,10 @@ export const DiaryVoiceBar: React.FC<DiaryVoiceBarProps> = props => {
     ...(book.finishedCount ? [`${book.finishedCount} of ${book.partCount} already recorded`] : []),
   ].join(' · ');
 
+  const reusedNote = job?.reused ? ` · ${job.reused} saved reused` : '';
   let status = '';
-  if (state === 'running' && job) status = `Recording part ${part} of ${job.total} in ${name}'s voice…`;
-  else if (state === 'saving' && job) status = `Binding ${plural(job.total, 'part', 'parts')} into one Voice Book…`;
+  if (state === 'running' && job) status = `Recording part ${part} of ${job.total} in ${name}'s voice${reusedNote}…`;
+  else if (state === 'saving' && job) status = `Binding ${plural(job.total, 'part', 'parts')} into one Voice Book${reusedNote}…`;
   else if (state === 'failed' && job) status = `${job.gating ? '' : `Part ${part} of ${job.total} didn't record. `}${job.error || ''}${job.done ? ` ${kept}.` : ''}`;
   else if (state === 'cancelled' && job) status = `Stopped at part ${part} of ${job.total}. ${kept}.`;
   else if (state === 'missing') status = "Voice Book audio isn't on this device — Regenerate";
@@ -314,8 +351,13 @@ export const DiaryVoiceBar: React.FC<DiaryVoiceBarProps> = props => {
   const playPct = total > 0 ? Math.min(100, (time / total) * 100) : 0;
 
   // ---- Pieces ----------------------------------------------------------------------------------------
+  const pillLabel = book.cachedCount > 0 && book.cachedCount === book.partCount
+    ? `Text edited · Rebind ${book.partCount} saved parts (free)`
+    : book.cachedCount > 0
+      ? `Text edited · Update ${book.changedCount} of ${book.partCount} parts`
+      : 'Text edited · Out of sync — Regenerate Voice';
   const pill = outOfSync && (state === 'ready' || state === 'missing') ? (
-    <button type="button" className="diary-voice-pill" onClick={askRegenerate}>Text edited · Out of sync — Regenerate Voice</button>
+    <button type="button" className="diary-voice-pill" onClick={askRegenerate}>{pillLabel}</button>
   ) : null;
 
   const playButton = (
@@ -481,9 +523,25 @@ export const DiaryVoiceBar: React.FC<DiaryVoiceBarProps> = props => {
   const sectionRef = useRef<HTMLElement>(null);
   const confirmHost = confirming ? sectionRef.current?.closest<HTMLElement>('[data-app-panel="Diary Studio"]') || document.body : null;
   const confirm = confirming && confirmHost
-    ? createPortal(<RegenerateConfirm name={name} onConfirm={regenerate} onCancel={() => setConfirming(false)} />, confirmHost)
+    ? createPortal(
+      <RegenerateConfirm
+        name={name}
+        cachedCount={book.cachedCount}
+        changedCount={book.changedCount}
+        total={book.partCount}
+        onConfirm={() => regenerate(false)}
+        onForceFull={() => regenerate(true)}
+        onCancel={() => setConfirming(false)}
+      />,
+      confirmHost,
+    )
     : null;
-  const voiceLine = state === 'ready' && narration ? `${narration.voiceLabel}${recordedOn ? ` · recorded ${recordedOn}` : ''}` : book.voice.voiceLabel;
+  const cacheRetentionNote = state === 'ready' && book.cachedCount > 0 && book.playsLeft > 0
+    ? ` · ${book.cachedCount}/${book.partCount} parts saved (${book.playsLeft} ${book.playsLeft === 1 ? 'play' : 'plays'} left)`
+    : '';
+  const voiceLine = state === 'ready' && narration
+    ? `${narration.voiceLabel}${recordedOn ? ` · recorded ${recordedOn}` : ''}${cacheRetentionNote}`
+    : book.voice.voiceLabel;
   const backgroundChip = otherTrack ? (
     <div className="diary-voice-bg-chip" role="status" aria-label="Playing in background">
       {otherSameNotebook ? (
@@ -558,14 +616,14 @@ export const DiaryVoiceBar: React.FC<DiaryVoiceBarProps> = props => {
       body = (
         <>
           <p className="diary-voice-status diary-voice-status-error" role="status">{status}</p>
-          <button type="button" className="diary-btn diary-btn-primary" onClick={book.generate}><RotateCcw size={16} aria-hidden="true" />Retry part {part}</button>
+          <button type="button" className="diary-btn diary-btn-primary" onClick={() => book.generate()}><RotateCcw size={16} aria-hidden="true" />Retry part {part}</button>
           <button type="button" className="diary-btn" onClick={book.dismiss}>Cancel</button>
         </>
       );
     } else if (state === 'idle' || state === 'cancelled') {
       body = (
         <>
-          <button type="button" className="diary-btn diary-btn-primary diary-voice-generate" disabled={Boolean(book.busyElsewhere)} onClick={book.generate}>
+          <button type="button" className="diary-btn diary-btn-primary diary-voice-generate" disabled={Boolean(book.busyElsewhere)} onClick={() => book.generate()}>
             <Mic size={17} aria-hidden="true" />{generateLabel}
           </button>
           {titleSwitch}
@@ -576,7 +634,7 @@ export const DiaryVoiceBar: React.FC<DiaryVoiceBarProps> = props => {
       body = (
         <>
           <p className="diary-voice-status" role="status">{status}</p>
-          <button type="button" className="diary-btn diary-btn-primary" disabled={Boolean(book.busyElsewhere)} onClick={regenerate}><RefreshCw size={16} aria-hidden="true" />Regenerate</button>
+          <button type="button" className="diary-btn diary-btn-primary" disabled={Boolean(book.busyElsewhere)} onClick={() => regenerate(false)}><RefreshCw size={16} aria-hidden="true" />Regenerate</button>
         </>
       );
     } else {
@@ -621,7 +679,7 @@ export const DiaryVoiceBar: React.FC<DiaryVoiceBarProps> = props => {
     lineWidth = progressPct;
   } else if (state === 'failed') {
     primary = (
-      <button type="button" className="diary-voice-play" aria-label={`Retry part ${part}`} onClick={book.generate}>
+      <button type="button" className="diary-voice-play" aria-label={`Retry part ${part}`} onClick={() => book.generate()}>
         <RotateCcw size={18} aria-hidden="true" />
       </button>
     );
@@ -629,7 +687,7 @@ export const DiaryVoiceBar: React.FC<DiaryVoiceBarProps> = props => {
     line2 = job?.error || '';
   } else if (state === 'idle' || state === 'cancelled') {
     primary = (
-      <button type="button" className="diary-voice-play" aria-label={generateLabel} disabled={Boolean(book.busyElsewhere)} onClick={book.generate}>
+      <button type="button" className="diary-voice-play" aria-label={generateLabel} disabled={Boolean(book.busyElsewhere)} onClick={() => book.generate()}>
         <Mic size={18} aria-hidden="true" />
       </button>
     );
@@ -637,7 +695,7 @@ export const DiaryVoiceBar: React.FC<DiaryVoiceBarProps> = props => {
     line2 = state === 'cancelled' && job && !busyNote ? `${job.done} of ${job.total} parts kept · tap the mic to go on` : busyNote || `In ${book.voice.voiceLabel} · about ${minutes} min`;
   } else if (state === 'missing') {
     primary = (
-      <button type="button" className="diary-voice-play" aria-label="Regenerate" disabled={Boolean(book.busyElsewhere)} onClick={regenerate}>
+      <button type="button" className="diary-voice-play" aria-label="Regenerate" disabled={Boolean(book.busyElsewhere)} onClick={() => regenerate(false)}>
         <RefreshCw size={18} aria-hidden="true" />
       </button>
     );

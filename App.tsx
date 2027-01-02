@@ -128,6 +128,18 @@ import {
   planAutoDiaryTasks,
   recordAutoDiaryAttempt,
 } from './utils/autoDiary';
+import {
+  isAutoActiveMemoryAllowed,
+  isAutoDiaryAllowed,
+  isAutoHomeCheckInsAllowed,
+  isAutoPassiveMemoryAllowed,
+  isAutoPersonaTriggersAllowed,
+  isAutoTranscribeAllowed,
+  isAutoWatchNudgesAllowed,
+  isAutoYesterdayFreezeAllowed,
+  isSearchGroundingAllowed,
+} from './utils/autoAiPolicy';
+import { deleteCachedVoicePartsMany } from './utils/diaryPartCache';
 
 // Helper to determine if a persona should reply with a voice note
 const shouldReplyWithVoiceNote = (
@@ -225,7 +237,7 @@ const buildNotificationPersonaData = (chat: Chat, overrideUser?: UserProfile, ov
     shareTimeContext: currentSettings?.shareTimeContext !== false,
     shareCalendarNotes: !!currentSettings?.shareCalendarNotes,
     calendarNotes: currentSettings?.calendarNotes || '',
-    useSearchGrounding: !!currentSettings?.useSearchGrounding,
+    useSearchGrounding: isSearchGroundingAllowed(currentSettings),
     timeGapContext,
     groupContext,
     fullSystemPrompt,
@@ -241,7 +253,7 @@ const buildNotificationPersonaData = (chat: Chat, overrideUser?: UserProfile, ov
     },
     settings: {
       selectedModel: normalizeTextModel(currentSettings?.selectedModel),
-      useSearchGrounding: currentSettings?.useSearchGrounding,
+      useSearchGrounding: isSearchGroundingAllowed(currentSettings),
       shareTimeContext: currentSettings?.shareTimeContext !== false,
       shareCalendarNotes: currentSettings?.shareCalendarNotes,
       calendarNotes: currentSettings?.calendarNotes,
@@ -1883,6 +1895,7 @@ const App: React.FC = () => {
   // Opt-in Cozy Home Check-Ins (strictly OFF by default, quiet 00:30-08:00, configurable cooldown defaulting to 4h)
   useEffect(() => {
     const id = window.setInterval(() => {
+      if (!isAutoHomeCheckInsAllowed(settingsRef.current)) return;
       if (callRef.current && callRef.current.snapshot.status !== 'ended') return;
       const nowDate = getAppNow(settingsRef.current);
       const nowMs = Date.now();
@@ -2009,6 +2022,7 @@ const App: React.FC = () => {
 
   useEffect(() => {
     const id = window.setInterval(() => {
+      if (!isAutoWatchNudgesAllowed(settingsRef.current)) return;
       if (callRef.current && callRef.current.snapshot.status !== 'ended') return;
       const nowMs = Date.now();
       for (const chat of chatsRef.current) {
@@ -2245,8 +2259,11 @@ const App: React.FC = () => {
     opts: { runYesterdayFreeze?: boolean; runPassiveCheck?: boolean; runActiveDelta?: boolean; runAutoDiary?: boolean; completedTurnToday?: boolean }
   ) => {
     const currentSettings = settingsRef.current;
-    const sessionEnabled = currentSettings.sessionMemoryEnabled !== false;
-    const autoDiaryEnabled = currentSettings.autoDiaryEnabled !== false;
+    const allowActiveDelta = isAutoActiveMemoryAllowed(currentSettings);
+    const allowYesterdayFreeze = isAutoYesterdayFreezeAllowed(currentSettings);
+    const allowPassive = isAutoPassiveMemoryAllowed(currentSettings);
+    const sessionEnabled = allowActiveDelta || allowYesterdayFreeze || allowPassive;
+    const autoDiaryEnabled = isAutoDiaryAllowed(currentSettings);
     if (!sessionEnabled && !autoDiaryEnabled) return;
     if (sessionMemorySyncingRef.current.has(chatId)) return;
     if (typeof navigator !== 'undefined' && !navigator.onLine) return;
@@ -2269,21 +2286,21 @@ const App: React.FC = () => {
       : null;
 
     const hasPendingYesterdayWork = Boolean(
-      sessionEnabled &&
+      allowYesterdayFreeze &&
       localResult &&
       opts.runYesterdayFreeze &&
       localResult.needsYesterdayFreeze &&
       (localResult.memory.yesterdayDate || localResult.rolledOverFrom?.date)
     );
     const hasPendingActiveWork = Boolean(
-      sessionEnabled &&
+      allowActiveDelta &&
       localResult &&
       opts.runActiveDelta &&
       localResult.shouldArmCooldown &&
       localResult.pendingActiveDelta.length > 0
     );
     const hasPendingPassiveWork = Boolean(
-      sessionEnabled &&
+      allowPassive &&
       localResult &&
       !initialChat.isGroup &&
       (opts.runPassiveCheck || localResult.needsPassiveRolloverCheck || hasPendingYesterdayWork) &&
@@ -2314,7 +2331,7 @@ const App: React.FC = () => {
         let frozeYesterdayThisPass = false;
 
         // Stage A: Start-of-Day Yesterday Recap + Freeze (built from Yesterday Active Memory + unsynced tail)
-        if (localResult && opts.runYesterdayFreeze && localResult.needsYesterdayFreeze) {
+        if (allowYesterdayFreeze && localResult && opts.runYesterdayFreeze && localResult.needsYesterdayFreeze) {
           const rolledFromDate = localResult.memory.yesterdayDate || localResult.rolledOverFrom?.date;
           if (rolledFromDate) {
             try {
@@ -2382,7 +2399,7 @@ const App: React.FC = () => {
 
         // Stage B: Today's Incremental Active Memory Update (memory.md + >=20 unsynced messages after 3m cooldown)
         let updatedActiveThisPass = false;
-        if (localResult && opts.runActiveDelta && localResult.shouldArmCooldown && localResult.pendingActiveDelta.length > 0) {
+        if (allowActiveDelta && localResult && opts.runActiveDelta && localResult.shouldArmCooldown && localResult.pendingActiveDelta.length > 0) {
           const chatForActive = chatsRef.current.find(c => c.id === chatId) || initialChat;
           const memoryForActive = chatForActive.sessionMemory || localResult.memory;
           const deltaBatch = localResult.pendingActiveDelta.slice(0, 40);
@@ -2435,7 +2452,7 @@ const App: React.FC = () => {
         // Stage C: Passive Long-Term Relationship Memory (strictly built FROM Active Memory once per rollover / skipped-day backlog)
         const latestForPassive = chatsRef.current.find(c => c.id === chatId);
         const shouldAttemptPassive = Boolean(
-          sessionEnabled &&
+          allowPassive &&
           localResult &&
           (
             frozeYesterdayThisPass ||
@@ -2631,7 +2648,7 @@ const App: React.FC = () => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       if (typeof navigator !== 'undefined' && !navigator.onLine) return;
       const currentSettings = settingsRef.current;
-      if (currentSettings.autoDiaryEnabled === false) return;
+      if (!isAutoDiaryAllowed(currentSettings)) return;
       const provider = currentSettings.aiProvider || 'vertex';
       if (provider === 'vertex' && !currentSettings.isVertexUnlocked) return;
       if (provider === 'studio' && !currentSettings.apiKey) return;
@@ -2667,13 +2684,17 @@ const App: React.FC = () => {
     options: { completedTurnToday?: boolean } = {}
   ) => {
     const currentSettings = settingsRef.current;
-    const autoDiaryOn = currentSettings.autoDiaryEnabled !== false;
-    if (currentSettings.sessionMemoryEnabled === false && !autoDiaryOn) return;
+    const allowActiveDelta = isAutoActiveMemoryAllowed(currentSettings);
+    const allowYesterdayFreeze = isAutoYesterdayFreezeAllowed(currentSettings);
+    const allowPassive = isAutoPassiveMemoryAllowed(currentSettings);
+    const autoDiaryOn = isAutoDiaryAllowed(currentSettings);
+    const sessionAllowed = currentSettings.sessionMemoryEnabled !== false;
+    if (!sessionAllowed && !autoDiaryOn) return;
     const chat = chatsRef.current.find(c => c.id === chatId);
     if (!chat) return;
 
     const todayDate = getDateKey();
-    if (currentSettings.sessionMemoryEnabled === false) {
+    if (!sessionAllowed) {
       if (autoDiaryOn && options.completedTurnToday && !chat.isGroup && planAutoDiaryTasks(chat, todayDate, currentSettings).length > 0) {
         void executeActivePassivePipeline(chatId, {
           runYesterdayFreeze: false,
@@ -2712,19 +2733,21 @@ const App: React.FC = () => {
 
     // 1. After the first chat turn of a new day completes, run Yesterday Freeze + once-daily Passive curation + Auto Diary/Recollection
     const hasAutoDiaryDue = autoDiaryOn && !chat.isGroup && planAutoDiaryTasks(chat, todayDate, currentSettings).length > 0;
-    if ((localResult.needsYesterdayFreeze || localResult.needsPassiveRolloverCheck || hasAutoDiaryDue) && options.completedTurnToday) {
+    const runYesterday = allowYesterdayFreeze && localResult.needsYesterdayFreeze;
+    const runPassive = allowPassive && localResult.needsPassiveRolloverCheck;
+    if ((runYesterday || runPassive || hasAutoDiaryDue) && options.completedTurnToday) {
       void executeActivePassivePipeline(chatId, {
-        runYesterdayFreeze: localResult.needsYesterdayFreeze,
-        runPassiveCheck: localResult.needsPassiveRolloverCheck,
+        runYesterdayFreeze: runYesterday,
+        runPassiveCheck: runPassive,
         runActiveDelta: false,
-        runAutoDiary: true,
+        runAutoDiary: autoDiaryOn,
         completedTurnToday: true,
       });
     }
 
     // 2. Arm 3-minute quiet cooldown ONLY once >= 20 unsynced messages (~10 interactions) accumulate.
     // Always honor the 3-minute idle rest window so reopening or active composing is never interrupted.
-    if (localResult.shouldArmCooldown) {
+    if (allowActiveDelta && localResult.shouldArmCooldown) {
       pendingActiveSyncChatsRef.current.add(chatId);
       if (!lastChatActivityAtRef.current[chatId]) {
         lastChatActivityAtRef.current[chatId] = Date.now();
@@ -2862,6 +2885,15 @@ CRITICAL RULE: Use this as SUBTLE background context only to influence your mood
       return false;
     }
     if (plan.mode === 'transcribe' && plan.chunks?.length) {
+      if (!isAutoTranscribeAllowed(settings)) {
+        if (plan.isMusic && plan.songHighlightDataUrl && !forceTranscribe) {
+          activeAudioTarget.audio = plan.songHighlightDataUrl;
+          return true;
+        }
+        activeAudioTarget.audio = '[ATTACHED]';
+        activeAudioTarget.audioTranscript = '[Long audio (>90s) — automatic transcription is paused in Settings.]';
+        return true;
+      }
       const transcribed = await transcribeLongAudio({
         chunks: plan.chunks,
         fileName: activeAudioTarget.audioName,
@@ -2933,7 +2965,7 @@ CRITICAL RULE: Use this as SUBTLE background context only to influence your mood
     const knownDur = latestRawUserAudio.voiceDuration;
     const isShortVoiceNote =
       typeof knownDur === 'number' && Number.isFinite(knownDur) && knownDur > 0 && knownDur <= DIRECT_AUDIO_MAX_SECONDS;
-    if (!latestRawUserAudio.audioTranscript && !isShortVoiceNote) {
+    if (!latestRawUserAudio.audioTranscript && !isShortVoiceNote && isAutoTranscribeAllowed(settings)) {
       const recovered = await prepareLatestUserAudioInHistory(hydratedHistory, chatId, settings, signal, true);
       if (!recovered && typeof latestRawUserAudio.audio === 'string' && latestRawUserAudio.audio.startsWith('data:')) {
         throw new Error('REPLY_UNAVAILABLE');
@@ -3253,6 +3285,7 @@ CRITICAL RULE: Use this as SUBTLE background context only to influence your mood
 
   const runAutomationChecks = (isInitialMount: boolean = false) => {
     const currentSettings = settingsRef.current;
+    if (!isAutoPersonaTriggersAllowed(currentSettings)) return;
     if (callRef.current && callRef.current.snapshot.status !== 'ended') return;
     if ((currentSettings.aiProvider || 'vertex') === 'vertex' && !currentSettings.isVertexUnlocked) return;
     const now = getAppNow(settingsRef.current);
@@ -5594,6 +5627,7 @@ Guideline: Reach out naturally. Prioritize the previous conversation context and
       // The notebook's cover, lock and settings stay.
       if (clearOpts.clearDiaryMemories) {
         for (const mediaId of collectDiaryAssetMediaIds(targetChat.memoryBubbles)) deleteMedia(mediaId).catch(() => {});
+        void deleteCachedVoicePartsMany((targetChat.memoryBubbles || []).map(b => b.id));
       }
     }
 

@@ -10,6 +10,11 @@ import { parsePersonaBackup } from '../utils/personaBackup';
 import { parsePersonaBackupZip } from '../utils/personaBackupZip';
 import { getLocalDateKey } from '../utils/dates';
 import { listAudioInputDevices, supportsSystemAudioCapture } from '../utils/audio';
+import {
+  buildAllAutoAiDefaultsPatch,
+  buildAllAutoAiOffPatch,
+  getAutoAiPolicySummary,
+} from '../utils/autoAiPolicy';
 
 interface SettingsPopoverProps {
   settings: AppSettings;
@@ -1255,11 +1260,128 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
 
         <div className="h-[1px] bg-gray-200 dark:bg-gray-800" />
 
+        {/* Auto AI & Credit Saver (Master + Granular Background Controls) */}
+        <div className="flex flex-col gap-3">
+          {(() => {
+            const summary = getAutoAiPolicySummary(draftSettings);
+            const pausedAll = summary.pausedAll;
+            const renderMiniToggle = (
+              label: string,
+              desc: string,
+              checked: boolean,
+              onToggle: () => void,
+              dimmed = false,
+            ) => (
+              <div className={`flex items-center justify-between gap-2 ${dimmed ? 'opacity-55' : ''}`}>
+                <div className="min-w-0">
+                  <p className="text-[calc(var(--msg-font-size)-2px)] font-medium leading-tight">{label}</p>
+                  <p className="text-[calc(var(--msg-font-size)-3.5px)] text-secondary leading-snug">{desc}</p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-label={label}
+                  aria-checked={checked}
+                  disabled={dimmed}
+                  onClick={onToggle}
+                  className={`settings-switch w-9 h-[18px] rounded-full relative shrink-0 cursor-pointer transition-colors disabled:cursor-not-allowed ${checked && !dimmed ? 'bg-[#00a884]' : 'bg-gray-400'}`}
+                >
+                  <div className={`absolute top-[2px] w-[14px] h-[14px] bg-white rounded-full shadow-sm transition-all ${checked && !dimmed ? 'left-[20px]' : 'left-[2px]'}`} />
+                </button>
+              </div>
+            );
+            return (
+              <>
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <Zap size={20} className={pausedAll ? 'text-amber-500 shrink-0' : 'text-[#00a884] shrink-0'} />
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <p className="text-[length:var(--msg-font-size)] font-medium">Pause All Auto AI (Dev Saver)</p>
+                        <span className={`text-[10px] font-semibold px-1.5 py-0.5 rounded-full ${pausedAll ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400' : 'bg-[#00a884]/15 text-[#00a884]'}`}>
+                          {pausedAll ? '0/' + summary.totalCount + ' active' : `${summary.activeCount}/${summary.totalCount} active`}
+                        </span>
+                      </div>
+                      <p className="text-[calc(var(--msg-font-size)-2.5px)] text-secondary">Stops every automatic background AI call so testing spends zero extra credits</p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-label="Pause All Auto AI (Dev Saver)"
+                    aria-checked={pausedAll}
+                    onClick={() => setDraftSettings({ ...draftSettings, disableAutoAiUsage: !pausedAll })}
+                    className={`settings-switch w-10 h-5 rounded-full relative shrink-0 cursor-pointer transition-colors ${pausedAll ? 'bg-amber-500' : 'bg-gray-400'}`}
+                  >
+                    <div className={`absolute top-[2px] w-4 h-4 bg-white rounded-full shadow-sm transition-all ${pausedAll ? 'left-[22px]' : 'left-[2px]'}`} />
+                  </button>
+                </div>
+                <div className="ml-[32px] p-2.5 rounded-lg bg-[#f0f2f5] dark:bg-[#202c33] border app-border space-y-2.5">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <span className="text-[calc(var(--msg-font-size)-3px)] text-secondary">
+                      {pausedAll
+                        ? 'All background AI is paused (manual chats, edits & test buttons still work).'
+                        : 'Fine-tune individual background AI features:'}
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setDraftSettings({ ...draftSettings, ...buildAllAutoAiOffPatch() })}
+                        className="text-[11px] font-semibold text-amber-600 dark:text-amber-400 hover:underline"
+                      >
+                        Turn all off
+                      </button>
+                      <span className="text-secondary text-[11px]">·</span>
+                      <button
+                        type="button"
+                        onClick={() => setDraftSettings({ ...draftSettings, ...buildAllAutoAiDefaultsPatch() })}
+                        className="text-[11px] font-semibold text-[#00a884] hover:underline"
+                      >
+                        Restore defaults
+                      </button>
+                    </div>
+                  </div>
+                  {renderMiniToggle(
+                    'Scheduled Persona Triggers',
+                    'Automatic greetings, catch-ups & inactivity check-ins',
+                    draftSettings.autoPersonaTriggersEnabled !== false,
+                    () => setDraftSettings({ ...draftSettings, autoPersonaTriggersEnabled: draftSettings.autoPersonaTriggersEnabled === false }),
+                    pausedAll,
+                  )}
+                  {renderMiniToggle(
+                    'Our Home Auto Check-Ins',
+                    'Global switch for background cozy home nudges',
+                    draftSettings.autoHomeCheckInsEnabled !== false,
+                    () => setDraftSettings({ ...draftSettings, autoHomeCheckInsEnabled: draftSettings.autoHomeCheckInsEnabled === false }),
+                    pausedAll,
+                  )}
+                  {renderMiniToggle(
+                    'Movie & Watch Timer Nudges',
+                    'Global switch for background watch-along nudges',
+                    draftSettings.autoWatchNudgesEnabled !== false,
+                    () => setDraftSettings({ ...draftSettings, autoWatchNudgesEnabled: draftSettings.autoWatchNudgesEnabled === false }),
+                    pausedAll,
+                  )}
+                  {renderMiniToggle(
+                    'Long Audio Auto-Transcription',
+                    'Auto-transcribe voice notes > 90s via Transcribe model',
+                    draftSettings.autoTranscribeLongAudioEnabled !== false,
+                    () => setDraftSettings({ ...draftSettings, autoTranscribeLongAudioEnabled: draftSettings.autoTranscribeLongAudioEnabled === false }),
+                    pausedAll,
+                  )}
+                </div>
+              </>
+            );
+          })()}
+        </div>
+
+        <div className="h-[1px] bg-gray-200 dark:bg-gray-800" />
+
         {/* Active Memory (3-Day Working Memory & Timeline) */}
         <div className="flex flex-col gap-3">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-3">
-              <Brain size={20} className={draftSettings.sessionMemoryEnabled !== false ? "text-[#00a884]" : "text-gray-400"} />
+              <Brain size={20} className={draftSettings.sessionMemoryEnabled !== false && !draftSettings.disableAutoAiUsage ? "text-[#00a884]" : "text-gray-400"} />
               <div>
                 <p className="text-[length:var(--msg-font-size)] font-medium">Active Memory (3-Day)</p>
                 <p className="text-[calc(var(--msg-font-size)-2.5px)] text-secondary">Keeps Today + Yesterday inside 25 active tiles &amp; freezes Day Before Yesterday</p>
@@ -1278,15 +1400,53 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
           </div>
 
           {draftSettings.sessionMemoryEnabled !== false && (
-            <div className="ml-[32px] p-2.5 rounded-lg bg-[#f0f2f5] dark:bg-[#202c33] border app-border space-y-1.5">
-              <div className="text-[calc(var(--msg-font-size)-2.5px)] font-semibold text-[#00a884]">
-                AI Living Memory Pipeline (Active)
+            <div className="ml-[32px] p-2.5 rounded-lg bg-[#f0f2f5] dark:bg-[#202c33] border app-border space-y-2">
+              <div className={`text-[calc(var(--msg-font-size)-2.5px)] font-semibold ${draftSettings.disableAutoAiUsage ? 'text-amber-600 dark:text-amber-400' : 'text-[#00a884]'}`}>
+                {draftSettings.disableAutoAiUsage ? 'AI Living Memory Pipeline (Paused by Dev Saver)' : 'AI Living Memory Pipeline (Active)'}
               </div>
-              <ul className="text-[calc(var(--msg-font-size)-3px)] text-secondary leading-snug space-y-1 list-disc list-inside">
-                <li>Updates structured <code className="font-mono text-primary">memory.md</code> via AI once 20+ msgs &amp; 3 min quiet rest pass (Today + Yesterday share 25 tiles).</li>
-                <li>Freezes Day Before Yesterday (Gemini 4 Hydrogen) &amp; curates enduring Passive traits once daily on rollover so no day is skipped.</li>
-                <li>View, edit sections, or trigger instant <strong className="text-primary font-medium">Update Active</strong> inside Contact Info.</li>
-              </ul>
+              <div className="space-y-1.5 pt-0.5">
+                {[
+                  {
+                    key: 'autoActiveMemoryEnabled' as const,
+                    label: 'Active Delta Sync',
+                    desc: 'Auto-updates memory.md after 20+ msgs & 3 min rest',
+                    checked: draftSettings.autoActiveMemoryEnabled !== false,
+                  },
+                  {
+                    key: 'autoYesterdayFreezeEnabled' as const,
+                    label: 'Yesterday Rollover Freeze',
+                    desc: 'Freezes Day Before Yesterday on new day rollover',
+                    checked: draftSettings.autoYesterdayFreezeEnabled !== false,
+                  },
+                  {
+                    key: 'autoPassiveMemoryEnabled' as const,
+                    label: 'Passive Memory Curation',
+                    desc: 'Once-daily enduring trait extraction',
+                    checked: draftSettings.autoPassiveMemoryEnabled !== false,
+                  },
+                ].map(item => (
+                  <div key={item.key} className={`flex items-center justify-between gap-2 ${draftSettings.disableAutoAiUsage ? 'opacity-55' : ''}`}>
+                    <div className="min-w-0">
+                      <p className="text-[calc(var(--msg-font-size)-2.5px)] font-medium leading-tight">{item.label}</p>
+                      <p className="text-[calc(var(--msg-font-size)-3.5px)] text-secondary leading-snug">{item.desc}</p>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-label={item.label}
+                      aria-checked={item.checked}
+                      disabled={Boolean(draftSettings.disableAutoAiUsage)}
+                      onClick={() => setDraftSettings({ ...draftSettings, [item.key]: !item.checked })}
+                      className={`settings-switch w-9 h-[18px] rounded-full relative shrink-0 cursor-pointer transition-colors disabled:cursor-not-allowed ${item.checked && !draftSettings.disableAutoAiUsage ? 'bg-[#00a884]' : 'bg-gray-400'}`}
+                    >
+                      <div className={`absolute top-[2px] w-[14px] h-[14px] bg-white rounded-full shadow-sm transition-all ${item.checked && !draftSettings.disableAutoAiUsage ? 'left-[20px]' : 'left-[2px]'}`} />
+                    </button>
+                  </div>
+                ))}
+              </div>
+              <p className="text-[calc(var(--msg-font-size)-3px)] text-secondary leading-snug">
+                View, edit sections, or trigger instant <strong className="text-primary font-medium">Update Active</strong> inside Contact Info anytime.
+              </p>
             </div>
           )}
         </div>

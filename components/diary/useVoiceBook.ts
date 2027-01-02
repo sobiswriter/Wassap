@@ -1,11 +1,24 @@
-import { useCallback, useMemo, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import type { AppSettings, Chat, DiaryNarrationMeta, MemoryBubble } from '../../types';
 import { DEFAULT_VOICE_MODEL } from '../../constants';
 import { synthesizeDiaryChunkTTS } from '../../services/geminiService';
 import { getSavedCustomVoices } from '../../utils/customVoices';
 import { selectPersonaVoice } from '../../utils/voiceSelection';
 import { deleteMedia, saveMedia } from '../../utils/storage';
-import { computeDiaryTextHash, diaryNarrationKey, formatDiaryEntryDate, hashDiaryText, type DiaryPrefs } from '../../utils/diary';
+import { computeDiaryTextHash, diaryNarrationKey, formatDiaryEntryDate, type DiaryPrefs } from '../../utils/diary';
+import {
+  DEFAULT_PART_CACHE_MAX_PLAYS,
+  buildVoiceCacheKey,
+  computeVoicePartMatchPlan,
+  getCachedPartsMap,
+  getVoicePartCacheVersion,
+  hashVoiceChunkText,
+  loadCachedVoiceEntry,
+  saveCachedVoicePart,
+  saveStitchedVoiceParts,
+  subscribeVoicePartCache,
+  type CachedVoiceEntry,
+} from '../../utils/diaryPartCache';
 import {
   chunkDiaryParagraphsForTts,
   decodeTtsAudio,
@@ -16,9 +29,11 @@ import {
 } from '../../utils/diaryAudio';
 import type { UpdateDiaryChat } from './diaryStudioTypes';
 
-// Voice Book synthesis controller (slice 4C). One recording runs at a time, part by part, with one
-// AbortController. Finished parts stay in memory for this page session (keyed by entry, voice and the exact
-// part texts), so Cancel, a failed part and Retry never record a finished part twice.
+// Voice Book synthesis controller (slice 4C + persistent 7-play part cache).
+// One recording runs at a time, part by part, with one AbortController. Each finished part is saved
+// to IndexedDB (`wassap_diary_voice_parts`) keyed by exact spoken-text hash and kept until the diary
+// finishes playing 7 times — so Cancel, Retry, page reloads, and line-edit resyncs only regenerate
+// the changed parts instead of re-recording the whole entry.
 
 export interface DiaryVoiceChoice { voiceName: string; voiceLabel: string; voiceModel: string }
 
@@ -53,6 +68,8 @@ export interface VoiceBookJob {
   status: VoiceBookJobStatus;
   total: number;
   done: number;
+  /** Number of unchanged parts reused from the 7-play cache during this run. */
+  reused?: number;
   /** The part being recorded (0-based), or the one that failed or was interrupted. */
   part: number;
   error?: string;
@@ -63,7 +80,6 @@ export interface VoiceBookJob {
 let job: VoiceBookJob | null = null;
 let controller: AbortController | null = null;
 const listeners = new Set<() => void>();
-const finishedParts = new Map<string, Array<Int16Array | undefined>>();
 
 const getJob = () => job;
 const subscribe = (listener: () => void) => {
@@ -87,12 +103,6 @@ export function cancelVoiceBook() {
 export function dismissVoiceBookJob(entryId: string) {
   if (job && job.entryId === entryId && !isVoiceBookBusy(job)) setJob(null);
 }
-
-const partsKey = (entryId: string, chunks: DiaryTtsChunk[], voice: DiaryVoiceChoice) =>
-  `${entryId}|${voice.voiceName}|${voice.voiceModel}|${hashDiaryText(chunks.map(chunk => chunk.text).join('\u0001'))}`;
-
-export const countFinishedParts = (entryId: string, chunks: DiaryTtsChunk[], voice: DiaryVoiceChoice) =>
-  (finishedParts.get(partsKey(entryId, chunks, voice)) || []).filter(Boolean).length;
 
 // Freshly stitched audio, handed to the player so it needn't read IndexedDB and decode the data URL again.
 const freshAudio = new Map<string, Blob>();
@@ -126,23 +136,32 @@ export interface VoiceBookRequest {
   settings: AppSettings;
   voice: DiaryVoiceChoice;
   readTitleAndDate: boolean;
+  /** Ignore saved parts and record every chunk fresh from TTS. */
+  forceFull?: boolean;
   onUpdateChat: UpdateDiaryChat;
 }
 
-/** Records the entry part by part, then stitches, stores `diary-narration-<id>` and commits `narration`. */
+/**
+ * Records only missing/edited parts (reusing unchanged parts from the 7-play cache unless `forceFull`),
+ * stitches, stores `diary-narration-<id>`, commits `narration`, and keeps the active parts cached for 7 plays.
+ */
 export async function startVoiceBook(request: VoiceBookRequest): Promise<void> {
   if (isVoiceBookBusy(job)) return;
-  const { chat, entry, settings, voice, onUpdateChat } = request;
+  const { chat, entry, settings, voice, forceFull = false, onUpdateChat } = request;
   const chunks = planVoiceBook(entry, request.readTitleAndDate);
   const base = { chatId: chat.id, entryId: entry.id, entryTitle: entry.title, total: chunks.length };
   if (!chunks.length) {
     setJob({ ...base, status: 'failed', done: 0, part: 0, error: 'This entry has no words to read aloud yet.' });
     return;
   }
-  const key = partsKey(entry.id, chunks, voice);
-  const parts = finishedParts.get(key) || new Array<Int16Array | undefined>(chunks.length).fill(undefined);
-  finishedParts.set(key, parts);
+
+  const voiceKey = buildVoiceCacheKey(voice.voiceName, voice.voiceModel);
+  const cachedRecord = forceFull ? null : await loadCachedVoiceEntry(entry.id);
+  const cachedByHash = getCachedPartsMap(cachedRecord, voiceKey);
+  const parts: Array<Int16Array | undefined> = chunks.map(chunk => cachedByHash.get(hashVoiceChunkText(chunk.text)));
+  const reused = parts.filter(Boolean).length;
   const done = () => parts.filter(Boolean).length;
+
   const abort = new AbortController();
   controller = abort;
   const onCallStart = () => abort.abort();
@@ -150,7 +169,7 @@ export async function startVoiceBook(request: VoiceBookRequest): Promise<void> {
   try {
     for (let index = 0; index < chunks.length; index += 1) {
       if (parts[index]) continue;
-      setJob({ ...base, status: 'running', done: done(), part: index });
+      setJob({ ...base, status: 'running', done: done(), reused, part: index });
       const result = await synthesizeDiaryChunkTTS({
         text: chunks[index].text,
         voiceName: voice.voiceName,
@@ -160,29 +179,37 @@ export async function startVoiceBook(request: VoiceBookRequest): Promise<void> {
         signal: abort.signal,
       });
       if (abort.signal.aborted) {
-        setJob({ ...base, status: 'cancelled', done: done(), part: index });
+        setJob({ ...base, status: 'cancelled', done: done(), reused, part: index });
         return;
       }
       if (!result.ok || !result.audioDataUrl) {
         const failure = describeFailure(result.error);
-        setJob({ ...base, status: 'failed', done: done(), part: index, error: failure.message, gating: failure.gating });
+        setJob({ ...base, status: 'failed', done: done(), reused, part: index, error: failure.message, gating: failure.gating });
         return;
       }
       try {
         const pcm = decodeTtsAudio(result.audioDataUrl);
         if (!pcm.length) throw new Error('The voice sent back an empty recording.');
         parts[index] = pcm;
+        // Persist immediately so closing/reloading mid-run never loses finished parts.
+        void saveCachedVoicePart({
+          entryId: entry.id,
+          voiceKey,
+          chunkText: chunks[index].text,
+          pcm,
+          maxPlays: DEFAULT_PART_CACHE_MAX_PLAYS,
+        });
       } catch (error) {
-        setJob({ ...base, status: 'failed', done: done(), part: index, error: (error as Error)?.message || 'This part could not be read.' });
+        setJob({ ...base, status: 'failed', done: done(), reused, part: index, error: (error as Error)?.message || 'This part could not be read.' });
         return;
       }
     }
 
-    setJob({ ...base, status: 'saving', done: chunks.length, part: chunks.length - 1 });
+    setJob({ ...base, status: 'saving', done: chunks.length, reused, part: chunks.length - 1 });
     // Let "Binding" paint before the stitch work runs.
     await new Promise(resolve => window.setTimeout(resolve, 40));
     if (abort.signal.aborted) {
-      setJob({ ...base, status: 'cancelled', done: chunks.length, part: chunks.length - 1 });
+      setJob({ ...base, status: 'cancelled', done: chunks.length, reused, part: chunks.length - 1 });
       return;
     }
     const stitched = stitchWavDataUrls(parts as Int16Array[], diaryChunkGapsMs(chunks));
@@ -190,7 +217,7 @@ export async function startVoiceBook(request: VoiceBookRequest): Promise<void> {
     try {
       await saveMedia(mediaId, stitched.dataUrl);
     } catch {
-      setJob({ ...base, status: 'failed', done: chunks.length, part: chunks.length - 1, error: "Couldn't keep the Voice Book on this device. Storage may be full." });
+      setJob({ ...base, status: 'failed', done: chunks.length, reused, part: chunks.length - 1, error: "Couldn't keep the Voice Book on this device. Storage may be full." });
       return;
     }
     const narration: DiaryNarrationMeta = {
@@ -219,17 +246,22 @@ export async function startVoiceBook(request: VoiceBookRequest): Promise<void> {
     if (!found) {
       // The entry was deleted while it was being recorded: nothing should keep its audio.
       void deleteMedia(mediaId).catch(() => {});
-      finishedParts.delete(key);
       setJob(null);
       return;
     }
     if (!saved) {
-      setJob({ ...base, status: 'failed', done: chunks.length, part: chunks.length - 1, error: "Couldn't save the Voice Book. Your device storage may be full." });
+      setJob({ ...base, status: 'failed', done: chunks.length, reused, part: chunks.length - 1, error: "Couldn't save the Voice Book. Your device storage may be full." });
       return;
     }
+    // Retain only the active parts in IndexedDB for 7 completed plays (prunes obsolete edited parts).
+    await saveStitchedVoiceParts({
+      entryId: entry.id,
+      voiceKey,
+      chunks: chunks.map((chunk, index) => ({ text: chunk.text, pcm: parts[index] as Int16Array })),
+      maxPlays: DEFAULT_PART_CACHE_MAX_PLAYS,
+    });
     freshAudio.clear();
     freshAudio.set(`${mediaId}|${narration.createdAt}`, new Blob([stitched.bytes], { type: 'audio/wav' }));
-    finishedParts.delete(key);
     setJob(null);
   } finally {
     window.removeEventListener('wassap:call-start', onCallStart);
@@ -252,25 +284,56 @@ export interface UseVoiceBookOptions {
 
 export function useVoiceBook({ chat, entry, settings, prefs, resolvePersonaVoiceName, onUpdateChat }: UseVoiceBookOptions) {
   const current = useVoiceBookJob();
+  const cacheVersion = useSyncExternalStore(subscribeVoicePartCache, getVoicePartCacheVersion, getVoicePartCacheVersion);
   const readTitleAndDate = prefs.readTitleAndDate !== false;
   const voice = useMemo(
     () => resolveDiaryVoice(chat, settings, resolvePersonaVoiceName),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [chat.id, chat.name, chat.voiceSettings, settings.selectedVoiceModel, resolvePersonaVoiceName],
   );
+  const voiceKey = useMemo(() => buildVoiceCacheKey(voice.voiceName, voice.voiceModel), [voice.voiceName, voice.voiceModel]);
   const chunks = useMemo(() => planVoiceBook(entry, readTitleAndDate), [entry, readTitleAndDate]);
+  const chunkTexts = useMemo(() => chunks.map(c => c.text), [chunks]);
+  const [cachedEntry, setCachedEntry] = useState<CachedVoiceEntry | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    void loadCachedVoiceEntry(entry.id).then(rec => {
+      if (!cancelled) setCachedEntry(rec);
+    });
+    return () => { cancelled = true; };
+  }, [entry.id, cacheVersion]);
+
+  const matchPlan = useMemo(
+    () => computeVoicePartMatchPlan(cachedEntry, voiceKey, chunkTexts),
+    [cachedEntry, voiceKey, chunkTexts],
+  );
   const spokenChars = useMemo(() => chunks.reduce((sum, chunk) => sum + chunk.text.length, 0), [chunks]);
   const mine = current && current.entryId === entry.id && current.chatId === chat.id ? current : null;
   const elsewhere = current && !mine && isVoiceBookBusy(current) ? current : null;
-  const generate = useCallback(() => {
-    void startVoiceBook({ chat, entry, settings, voice, readTitleAndDate, onUpdateChat });
+  const generate = useCallback((options?: { forceFull?: boolean }) => {
+    void startVoiceBook({
+      chat,
+      entry,
+      settings,
+      voice,
+      readTitleAndDate,
+      forceFull: Boolean(options?.forceFull),
+      onUpdateChat,
+    });
   }, [chat, entry, settings, voice, readTitleAndDate, onUpdateChat]);
+
   return {
     voice,
     job: mine,
     busyElsewhere: elsewhere,
     partCount: chunks.length,
-    finishedCount: mine && isVoiceBookBusy(mine) ? mine.done : countFinishedParts(entry.id, chunks, voice),
+    finishedCount: mine && isVoiceBookBusy(mine) ? mine.done : matchPlan.cachedCount,
+    cachedCount: matchPlan.cachedCount,
+    changedCount: matchPlan.changedCount,
+    playCount: matchPlan.playCount,
+    maxPlays: matchPlan.maxPlays,
+    playsLeft: matchPlan.playsLeft,
     // Gemini voices speak roughly 14 characters a second.
     estimatedMinutes: spokenChars / 14 / 60,
     generate,

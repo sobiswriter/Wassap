@@ -3,6 +3,7 @@ import type { AppSettings, Chat, DiaryHighlight, DiaryNotebookMeta, MemoryBubble
 import { ConfirmationModal } from '../ConfirmationModal';
 import { getAppDateKey } from '../../utils/dates';
 import { stopDiaryAmbiencePreview } from '../../utils/diaryAmbience';
+import { deleteCachedVoiceParts } from '../../utils/diaryPartCache';
 import {
   applyDiaryImport,
   collectDiaryAssetMediaIds,
@@ -400,6 +401,7 @@ export const DiaryStudioModal: React.FC<DiaryStudioModalProps> = ({ request, cha
       forgetDiaryMedia(mediaId);
       void deleteMedia(mediaId).catch(() => {});
     }
+    void deleteCachedVoiceParts(entryId);
     removeDeletedDiaryTrack(chatId, entryId);
     setRoute(current => (current.view === 'notebook'
       ? neighbour ? { ...current, section: 'reader', target: targetFor(neighbour.id) } : { ...current, section: 'cover', target: null }

@@ -11,6 +11,7 @@ import {
 import { base64ToBytes, buildReadAlongGuide, findReadingPosition, type DiaryReadAlongGuide } from '../../utils/diaryAudio';
 import { claimDiaryAudio, releaseDiaryAudio } from './useDiaryMedia';
 import { syncDiaryAmbienceToVoiceBook } from '../../utils/diaryAmbience';
+import { recordVoiceBookPlayCompleted } from '../../utils/diaryPartCache';
 
 export type DiaryLoopMode = 'all' | 'one' | 'off';
 
@@ -406,7 +407,11 @@ function ensureAudio(): HTMLAudioElement | null {
     updateMediaSessionPosition();
   });
   audio.addEventListener('ended', () => {
-    if (state.track) lastPositions.delete(state.track.entryId);
+    if (state.track) {
+      lastPositions.delete(state.track.entryId);
+      // Track completed plays so cached Voice Book parts are freed automatically after 7 listens.
+      void recordVoiceBookPlayCompleted(state.track.entryId);
+    }
     emit({ playing: false });
     syncDiaryAmbienceToVoiceBook(false);
     publishReading(true);
