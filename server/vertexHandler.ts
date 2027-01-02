@@ -2126,7 +2126,7 @@ export async function handleVertexImageGeneration(
     let aspectRatio = '3:4';
 
     if (payload.curatorMode && Array.isArray(payload.curatorRefs) && payload.curatorRefs.length > 0) {
-      for (const ref of payload.curatorRefs.slice(0, 4)) {
+      for (const ref of payload.curatorRefs.slice(0, 6)) {
         const cleaned = String(ref?.base64 || '').replace(/^data:[^;]+;base64,/i, '').trim();
         if (cleaned) {
           parts.push({ inlineData: { mimeType: ref?.mimeType || 'image/jpeg', data: cleaned } });

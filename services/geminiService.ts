@@ -3341,15 +3341,20 @@ export async function generateCuratedMomentImage(params: {
   imageModel?: string;
   personaName?: string;
   settings?: AppSettings;
+  maxRefs?: number;
+  primaryMaxEdge?: number;
 }): Promise<{ ok: boolean; imageData?: string; blocked?: boolean; error?: string }> {
   const settings = params.settings;
   const provider = settings?.aiProvider || 'vertex';
   const model = normalizeImageModel(params.imageModel || settings?.selectedImageModel || DEFAULT_IMAGE_MODEL);
 
-  // Compress each reference down cleanly so up to 4 images stay comfortably inside Vercel's 4.5 MB cap
+  // Compress each reference down cleanly so up to 6 images stay comfortably inside Vercel's 4.5 MB cap.
+  const limit = Math.max(1, Math.min(6, params.maxRefs ?? 4));
   const packedRefs: Array<{ base64: string; mimeType: string }> = [];
-  for (const ref of params.refs.slice(0, 4)) {
-    const scaled = await downscaleReferenceImageDataUrl(ref.dataUrl, 768, 0.8);
+  for (const [idx, ref] of params.refs.slice(0, limit).entries()) {
+    const edge = idx < 2 && params.primaryMaxEdge ? params.primaryMaxEdge : 768;
+    const quality = idx < 2 && params.primaryMaxEdge ? 0.82 : 0.78;
+    const scaled = await downscaleReferenceImageDataUrl(ref.dataUrl, edge, quality);
     const mimeMatch = scaled.match(/^data:(image\/[^;]+);base64,(.+)$/is);
     if (mimeMatch) {
       packedRefs.push({ mimeType: mimeMatch[1], base64: mimeMatch[2] });

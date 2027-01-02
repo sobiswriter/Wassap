@@ -474,7 +474,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     let aspectRatio = '3:4';
 
     if (payload.curatorMode && Array.isArray(payload.curatorRefs) && payload.curatorRefs.length > 0) {
-      for (const ref of payload.curatorRefs.slice(0, 4)) {
+      for (const ref of payload.curatorRefs.slice(0, 6)) {
         const cleaned = stripBase64DataPrefix(ref?.base64);
         if (cleaned) {
           parts.push({ inlineData: { mimeType: ref?.mimeType || 'image/jpeg', data: cleaned } });
